@@ -1,0 +1,8 @@
+[package]
+name = "elec-kicad"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+elec-core = { path = "../elec-core" }
+uuid = "1"

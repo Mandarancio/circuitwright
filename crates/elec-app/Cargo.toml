@@ -1,0 +1,8 @@
+[package]
+name = "elec-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "elec-agent"
+path = "src/main.rs"

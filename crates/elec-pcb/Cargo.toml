@@ -1,0 +1,4 @@
+[package]
+name = "elec-pcb"
+version.workspace = true
+edition.workspace = true

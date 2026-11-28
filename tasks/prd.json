@@ -1,0 +1,1997 @@
+{
+  "name": "elecagent",
+  "description": "elecagent is a native Rust desktop application (egui) for designing, simulating, validating and producing electronics. It stores projects in KiCad 10 file formats, so the KiCad ecosystem (symbol/footprint libraries, kicad-cli) is reused rather than rebuilt. An AI assistant, reachable through any OpenAI-compatible or Anthropic endpoint, acts on the project through the same headless command API that the GUI uses. Every AI edit is a reviewable change set the user applies or rejects.\n\nPhases, in order: 0 foundations, 1 schematic editor, 2 simulation, 3 AI assistant, 4 PCB, 5 completion.\n\nArchitecture:\n- Cargo workspace. Crates: elec-core (model, change sets, command bus), elec-kicad (s-expressions, file I/O, library tables, kicad-cli wrapper), elec-netlist (connectivity, flattening), elec-sim (Simulator trait, ngspice, plot data, tests), elec-pcb (placement, routing geometry, panelisation), elec-ai (providers, tools, proposals, component sources), elec-cli (binary `elec`), elec-app (binary `elec-agent`, egui), xtask (gate runner).\n- The GUI is a thin layer over the same command bus as the CLI. AI tools are JSON Schema descriptions of that bus.\n- Every document mutation, from GUI, CLI or AI, is a ChangeSet applied through the command bus. AI-originated change sets are never applied without user approval, except in categories the user enabled for auto-apply (off by default).\n- Project layout: `<name>.kicad_pro`, root `<name>.kicad_sch`, zero or more `<name>-<board>.kicad_pcb`, sidecar `.elec/` (tests/, sim/, ai/, autosave/).\n- User config lives in `~/.config/elecagent/` (keymap.toml, ai.toml).\n\nDecisions already made (do not re-open):\n- File format is KiCad 10. The installed kicad-cli is 10.0.8. The exact `(version ...)` value is read from a fixture saved by KiCad 10.0.8, never guessed.\n- GUI framework is egui (eframe/wgpu). Keymap is vim-like single keys, user-remappable, defined as data per context.\n- Simulation backend is ngspice loaded at runtime from libngspice.so behind a Simulator trait.\n- AI access is provider-agnostic: OpenAI-compatible and Anthropic endpoints, including local servers. Provider tests run against a local HTTP fixture server, never a live API.\n- AI autonomy: propose, then reviewable diff, then apply.\n- Component sources: KiCad official libraries plus SnapEDA, Ultra Librarian and Digi-Key, all pluggable behind a ComponentSource trait. Imported components carry licence metadata; sources without a licence are refused.\n- Impedance: closed-form formulas for v1, replaceable through an ImpedanceSolver trait.\n- Reports: interactive plotter plus a printable PDF test report.\n- Interactive routing is walkaround with violation highlighting; no push-and-shove router.\n- Target platform for packaging is Linux; code must not assume Linux beyond library loading paths.\n- The project describes itself as KiCad-compatible and does not use the KiCad trademark.\n- Quality gates: cargo xtask fmt, cargo xtask clippy, cargo xtask test. No TypeScript anywhere.",
+  "branchName": "ralph/elecagent-harness",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Workspace and gate runner",
+      "description": "As a developer, I want a Cargo workspace and a single gate command so that every story is verified the same way.",
+      "acceptanceCriteria": [
+        "Cargo workspace contains crates elec-core, elec-kicad, elec-netlist, elec-sim, elec-pcb, elec-ai, elec-cli, elec-app and xtask",
+        "`cargo xtask fmt|clippy|test` exist and exit non-zero on failure",
+        "Each crate has at least one test and the workspace builds without warnings",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 1,
+      "passes": true,
+      "notes": "",
+      "dependsOn": [],
+      "completionNotes": "Completed by agent"
+    },
+    {
+      "id": "US-002",
+      "title": "S-expression parser",
+      "description": "As a developer, I want an s-expression parser so that KiCad files can be read.",
+      "acceptanceCriteria": [
+        "Parser handles atoms, quoted strings with escapes and nested lists",
+        "KiCad number forms (`1mm`, `~0`, `1e-3`) parse to values without loss",
+        "Malformed input returns an error with line and column",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 2,
+      "passes": true,
+      "notes": "",
+      "dependsOn": [
+        "US-001"
+      ],
+      "completionNotes": "Completed by agent"
+    },
+    {
+      "id": "US-003",
+      "title": "S-expression writer",
+      "description": "As a developer, I want an s-expression writer so that KiCad files can be written back.",
+      "acceptanceCriteria": [
+        "Writer emits KiCad's indentation style",
+        "Round-trip test: parse then write each fixture reproduces it token-for-token",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 3,
+      "passes": true,
+      "notes": "",
+      "dependsOn": [
+        "US-002"
+      ],
+      "completionNotes": "Completed by agent"
+    },
+    {
+      "id": "US-004",
+      "title": "Schematic document model",
+      "description": "As a user, I want schematics held in a typed model so that every tool works on the same data.",
+      "acceptanceCriteria": [
+        "Typed structs for schematic items (symbol instances, wires, junctions, labels, sheets, sheet pins, buses, no-connects, text) with a stable UUID each",
+        "Positions are typed quantities (mm, degrees) rather than bare floats",
+        "Equality and JSON serialization derived for the whole document",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 4,
+      "passes": true,
+      "notes": "",
+      "dependsOn": [
+        "US-001"
+      ],
+      "completionNotes": "Completed by agent"
+    },
+    {
+      "id": "US-005",
+      "title": "Change sets",
+      "description": "As a user, I want every edit to be an undoable change so that nothing I or the AI does is destructive.",
+      "acceptanceCriteria": [
+        "A ChangeSet holds typed operations and can be applied, inverted and serialized to JSON",
+        "Applying a change set then its inverse restores an equal document",
+        "Property test: apply followed by inverse is identity on random change sets",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 5,
+      "passes": true,
+      "notes": "",
+      "dependsOn": [
+        "US-004"
+      ],
+      "completionNotes": "Completed by agent"
+    },
+    {
+      "id": "US-006",
+      "title": "KiCad 10 schematic reader: symbols and graphics",
+      "description": "As a user, I want to open existing KiCad 10 schematics so that I can continue old work.",
+      "acceptanceCriteria": [
+        "Parses lib_symbols, symbol instances, wires, junctions, no-connects and text from a KiCad 10 `.kicad_sch`",
+        "The expected KiCad 10 `(version ...)` value is taken from a fixture saved by KiCad 10.0.8, not guessed",
+        "Files of another version are rejected with an error naming the version found",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 6,
+      "passes": true,
+      "notes": "",
+      "dependsOn": [
+        "US-003",
+        "US-004"
+      ],
+      "completionNotes": "Completed by agent"
+    },
+    {
+      "id": "US-007",
+      "title": "KiCad 10 schematic reader: labels, sheets and buses",
+      "description": "As a user, I want all schematic constructs read so that nothing is lost when opening a file.",
+      "acceptanceCriteria": [
+        "Parses local, global, hierarchical and power labels, sheets, sheet pins and buses",
+        "Fixture test covers a flat sheet and a two-level hierarchical sheet",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 7,
+      "passes": true,
+      "notes": "",
+      "dependsOn": [
+        "US-006"
+      ],
+      "completionNotes": "Completed by agent"
+    },
+    {
+      "id": "US-008",
+      "title": "KiCad 10 schematic writer",
+      "description": "As a user, I want to save schematics that KiCad 10 opens without repair prompts.",
+      "acceptanceCriteria": [
+        "Reads, writes and re-reads every fixture with an equal document model",
+        "Written files keep the KiCad 10 `(version)` and `(generator)` fields",
+        "`kicad-cli sch export netlist` succeeds on a written file",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 8,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-007"
+      ]
+    },
+    {
+      "id": "US-009",
+      "title": "Project and sidecar model",
+      "description": "As a user, I want a project to contain any number of PCBs, including none, so that schematic-only work is valid.",
+      "acceptanceCriteria": [
+        "`elec-core` models a project: `.kicad_pro` path, root schematic, a sidecar `.elec/` directory, and a list of boards each naming the schematic sheets that feed it",
+        "A project with zero boards is valid",
+        "Sidecar files round-trip through TOML",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 9,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-004"
+      ]
+    },
+    {
+      "id": "US-010",
+      "title": "CLI skeleton and project commands",
+      "description": "As a user, I want a headless `elec` binary so that projects can be created without the GUI.",
+      "acceptanceCriteria": [
+        "`elec project init <name>` creates `<name>.kicad_pro`, root `<name>.kicad_sch` and `.elec/`",
+        "`elec board add|remove|list` work; removing the last board leaves a valid project",
+        "Output is JSON; errors exit non-zero with a structured message",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 10,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-009"
+      ]
+    },
+    {
+      "id": "US-011",
+      "title": "Command bus and apply command",
+      "description": "As an AI agent and as a test harness, I want every project operation behind one command bus so that the GUI is not required.",
+      "acceptanceCriteria": [
+        "A command bus in `elec-core` exposes every project operation as a function that the CLI and GUI both call",
+        "`elec apply` applies a change set from a file or stdin and prints the resulting document summary as JSON",
+        "An invalid change set is rejected without touching the document",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 11,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-010",
+        "US-005"
+      ]
+    },
+    {
+      "id": "US-012",
+      "title": "egui application shell",
+      "description": "As a user, I want a keyboard-driven shell with a command palette and a help overlay so that I never need the mouse for commands.",
+      "acceptanceCriteria": [
+        "Shell has a canvas area, status line, command palette (`Ctrl+K`) and context help (`?`) listing keys for the active mode",
+        "Palette lists actions by fuzzy match and runs on `Enter`",
+        "A command-layer integration test opens the project passed on the command line and runs a palette action",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to"
+      ],
+      "priority": 12,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-001"
+      ]
+    },
+    {
+      "id": "US-013",
+      "title": "Keymap file and vim-like defaults",
+      "description": "As a user, I want vim-like single-key bindings that I can remap so that the editor feels familiar.",
+      "acceptanceCriteria": [
+        "Keymap loads from `~/.config/elecagent/keymap.toml`; a missing file falls back to built-in vim-like single-key defaults",
+        "Keymap is data: contexts (`global`, `schematic`, `pcb`, `plotter`) map keys to action IDs",
+        "Tests fail on unbound action IDs and on duplicate keys within one context",
+        "Command-layer test: a key from the file dispatches its action",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to"
+      ],
+      "priority": 13,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-012"
+      ]
+    },
+    {
+      "id": "US-014",
+      "title": "Off-screen screenshot mode",
+      "description": "As a developer, I want scripted rendering of named scenes so that UI stories can be verified.",
+      "acceptanceCriteria": [
+        "`cargo run -p elec-app -- --screenshot <scene> --out <png>` renders a named scene and exits 0",
+        "Unknown scene names fail with a list of available scenes",
+        "A smoke test renders one scene to a temp PNG and checks it is a valid non-empty image",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to"
+      ],
+      "priority": 14,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-012"
+      ]
+    },
+    {
+      "id": "US-015",
+      "title": "Library tables and symbol index",
+      "description": "As a user, I want KiCad symbol libraries indexed so that parts can be found by name.",
+      "acceptanceCriteria": [
+        "Reads global and project KiCad symbol library tables",
+        "Index exposes symbols with their pins and footprint filters",
+        "Command-layer test looks up a symbol by `library:nickname`",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 15,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-003"
+      ]
+    },
+    {
+      "id": "US-016",
+      "title": "Schematic canvas rendering",
+      "description": "As a user, I want to see the schematic so that I can edit it.",
+      "acceptanceCriteria": [
+        "Canvas draws symbol outlines, pin names and numbers, wires, junctions and labels from the loaded document",
+        "Pan and zoom work with keyboard and wheel; items outside the viewport are culled",
+        "Hit test returns the topmost item at a canvas position",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 16,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-006",
+        "US-014"
+      ]
+    },
+    {
+      "id": "US-017",
+      "title": "Placement operations",
+      "description": "As a user, I want place, move, rotate, mirror and delete as change sets so that edits are undoable.",
+      "acceptanceCriteria": [
+        "Place, move, rotate and mirror exist as change-set builders in `elec-core`",
+        "Movement snaps to the grid; rotation is in 90 degree steps",
+        "Each builder returns exactly one change set",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 17,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-005",
+        "US-006"
+      ]
+    },
+    {
+      "id": "US-018",
+      "title": "Place, move, rotate, mirror, delete keys",
+      "description": "As a user, I want to place and arrange components from the keyboard so that I can draw quickly.",
+      "acceptanceCriteria": [
+        "`p` place, `m` move, `r` rotate, `x` mirror, `d` delete, `Esc` cancel",
+        "After a move the symbol's pins are drawn at their new positions",
+        "Command-layer test: rotate a placed symbol and check its rotation in the document",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 18,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-017",
+        "US-016",
+        "US-013"
+      ]
+    },
+    {
+      "id": "US-019",
+      "title": "Symbol chooser",
+      "description": "As a user, I want to pick symbols by typing a name so that placing parts is fast.",
+      "acceptanceCriteria": [
+        "Chooser opens on `p`, fuzzy-searches the index, previews the symbol and inserts on `Enter`",
+        "`Esc` closes without placing",
+        "Command-layer test: choose `Device:R` and confirm one resistor instance exists",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 19,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-015",
+        "US-018"
+      ]
+    },
+    {
+      "id": "US-020",
+      "title": "Connectivity resolver",
+      "description": "As a user, I want wires and pins joined into nets so that connectivity is known.",
+      "acceptanceCriteria": [
+        "Resolver joins pins, wire endpoints and junctions into nets",
+        "A wire ending on another wire forms a junction in the same net",
+        "Wires that cross without a junction stay in different nets",
+        "Unconnected items are reported as unconnected",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 20,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-007"
+      ]
+    },
+    {
+      "id": "US-021",
+      "title": "Net naming",
+      "description": "As a user, I want nets named the way KiCad names them so that results are comparable.",
+      "acceptanceCriteria": [
+        "Net names follow KiCad priority: global, power, local, then auto-generated",
+        "Test: a net with a local label and one with a power label get the expected names",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 21,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-020"
+      ]
+    },
+    {
+      "id": "US-022",
+      "title": "Wire tool",
+      "description": "As a user, I want to draw wires from the keyboard so that nets form correctly.",
+      "acceptanceCriteria": [
+        "`w` starts a wire; arrow keys or pointer move the end; `Enter` commits; `Esc` cancels",
+        "Segments are orthogonal; committing a wire onto another wire creates a junction",
+        "Command-layer test: wire two pins and confirm they share a net",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 22,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-018",
+        "US-020"
+      ]
+    },
+    {
+      "id": "US-023",
+      "title": "Label tools",
+      "description": "As a user, I want to name nets with labels so that connectivity and simulation stay readable.",
+      "acceptanceCriteria": [
+        "`l` local label, `L` global label, `P` power label; the name is typed inline and committed with `Enter`",
+        "Labels persist in the saved `.kicad_sch` and are read back",
+        "Command-layer test: place each label kind and read the file back",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 23,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-022",
+        "US-021"
+      ]
+    },
+    {
+      "id": "US-024",
+      "title": "Netlist parity tests",
+      "description": "As a developer, I want the resolver checked against KiCad so that connectivity is trusted.",
+      "acceptanceCriteria": [
+        "For every fixture, `kicad-cli sch export netlist` and the resolver produce the same pin groups per net",
+        "Fixture set includes wires with junctions, labels and crossing wires",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 24,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-021",
+        "US-008"
+      ]
+    },
+    {
+      "id": "US-025",
+      "title": "Hierarchical flattening",
+      "description": "As a user, I want sheets instantiated under their instance path so that hierarchy is handled correctly.",
+      "acceptanceCriteria": [
+        "A sheet used N times yields N instances with distinct instance paths",
+        "Sheet pins connect parent labels to child nets",
+        "Recursive or missing sheet files are reported as errors",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 25,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-021"
+      ]
+    },
+    {
+      "id": "US-026",
+      "title": "Sheet editing",
+      "description": "As a user, I want to create and navigate sheets so that designs stay modular.",
+      "acceptanceCriteria": [
+        "`S` creates a sheet, sheet pins can be placed, `Enter` enters a sheet, `Backspace` leaves it",
+        "The status line shows the current sheet path as a breadcrumb",
+        "Command-layer test: create a sheet, enter it and leave it",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 26,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-022",
+        "US-025"
+      ]
+    },
+    {
+      "id": "US-027",
+      "title": "Hierarchical netlist parity",
+      "description": "As a developer, I want hierarchy checked against KiCad so that flattening is trusted.",
+      "acceptanceCriteria": [
+        "Flattened netlist of a two-level fixture with a multi-instanced sheet matches the `kicad-cli` netlist pin groups",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 27,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-025",
+        "US-024"
+      ]
+    },
+    {
+      "id": "US-028",
+      "title": "Annotation",
+      "description": "As a user, I want references assigned automatically so that the design is complete.",
+      "acceptanceCriteria": [
+        "`elec annotate` assigns unique references and leaves existing references unchanged",
+        "Test: annotating twice changes nothing the second time",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 28,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-025"
+      ]
+    },
+    {
+      "id": "US-029",
+      "title": "Property editor",
+      "description": "As a user, I want to edit reference, value, footprint and part-number fields so that the design is complete.",
+      "acceptanceCriteria": [
+        "`e` opens the editor for the selected item with all fields editable (reference, value, footprint, MPN, custom fields)",
+        "Commit puts the edit on the undo stack as one change set",
+        "Command-layer test: change the value field and read it back",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 29,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-018"
+      ]
+    },
+    {
+      "id": "US-030",
+      "title": "Selection model",
+      "description": "As a user, I want to select items so that I can edit them together.",
+      "acceptanceCriteria": [
+        "Single select, box select (`v`), select all of a type, extend with `Shift`",
+        "Selection is a set of item UUIDs exposed to the command layer",
+        "Command-layer test: box select over two symbols returns both",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 30,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-016"
+      ]
+    },
+    {
+      "id": "US-031",
+      "title": "Keyboard navigation",
+      "description": "As a user, I want to move between items without a mouse so that editing stays fast.",
+      "acceptanceCriteria": [
+        "`Tab`/`Backtab` cycle items by proximity from the cursor",
+        "Go-to by reference or net name is available from the palette and centres the canvas on the hit",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 31,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-030",
+        "US-013"
+      ]
+    },
+    {
+      "id": "US-032",
+      "title": "`kicad-cli sch erc` wrapper",
+      "description": "As a developer, I want ERC results as data so that the GUI and AI can use them.",
+      "acceptanceCriteria": [
+        "Runs `kicad-cli sch erc --format json` on a saved file and parses severity, type, description and position",
+        "Test: a known-bad fixture reports the expected violations",
+        "A missing `kicad-cli` binary yields a clear error naming the dependency",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 32,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-008"
+      ]
+    },
+    {
+      "id": "US-033",
+      "title": "ERC markers",
+      "description": "As a user, I want electrical rule checks shown on the canvas so that I catch mistakes early.",
+      "acceptanceCriteria": [
+        "ERC runs from the palette and on save; markers appear on the schematic",
+        "Severity filter (error, warning); `n`/`N` cycle markers; a panel lists messages",
+        "Command-layer test: markers from the wrapper map to canvas positions",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 33,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-032",
+        "US-031"
+      ]
+    },
+    {
+      "id": "US-034",
+      "title": "Netlist export command",
+      "description": "As a user, I want a flattened netlist so that simulation and PCB sync have one source of truth.",
+      "acceptanceCriteria": [
+        "`elec netlist` writes a KiCad netlist and a JSON netlist (components with pins per net)",
+        "`elec nets` and `elec components` print them as JSON",
+        "The JSON netlist matches the parity fixtures",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 34,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-027"
+      ]
+    },
+    {
+      "id": "US-035",
+      "title": "Undo and redo",
+      "description": "As a user, I want undo and redo so that I don't lose work.",
+      "acceptanceCriteria": [
+        "`u` undo, `U` redo",
+        "Test: 100 random change sets undo to the original document",
+        "Redo is cleared by a new edit",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 35,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-018"
+      ]
+    },
+    {
+      "id": "US-036",
+      "title": "Autosave and recovery",
+      "description": "As a user, I want crash recovery so that I don't lose work.",
+      "acceptanceCriteria": [
+        "Autosave every 60 s to `.elec/autosave/`",
+        "Reopening a project with a newer autosave offers recovery in the palette",
+        "Test: recovery restores the autosaved document",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 36,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-035"
+      ]
+    },
+    {
+      "id": "US-037",
+      "title": "Simulator trait and waveform types",
+      "description": "As a developer, I want a simulator abstraction so that other engines can be added later.",
+      "acceptanceCriteria": [
+        "`Simulator` trait: load netlist, run analyses, read vectors, abort",
+        "Waveform types hold real and complex vectors with their scale and units",
+        "Analysis parameter types exist for OP, DC, AC, TRAN, NOISE, PZ, TF and sensitivity",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 37,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-001"
+      ]
+    },
+    {
+      "id": "US-038",
+      "title": "ngspice backend",
+      "description": "As a user, I want circuits simulated with ngspice so that results are trustworthy.",
+      "acceptanceCriteria": [
+        "`NgspiceBackend` loads `libngspice.so` at runtime and reports a clear error naming the missing library",
+        "Callbacks are registered so console output and progress are received on every call",
+        "Test: RC divider operating point matches the analytical result within 0.1%",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 38,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-037"
+      ]
+    },
+    {
+      "id": "US-039",
+      "title": "SPICE mapping fields",
+      "description": "As a user, I want to attach SPICE models to symbols so that real parts simulate.",
+      "acceptanceCriteria": [
+        "Per-symbol SPICE prefix, model name, pin order map and model include files are read, written and editable",
+        "Include search paths are stored per project in `.elec/sim/`",
+        "Test: fields survive a save and reload",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 39,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-006"
+      ]
+    },
+    {
+      "id": "US-040",
+      "title": "SPICE netlist generator",
+      "description": "As a user, I want a SPICE netlist generated from the schematic so that I can simulate it.",
+      "acceptanceCriteria": [
+        "Emits one line per component with mapped nodes plus `.include`/`.lib` lines for models",
+        "Test: diode with external model file gives forward current matching the diode equation within 2% at one bias point",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 40,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-039",
+        "US-038"
+      ]
+    },
+    {
+      "id": "US-041",
+      "title": "OP, DC and transient analyses",
+      "description": "As a user, I want operating point, DC sweep and transient analyses so that I can characterise a circuit.",
+      "acceptanceCriteria": [
+        "Each analysis has a typed parameter set and an `.elec/sim/` config file",
+        "Test: RC step response matches V(t) = V0(1 - exp(-t/RC)) within 1%",
+        "Aborting a running analysis returns within one second",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 41,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-038",
+        "US-040"
+      ]
+    },
+    {
+      "id": "US-042",
+      "title": "AC and noise analyses",
+      "description": "As a user, I want AC and noise analyses so that I can check frequency behaviour.",
+      "acceptanceCriteria": [
+        "AC sweep supports decade, octave and linear steps on lin or log axes",
+        "Test: RC cutoff frequency matches 1/(2*pi*R*C) within 1%",
+        "Noise analysis returns input and output noise spectra",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 42,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-041"
+      ]
+    },
+    {
+      "id": "US-043",
+      "title": "Pole-zero, transfer function and sensitivity analyses",
+      "description": "As a user, I want small-signal analyses so that I can characterise stability and sensitivity.",
+      "acceptanceCriteria": [
+        "Pole-zero returns poles and zeros as complex values",
+        "Transfer function returns DC gain and input/output impedance at the operating point",
+        "Test: RC low-pass pole matches -1/(RC) within 1%",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 43,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-041"
+      ]
+    },
+    {
+      "id": "US-044",
+      "title": "Probes",
+      "description": "As a user, I want to mark nets and pins as probes so that I choose what is recorded.",
+      "acceptanceCriteria": [
+        "A probe can be toggled on the net or pin under the cursor from the keyboard",
+        "Probes show as markers on the schematic and persist in `.elec/sim/probes.toml` per sheet instance path",
+        "Command-layer test: toggle a probe, reload, confirm it is still there",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 44,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-023",
+        "US-020"
+      ]
+    },
+    {
+      "id": "US-045",
+      "title": "Probe list panel",
+      "description": "As a user, I want a list of probes so that I can review and remove them.",
+      "acceptanceCriteria": [
+        "Panel lists probes by net name; `d` removes; `Enter` centres the canvas on the probe",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 45,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-044"
+      ]
+    },
+    {
+      "id": "US-046",
+      "title": "Plot view",
+      "description": "As a user, I want a keyboard-driven plot view so that I can inspect waveforms.",
+      "acceptanceCriteria": [
+        "Multi-trace plot with lin/log axes, grid and legend",
+        "Traces can be hidden and renamed from the keyboard",
+        "Scales are chosen from the data with SI prefixes",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 46,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-037",
+        "US-013"
+      ]
+    },
+    {
+      "id": "US-047",
+      "title": "Cursors and measurements",
+      "description": "As a user, I want cursors and measurements so that I can read values.",
+      "acceptanceCriteria": [
+        "`c` toggles cursors; readout shows delta and each cursor's value",
+        "Measurements per trace: min, max, peak-to-peak, mean, frequency",
+        "Test: frequency measurement on a synthetic sine is within 0.5%",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 47,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-046"
+      ]
+    },
+    {
+      "id": "US-048",
+      "title": "Trace math and FFT",
+      "description": "As a user, I want derived traces and spectra so that I can analyse results.",
+      "acceptanceCriteria": [
+        "`m` defines a trace from an expression over existing traces",
+        "FFT view computes the spectrum of a selected transient trace",
+        "Test: FFT of a synthetic sine peaks at its frequency bin",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 48,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-047"
+      ]
+    },
+    {
+      "id": "US-049",
+      "title": "Plot export",
+      "description": "As a user, I want to export plots so that I can share results.",
+      "acceptanceCriteria": [
+        "CSV export writes time or frequency and each visible trace",
+        "PNG export writes the plot as shown",
+        "Test: CSV export of a known trace re-reads with equal values",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 49,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-046"
+      ]
+    },
+    {
+      "id": "US-050",
+      "title": "Test file format",
+      "description": "As a user, I want to define tests as assertions on measurements so that a design is validated objectively.",
+      "acceptanceCriteria": [
+        "YAML in `.elec/tests/`: name, analysis, measurement, assertion (range, ratio, monotonic, settle time)",
+        "Assertion evaluation is a pure function from waveforms to pass/fail plus measured value",
+        "Test: each assertion kind passes and fails on constructed waveforms",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 50,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-037"
+      ]
+    },
+    {
+      "id": "US-051",
+      "title": "Test runner",
+      "description": "As a user, I want to run tests and see pass/fail so that I know whether the circuit is valid.",
+      "acceptanceCriteria": [
+        "`elec test run [name]` and `t` in the GUI run tests and report pass/fail per test",
+        "Report includes measured value, expected range and failing expression",
+        "Test: a deliberately failing assertion reports failure",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 51,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-050",
+        "US-041"
+      ]
+    },
+    {
+      "id": "US-052",
+      "title": "PDF test report",
+      "description": "As a user, I want a printable report so that validation can be shared.",
+      "acceptanceCriteria": [
+        "`elec test report <pdf>` writes a PDF with one section per test: setup, pass/fail, measured values and the plot",
+        "The report can also be produced from the GUI test panel",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 52,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-051",
+        "US-049"
+      ]
+    },
+    {
+      "id": "US-053",
+      "title": "AI provider trait and configuration",
+      "description": "As a user, I want to configure any OpenAI-compatible or Anthropic endpoint, including a local server, so that I control model and cost.",
+      "acceptanceCriteria": [
+        "`~/.config/elecagent/ai.toml` defines providers (kind, base URL, model); secrets come from environment variables or a named command",
+        "Provider trait covers chat, tool calls and image input",
+        "Config parse errors name the offending key",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 53,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-001"
+      ]
+    },
+    {
+      "id": "US-054",
+      "title": "OpenAI-compatible provider",
+      "description": "As a user, I want OpenAI-compatible endpoints supported so that local servers work.",
+      "acceptanceCriteria": [
+        "Implements chat, tool calls and image input against a local HTTP fixture server",
+        "Tests cover plain reply, tool-call request, tool-result round trip and HTTP error",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 54,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-053"
+      ]
+    },
+    {
+      "id": "US-055",
+      "title": "Anthropic provider",
+      "description": "As a user, I want Anthropic endpoints supported so that I can choose the model.",
+      "acceptanceCriteria": [
+        "Implements chat, tool calls and image input against a local HTTP fixture server",
+        "Tests cover plain reply, tool-call request, tool-result round trip and HTTP error",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 55,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-053"
+      ]
+    },
+    {
+      "id": "US-056",
+      "title": "`elec ai check`",
+      "description": "As a user, I want to verify my AI configuration so that failures are obvious.",
+      "acceptanceCriteria": [
+        "`elec ai check` verifies connectivity and reports tool-calling and vision support per configured provider",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 56,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-054",
+        "US-055"
+      ]
+    },
+    {
+      "id": "US-057",
+      "title": "Read tools",
+      "description": "As an AI assistant, I need read tools so that I can understand the project.",
+      "acceptanceCriteria": [
+        "Tools: project summary, sheets, components, nets, ERC markers, test and simulation results",
+        "Each tool calls the command bus and returns JSON",
+        "Tool catalog is exported as JSON Schema for both providers",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 57,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-056",
+        "US-032",
+        "US-034",
+        "US-051"
+      ]
+    },
+    {
+      "id": "US-058",
+      "title": "Propose-change tool",
+      "description": "As an AI assistant, I need a propose-change tool so that I can suggest edits.",
+      "acceptanceCriteria": [
+        "Write tool emits a ChangeSet JSON validated against a published schema; invalid sets are rejected without touching the document",
+        "Valid proposals are stored with the conversation turn that produced them",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 58,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-057",
+        "US-005"
+      ]
+    },
+    {
+      "id": "US-059",
+      "title": "Proposal review panel",
+      "description": "As a user, I want to see AI edits as a diff before they apply so that I stay in control.",
+      "acceptanceCriteria": [
+        "Panel lists added, changed and removed items and highlights them on the canvas",
+        "`y` applies (one undo step), `n` rejects",
+        "Command-layer test: apply then undo restores the document",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 59,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-058",
+        "US-035"
+      ]
+    },
+    {
+      "id": "US-060",
+      "title": "Review editing and auto-apply",
+      "description": "As a user, I want to edit a proposal and to auto-apply low-risk categories so that review fits my trust level.",
+      "acceptanceCriteria": [
+        "`e` opens the change set as editable JSON; invalid edits are rejected with reasons",
+        "Per-category auto-apply switches exist in settings and are off by default",
+        "Test: an enabled category applies without review; a disabled one does not",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 60,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-059"
+      ]
+    },
+    {
+      "id": "US-061",
+      "title": "Component selection assistant",
+      "description": "As a user, I want AI to suggest parts from requirements so that selection is faster.",
+      "acceptanceCriteria": [
+        "From a requirements prompt the assistant searches the local index and returns ranked candidates with reasons",
+        "A candidate is always a real `library:nickname` from the index; unknown names are dropped",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 61,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-057"
+      ]
+    },
+    {
+      "id": "US-062",
+      "title": "Place suggested component",
+      "description": "As a user, I want to place a suggested part in one step so that selection flows into the schematic.",
+      "acceptanceCriteria": [
+        "Choosing a candidate produces a placement proposal in the review panel",
+        "Command-layer test: accept places the symbol",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 62,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-061",
+        "US-059"
+      ]
+    },
+    {
+      "id": "US-063",
+      "title": "Sub-circuit assistant",
+      "description": "As a user, I want AI to draft a sub-circuit so that I start from a sensible block.",
+      "acceptanceCriteria": [
+        "A prompt yields a placed and wired block as one proposal",
+        "Connectivity check runs on the proposal before it is shown; unconnected pins other than those requested are listed",
+        "Command-layer test on a prompt fixture: accepting yields zero unexpected unconnected pins",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 63,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-059"
+      ]
+    },
+    {
+      "id": "US-064",
+      "title": "Validation assistant",
+      "description": "As a user, I want AI to explain ERC, simulation and test failures and propose fixes so that debugging is quicker.",
+      "acceptanceCriteria": [
+        "Selecting a marker or failed test sends it to the assistant with its context",
+        "Reply can include a fix as a proposal",
+        "Conversation is appended to `.elec/ai/notes.md`",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 64,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-059",
+        "US-033",
+        "US-051"
+      ]
+    },
+    {
+      "id": "US-065",
+      "title": "`ComponentSource` trait and KiCad official source",
+      "description": "As a user, I want component sources behind one interface so that more can be added.",
+      "acceptanceCriteria": [
+        "Trait: search, fetch (symbol, linked footprint, 3D model), licence",
+        "KiCad official libraries adapter fetches from the configured library URL and is verified against recorded HTTP fixtures",
+        "Sources without a licence are refused",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 65,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-057"
+      ]
+    },
+    {
+      "id": "US-066",
+      "title": "Web import into project library",
+      "description": "As a user, I want missing components fetched from the web into my project library so that I don't leave the harness.",
+      "acceptanceCriteria": [
+        "Approved import writes symbol, footprint and 3D model to `<project>/library/` and registers them in the project library table",
+        "Metadata records source URL, licence and date",
+        "Import requires user approval; fixture tests cover success, not-found and licence-missing",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 66,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-065",
+        "US-015"
+      ]
+    },
+    {
+      "id": "US-067",
+      "title": "SnapEDA source adapter",
+      "description": "As a user, I want SnapEDA searchable so that more parts are available.",
+      "acceptanceCriteria": [
+        "Implements search and fetch for the source, verified against recorded HTTP fixtures",
+        "Missing credentials produce an error naming the required setting",
+        "The source's licensing terms are shown in the import approval step",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 67,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-066"
+      ]
+    },
+    {
+      "id": "US-068",
+      "title": "Ultra Librarian source adapter",
+      "description": "As a user, I want Ultra Librarian searchable so that more parts are available.",
+      "acceptanceCriteria": [
+        "Implements search and fetch for the source, verified against recorded HTTP fixtures",
+        "Missing credentials produce an error naming the required setting",
+        "The source's licensing terms are shown in the import approval step",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 68,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-066"
+      ]
+    },
+    {
+      "id": "US-069",
+      "title": "Digi-Key source adapter",
+      "description": "As a user, I want Digi-Key searchable so that more parts are available.",
+      "acceptanceCriteria": [
+        "Implements search and fetch for the source, verified against recorded HTTP fixtures",
+        "Missing credentials produce an error naming the required setting",
+        "The source's licensing terms are shown in the import approval step",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 69,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-066"
+      ]
+    },
+    {
+      "id": "US-070",
+      "title": "AI test proposal",
+      "description": "As a user, I want AI to propose tests from the schematic so that validation covers what I forgot.",
+      "acceptanceCriteria": [
+        "From sheet and intent text the assistant writes tests in the `.elec/tests/` YAML format",
+        "Proposed tests run immediately; results and YAML show in the review panel",
+        "Accepting writes the files; rejecting leaves `.elec/tests/` unchanged",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 70,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-051",
+        "US-057",
+        "US-059"
+      ]
+    },
+    {
+      "id": "US-071",
+      "title": "Image import command",
+      "description": "As a user, I want to import a hand sketch or photo of a schematic so that it becomes an editable design.",
+      "acceptanceCriteria": [
+        "`elec import image <file>` sends the image to a vision-capable model and returns components and connections as JSON",
+        "Without a vision model the command fails naming the requirement",
+        "Fixture test parses a canned model reply into components and connections",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 71,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-056"
+      ]
+    },
+    {
+      "id": "US-072",
+      "title": "Image import proposal",
+      "description": "As a user, I want to review an imported sketch against the image so that I can fix what the model got wrong.",
+      "acceptanceCriteria": [
+        "Matched components map to library symbols; unmatched ones appear as placeholders listed for resolution",
+        "Canvas shows the proposal beside the source image with matching orientation",
+        "Command-layer test: accepting adds the matched symbols",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 72,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-071",
+        "US-059"
+      ]
+    },
+    {
+      "id": "US-073",
+      "title": "KiCad 10 PCB reader: footprints and copper",
+      "description": "As a user, I want to open existing KiCad 10 boards so that I can continue old work.",
+      "acceptanceCriteria": [
+        "Parses footprints, pads, tracks, vias, layers and the board outline from a KiCad 10 `.kicad_pcb`",
+        "Version handling follows the schematic reader; the fixture board is generated with the installed `pcbnew` Python module (10.0.8)",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 73,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-003",
+        "US-004"
+      ]
+    },
+    {
+      "id": "US-074",
+      "title": "KiCad 10 PCB reader: zones and rules",
+      "description": "As a user, I want all board constructs read so that nothing is lost when opening a file.",
+      "acceptanceCriteria": [
+        "Parses zones (filled polygons and fill settings), blind and buried vias, and board design rules",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 74,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-073"
+      ]
+    },
+    {
+      "id": "US-075",
+      "title": "KiCad 10 PCB writer",
+      "description": "As a user, I want to save boards that KiCad 10 opens without repair prompts.",
+      "acceptanceCriteria": [
+        "Round-trip test on a board with zones and blind vias gives an equal document",
+        "`kicad-cli pcb export gerbers` succeeds on a written board",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 75,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-074"
+      ]
+    },
+    {
+      "id": "US-076",
+      "title": "PCB canvas",
+      "description": "As a user, I want to see and navigate the board so that I can lay it out.",
+      "acceptanceCriteria": [
+        "Canvas with pan/zoom draws pads, tracks, vias, zones and outline per layer",
+        "Layer visibility toggles and a layer panel; items can be highlighted",
+        "Hit test returns the topmost item on visible layers",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 76,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-075",
+        "US-014"
+      ]
+    },
+    {
+      "id": "US-077",
+      "title": "PCB change operations",
+      "description": "As a user, I want board edits as change sets so that they are undoable.",
+      "acceptanceCriteria": [
+        "Move, rotate, flip and delete footprint, and add/delete track and via, are change-set builders",
+        "Property test: apply plus inverse restores the board",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 77,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-075",
+        "US-005"
+      ]
+    },
+    {
+      "id": "US-078",
+      "title": "Board sync from netlist",
+      "description": "As a user, I want each board updated from the schematic so that nets and footprints match.",
+      "acceptanceCriteria": [
+        "Sync adds, removes and rewires footprints per the annotated netlist, keeping existing placement",
+        "Test: renaming a net propagates; removing a component removes its footprint",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 78,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-077",
+        "US-034"
+      ]
+    },
+    {
+      "id": "US-079",
+      "title": "Board sync command and sheet assignment",
+      "description": "As a user, I want to choose which sheets go to each board so that multi-board projects work.",
+      "acceptanceCriteria": [
+        "`elec board sync <board>` works; a board takes only the sheets assigned to it in the sidecar",
+        "New footprints are placed in an import area",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 79,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-078",
+        "US-010"
+      ]
+    },
+    {
+      "id": "US-080",
+      "title": "Footprint chooser",
+      "description": "As a user, I want help choosing a footprint when a symbol allows several so that I pick the right package.",
+      "acceptanceCriteria": [
+        "Symbols without a footprint or with several candidates open a chooser listing candidates from the symbol's footprint filters",
+        "Each candidate shows package, height and pad count",
+        "Choosing assigns the footprint field; `elec board sync` adds the footprint",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 80,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-076",
+        "US-015"
+      ]
+    },
+    {
+      "id": "US-081",
+      "title": "Footprint recommendation",
+      "description": "As a user, I want a ranked footprint recommendation with reasons so that package choice is faster.",
+      "acceptanceCriteria": [
+        "From user constraints the assistant ranks candidates with reasons, shown in the chooser",
+        "Accepting a recommendation assigns the footprint and syncs to every board",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 81,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-080",
+        "US-057",
+        "US-079"
+      ]
+    },
+    {
+      "id": "US-082",
+      "title": "Track geometry and clearance checking",
+      "description": "As a developer, I want clearance checks as pure functions so that routing and AI can call them.",
+      "acceptanceCriteria": [
+        "Pure functions compute segment/segment, segment/pad and via/pad distances",
+        "Clearance check compares against board design rules per layer and net class",
+        "Tests cover violating and non-violating geometries",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 82,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-077"
+      ]
+    },
+    {
+      "id": "US-083",
+      "title": "Interactive routing",
+      "description": "As a user, I want to route tracks from the keyboard so that layout doesn't require a mouse.",
+      "acceptanceCriteria": [
+        "`q` routes from the pad or track under the cursor, `v` places a via, `Space` toggles the layer",
+        "Violations are drawn in the error colour while routing",
+        "Routed tracks persist after save and reload",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 83,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-082",
+        "US-076"
+      ]
+    },
+    {
+      "id": "US-084",
+      "title": "Routing edits",
+      "description": "As a user, I want to remove tracks so that I can redo a route.",
+      "acceptanceCriteria": [
+        "`d` deletes the track under the cursor; `D` rip-ups the whole net",
+        "Command-layer test: rip-up removes all tracks and vias of one net and no others",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 84,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-083"
+      ]
+    },
+    {
+      "id": "US-085",
+      "title": "Deterministic placer: grouping and keep-outs",
+      "description": "As a user, I want components grouped by net affinity so that routing is short.",
+      "acceptanceCriteria": [
+        "Placer groups components by net affinity and respects keep-out areas and the board outline",
+        "Placer is a pure function of the board and returns a change set",
+        "Test: total net length on a fixture is lower than that of the imported layout",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 85,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-078"
+      ]
+    },
+    {
+      "id": "US-086",
+      "title": "Placer: connectors and decoupling",
+      "description": "As a user, I want connectors at edges and decoupling capacitors near their ICs so that the floorplan is sensible.",
+      "acceptanceCriteria": [
+        "Connectors are placed along board edges; decoupling capacitors within a configurable distance of their IC power pins",
+        "Tests assert both rules on a fixture",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 86,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-085"
+      ]
+    },
+    {
+      "id": "US-087",
+      "title": "Placement proposal review",
+      "description": "As a user, I want AI to propose component placement so that I start from a sensible floorplan.",
+      "acceptanceCriteria": [
+        "Deterministic placement and AI-supplied constraints both produce a proposal in the review panel",
+        "Applying a placement is one change set and fully undoable",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 87,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-086",
+        "US-059"
+      ]
+    },
+    {
+      "id": "US-088",
+      "title": "Stackup and closed-form impedance",
+      "description": "As a user, I want trace width and gap for my stackup so that controlled-impedance nets are right.",
+      "acceptanceCriteria": [
+        "Stackup (layers, dielectric thickness, Er, copper) and target impedance stored per board in the sidecar",
+        "Computes width for single-ended and width/gap for differential lines from closed-form formulas",
+        "Tests: microstrip and stripline results match IPC-2141 reference values within 5%",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 88,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-075"
+      ]
+    },
+    {
+      "id": "US-089",
+      "title": "Impedance plugin interface",
+      "description": "As a user, I want to swap in a field solver so that RF work can use better models.",
+      "acceptanceCriteria": [
+        "An `ImpedanceSolver` trait lets an external field-solver adapter replace the closed-form formulas",
+        "The solver in use is recorded in the board sidecar",
+        "Test: a stub solver is selected by configuration",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 89,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-088"
+      ]
+    },
+    {
+      "id": "US-090",
+      "title": "Differential-pair route proposal",
+      "description": "As a user, I want help routing differential pairs so that high-speed sections are correct.",
+      "acceptanceCriteria": [
+        "Selecting a pair and asking for a route produces a length-matched geometry proposal at the computed width/gap",
+        "Proposal is checked by the clearance functions before it is shown",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 90,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-089",
+        "US-082"
+      ]
+    },
+    {
+      "id": "US-091",
+      "title": "Route impedance report",
+      "description": "As a user, I want length mismatch and impedance per route so that I know a pair is acceptable.",
+      "acceptanceCriteria": [
+        "Per-route length mismatch and computed impedance are reported",
+        "Routes exceeding the configured mismatch tolerance are flagged",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 91,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-090"
+      ]
+    },
+    {
+      "id": "US-092",
+      "title": "`kicad-cli pcb drc` wrapper",
+      "description": "As a developer, I want DRC results as data so that the GUI and AI can use them.",
+      "acceptanceCriteria": [
+        "Runs `kicad-cli pcb drc --format json --severity-all` and parses type, severity, description and position",
+        "Test: fixture with a clearance violation reports it",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 92,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-075"
+      ]
+    },
+    {
+      "id": "US-093",
+      "title": "DRC markers",
+      "description": "As a user, I want design rule violations shown on the board so that it is manufacturable.",
+      "acceptanceCriteria": [
+        "DRC runs from the palette and on save; violations appear as markers; `n`/`N` cycle them",
+        "A violation can be sent to the validation assistant",
+        "Command-layer test: violations map to canvas positions",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes",
+        "Command-layer integration test covers the action each keybinding dispatches to",
+        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+      ],
+      "priority": 93,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-092",
+        "US-031",
+        "US-064"
+      ]
+    },
+    {
+      "id": "US-094",
+      "title": "Panelisation generator",
+      "description": "As a user, I want to build a panel from a board so that small boards can be assembled in batches.",
+      "acceptanceCriteria": [
+        "Generates a separate panel `.kicad_pcb` from columns, rows, spacing and separation method (V-cut or mouse bites)",
+        "Original board file is unchanged",
+        "Test: a 2x2 panel contains four copies at the expected offsets",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 94,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-077"
+      ]
+    },
+    {
+      "id": "US-095",
+      "title": "Panel regeneration and check",
+      "description": "As a user, I want the panel kept in step with the board so that I can iterate.",
+      "acceptanceCriteria": [
+        "`elec panel regenerate` rebuilds the panel from the current board",
+        "Panel DRC reports no violations beyond the original board's",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 95,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-094",
+        "US-092"
+      ]
+    },
+    {
+      "id": "US-096",
+      "title": "`kicad-cli pcb export` wrapper",
+      "description": "As a developer, I want production outputs as wrapped commands so that export is reliable.",
+      "acceptanceCriteria": [
+        "Exports Gerbers, drill files, IPC-D-356 netlist, component positions and STEP for a board",
+        "Each failing `kicad-cli` step returns an error naming the command and exit code",
+        "Test: a written board exports all five outputs",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 96,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-075"
+      ]
+    },
+    {
+      "id": "US-097",
+      "title": "BOM and pick-and-place",
+      "description": "As a user, I want a BOM and placement files so that assembly can be ordered.",
+      "acceptanceCriteria": [
+        "BOM CSV from schematic fields with configurable grouping; pick-and-place CSV per board side",
+        "Test: a fixture with two identical resistors groups to one BOM line with quantity 2 when grouped by value and footprint",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 97,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-034"
+      ]
+    },
+    {
+      "id": "US-098",
+      "title": "`elec export fab`",
+      "description": "As a user, I want a fabrication package so that I can order boards.",
+      "acceptanceCriteria": [
+        "Writes `exports/<board>-<timestamp>/` with a ZIP, layer list and stackup summary",
+        "Exits non-zero if any export step fails",
+        "Test: export of a fixture board produces the ZIP and both summary files",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 98,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-096",
+        "US-097",
+        "US-088"
+      ]
+    },
+    {
+      "id": "US-099",
+      "title": "Keyboard coverage audit",
+      "description": "As a user, I want every action reachable by key so that the mouse is optional.",
+      "acceptanceCriteria": [
+        "Test enumerates every action ID and fails on any unbound in its context unless listed as palette-only",
+        "Help overlay lists every binding of the active context",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 99,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-013",
+        "US-093",
+        "US-072",
+        "US-045"
+      ]
+    },
+    {
+      "id": "US-100",
+      "title": "Documentation and packaging",
+      "description": "As a new user, I want a README, keymap reference and a build recipe so that I can install and learn the tool.",
+      "acceptanceCriteria": [
+        "README covers build, dependencies (`kicad-cli`, `libngspice`), AI configuration and a guided first project",
+        "Keymap reference generated from the default keymap file",
+        "PKGBUILD builds and installs `elec` and `elec-agent` binaries",
+        "cargo xtask fmt passes",
+        "cargo xtask clippy passes",
+        "cargo xtask test passes"
+      ],
+      "priority": 100,
+      "passes": false,
+      "notes": "",
+      "dependsOn": [
+        "US-098",
+        "US-099"
+      ]
+    }
+  ],
+  "metadata": {
+    "updatedAt": "2026-11-28T18:26:52.503Z"
+  }
+}

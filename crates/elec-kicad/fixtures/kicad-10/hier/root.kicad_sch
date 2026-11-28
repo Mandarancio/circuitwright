@@ -1,0 +1,212 @@
+(kicad_sch
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "0f6a5b1e-0000-4000-8000-000000000300")
+	(paper "A4")
+	(title_block
+		(title "Hierarchy root")
+	)
+	(lib_symbols)
+	(wire
+		(pts
+			(xy 12.7 25.4) (xy 20.32 25.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000360")
+	)
+	(wire
+		(pts
+			(xy 50.8 30.48) (xy 60.96 30.48)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000361")
+	)
+	(wire
+		(pts
+			(xy 60.96 30.48) (xy 60.96 25.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000362")
+	)
+	(wire
+		(pts
+			(xy 60.96 25.4) (xy 80.01 25.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000363")
+	)
+	(wire
+		(pts
+			(xy 110.49 30.48) (xy 119.38 30.48)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000364")
+	)
+	(label "DRV"
+		(at 12.7 25.4 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000370")
+	)
+	(global_label "OUT"
+		(shape output)
+		(at 119.38 30.48 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000371")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 119.38 30.48 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(sheet
+		(at 20.32 20.32)
+		(size 30.48 20.32)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000301")
+		(property "Sheetname" "amp_a"
+			(at 20.32 19.6088 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Sheetfile" "child.kicad_sch"
+			(at 20.32 41.2242 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "VIN" input
+			(at 20.32 25.4 180)
+			(uuid "0f6a5b1e-0000-4000-8000-000000000380")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(pin "VOUT" output
+			(at 50.8 30.48 0)
+			(uuid "0f6a5b1e-0000-4000-8000-000000000381")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(sheet
+		(at 80.01 20.32)
+		(size 30.48 20.32)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "0f6a5b1e-0000-4000-8000-000000000302")
+		(property "Sheetname" "amp_b"
+			(at 80.01 19.6088 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Sheetfile" "child.kicad_sch"
+			(at 80.01 41.2242 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "VIN" input
+			(at 80.01 25.4 180)
+			(uuid "0f6a5b1e-0000-4000-8000-000000000382")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(pin "VOUT" output
+			(at 110.49 30.48 0)
+			(uuid "0f6a5b1e-0000-4000-8000-000000000383")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+)

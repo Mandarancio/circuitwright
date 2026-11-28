@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/elec-core",
+    "crates/elec-kicad",
+    "crates/elec-netlist",
+    "crates/elec-sim",
+    "crates/elec-pcb",
+    "crates/elec-ai",
+    "crates/elec-cli",
+    "crates/elec-app",
+    "crates/xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"

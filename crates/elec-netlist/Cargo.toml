@@ -1,0 +1,4 @@
+[package]
+name = "elec-netlist"
+version.workspace = true
+edition.workspace = true

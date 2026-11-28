@@ -1,0 +1,4 @@
+[package]
+name = "elec-ai"
+version.workspace = true
+edition.workspace = true

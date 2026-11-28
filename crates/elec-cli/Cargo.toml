@@ -1,0 +1,8 @@
+[package]
+name = "elec-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "elec"
+path = "src/main.rs"
