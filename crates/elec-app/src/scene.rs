@@ -27,6 +27,8 @@ pub enum Scene {
     Chooser,
     /// The wire tool with a wire in progress and the pointer preview.
     Wire,
+    /// The property editor over the selected symbol, typing a value.
+    PropertyEditor,
 }
 
 /// The scene that types into the symbol chooser.
@@ -51,6 +53,7 @@ impl Scene {
         Scene::Edited,
         Scene::Chooser,
         Scene::Wire,
+        Scene::PropertyEditor,
     ];
 
     /// How the scene is named on the command line.
@@ -64,6 +67,7 @@ impl Scene {
             Self::Edited => "edited",
             Self::Chooser => "chooser",
             Self::Wire => "wire",
+            Self::PropertyEditor => "property-editor",
         }
     }
 
@@ -78,6 +82,7 @@ impl Scene {
             Self::Edited => "the canvas after a symbol was moved",
             Self::Chooser => "the symbol chooser over the sheet, filtered to a query",
             Self::Wire => "the wire tool with a wire in progress and the pointer preview",
+            Self::PropertyEditor => "the property editor over the selected symbol, typing a value",
         }
     }
 
@@ -187,6 +192,32 @@ impl Scene {
                     x: elec_core::geometry::Millimetres(50.0),
                     y: elec_core::geometry::Millimetres(50.0),
                 }));
+            }
+            Self::PropertyEditor => {
+                // Select the document's first symbol and open the editor,
+                // then type a value into it.
+                let uuid = shell
+                    .sheet()
+                    .file
+                    .document
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        elec_core::schematic::Item::Symbol(symbol)
+                            if !symbol.properties.is_empty() =>
+                        {
+                            Some(symbol.uuid)
+                        }
+                        _ => None,
+                    });
+                if let Some(uuid) = uuid {
+                    shell.select(uuid, false);
+                    shell.run(Action::EditProperties);
+                    shell.key(Key::Char('v'));
+                    for c in "4k7".chars() {
+                        shell.key(Key::Char(c));
+                    }
+                }
             }
         }
         shell
@@ -358,5 +389,51 @@ mod tests {
         assert!(shell.wire().is_some());
         assert_eq!(shell.wire().unwrap().len(), 2);
         assert!(shell.wire_pointer_point().is_some());
+    }
+
+    #[test]
+    fn the_property_editor_scene_types_a_value_into_the_first_symbol() {
+        let (dir, _project) = project();
+        // The scene's project must hold a symbol with properties, or the
+        // editor never opens. Write one into the root sheet.
+        {
+            let root = dir.join("robot.kicad_sch");
+            let text = std::fs::read_to_string(&root).unwrap();
+            let mut file = elec_kicad::sch::read_schematic(&text).unwrap();
+            let mut symbol = elec_core::schematic::SymbolInstance::new(
+                "Device:R",
+                elec_core::geometry::Placement {
+                    position: elec_core::geometry::Point {
+                        x: elec_core::geometry::Millimetres(60.0),
+                        y: elec_core::geometry::Millimetres(50.0),
+                    },
+                    rotation: elec_core::geometry::Degrees(0.0),
+                    mirror: None,
+                },
+            );
+            symbol.properties = vec![
+                elec_core::schematic::Property {
+                    name: "Reference".into(),
+                    value: "R1".into(),
+                    hidden: false,
+                },
+                elec_core::schematic::Property {
+                    name: "Value".into(),
+                    value: "10k".into(),
+                    hidden: false,
+                },
+            ];
+            file.document
+                .items
+                .push(elec_core::schematic::Item::Symbol(symbol));
+            std::fs::write(&root, elec_kicad::sch::write_schematic(&file)).unwrap();
+        }
+        let project = elec_kicad::project::open(&dir.join("robot.kicad_pro")).unwrap();
+        let shell = Scene::PropertyEditor.open(project);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(shell.mode(), Mode::EditingProperty);
+        let edit = shell.property_edit().expect("the editor is open");
+        assert_eq!(edit.text, "4k7", "the scene typed a value");
     }
 }

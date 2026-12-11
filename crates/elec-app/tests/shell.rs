@@ -32,7 +32,7 @@ impl Scratch {
         let sch = self.0.join("robot.kicad_sch");
         let mut file =
             elec_kicad::sch::read_schematic(&std::fs::read_to_string(&sch).unwrap()).unwrap();
-        let symbol = elec_core::schematic::SymbolInstance::new(
+        let mut symbol = elec_core::schematic::SymbolInstance::new(
             "Device:R",
             elec_core::geometry::Placement {
                 position: elec_core::geometry::Point {
@@ -43,6 +43,18 @@ impl Scratch {
                 mirror: None,
             },
         );
+        symbol.properties = vec![
+            elec_core::schematic::Property {
+                name: "Reference".into(),
+                value: "R1".into(),
+                hidden: false,
+            },
+            elec_core::schematic::Property {
+                name: "Value".into(),
+                value: "10k".into(),
+                hidden: false,
+            },
+        ];
         file.document
             .items
             .push(elec_core::schematic::Item::Symbol(symbol));
@@ -168,6 +180,7 @@ fn effect(shell: &Shell, action: Action) -> &'static str {
         }
         Action::PlaceSymbol if shell.mode() == Mode::Normal => "chooser closed",
         Action::StartWire if shell.mode() == Mode::DrawingWire => "wire started",
+        Action::EditProperties if shell.mode() == Mode::EditingProperty => "property editor",
         _ => "nothing",
     }
 }
@@ -227,6 +240,7 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
                 Action::ChooseSymbol => "chooser opened",
                 Action::PlaceSymbol => "chooser closed",
                 Action::StartWire => "wire started",
+                Action::EditProperties => "property editor",
                 Action::StartLocalLabel | Action::StartGlobalLabel | Action::StartPowerLabel => {
                     "label started"
                 }
@@ -279,7 +293,7 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
                 );
             }
             Action::PaletteDown => assert!(shell.is_selected(1)),
-            Action::PaletteUp => assert!(shell.is_selected(7), "wraps to the last entry"),
+            Action::PaletteUp => assert!(shell.is_selected(8), "wraps to the last entry"),
             Action::PaletteRun => {
                 assert_eq!(shell.mode(), Mode::Normal);
                 assert_eq!(shell.status(), "no boards", "runs the first entry, Boards");
@@ -432,6 +446,106 @@ fn a_change_is_recorded_undone_and_redone_through_the_keys() {
     assert_ne!(shell.sheet().file.document, original);
     assert!(shell.history().can_undo());
     assert!(!shell.history().can_redo());
+}
+
+#[test]
+fn e_opens_the_property_editor_and_v_types_a_value() {
+    use elec_core::geometry::{Degrees, Placement, Point};
+    use elec_core::schematic::{Item, Property, SymbolInstance};
+
+    let scratch = Scratch::new();
+    let kicad_pro = scratch.init_project();
+
+    // A symbol with properties to edit.
+    {
+        let root = scratch.path().join("robot.kicad_sch");
+        let text = std::fs::read_to_string(&root).unwrap();
+        let mut file = elec_kicad::sch::read_schematic(&text).unwrap();
+        let mut symbol = SymbolInstance::new(
+            "Device:R",
+            Placement {
+                position: Point {
+                    x: elec_core::geometry::Millimetres(60.0),
+                    y: elec_core::geometry::Millimetres(70.0),
+                },
+                rotation: Degrees(0.0),
+                mirror: None,
+            },
+        );
+        symbol.properties = vec![
+            Property {
+                name: "Reference".into(),
+                value: "R1".into(),
+                hidden: false,
+            },
+            Property {
+                name: "Value".into(),
+                value: "10k".into(),
+                hidden: false,
+            },
+        ];
+        file.document.items.push(Item::Symbol(symbol));
+        std::fs::write(&root, elec_kicad::sch::write_schematic(&file)).unwrap();
+    }
+
+    let mut shell = launch(&[kicad_pro.to_str().unwrap()]);
+    shell.canvas_seen(elec_app::shell::HOME_CANVAS);
+    let original = shell.sheet().file.document.clone();
+
+    let symbol = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Symbol(symbol) if !symbol.properties.is_empty() => Some(symbol.uuid),
+            _ => None,
+        })
+        .unwrap();
+    shell.select(symbol, false);
+
+    // `e` opens the property editor over the symbol.
+    shell.key(Key::Char('e'));
+    assert_eq!(shell.mode(), elec_app::shell::Mode::EditingProperty);
+    let edit = shell.property_edit().unwrap();
+    assert_eq!(edit.index, 0);
+    assert_eq!(edit.symbol_uuid, symbol);
+
+    // The cursor walks the properties; `v` types the value.
+    shell.key(Key::ArrowDown);
+    assert_eq!(shell.property_edit().unwrap().index, 1);
+    shell.key(Key::Char('v'));
+    for c in "4k7".chars() {
+        shell.key(Key::Char(c));
+    }
+    assert_eq!(shell.property_edit().unwrap().text, "4k7");
+
+    // Enter commits the typed value and keeps the editor open.
+    shell.key(Key::Enter);
+    let committed = shell.sheet().file.document.find(symbol);
+    match committed {
+        Some(elec_core::schematic::ItemRef::Item(Item::Symbol(symbol))) => {
+            assert_eq!(symbol.properties[1].value, "4k7");
+        }
+        other => panic!("expected the symbol back, got {other:?}"),
+    }
+    assert_eq!(shell.mode(), elec_app::shell::Mode::EditingProperty);
+
+    // Esc closes the editor.
+    shell.key(Key::Escape);
+    assert_eq!(shell.mode(), elec_app::shell::Mode::Normal);
+    assert!(shell.property_edit().is_none());
+
+    // `u` undoes the committed value.
+    shell.key(Key::Char('u'));
+    match shell.sheet().file.document.find(symbol) {
+        Some(elec_core::schematic::ItemRef::Item(Item::Symbol(symbol))) => {
+            assert_eq!(symbol.properties[1].value, "10k");
+        }
+        other => panic!("expected the symbol back, got {other:?}"),
+    }
+    assert_eq!(shell.sheet().file.document, original);
 }
 
 /// The `Device:R` library symbol, as an embedded `lib_symbols` node. The
@@ -653,8 +767,8 @@ fn the_edit_keys_rotate_mirror_and_delete_the_selected_symbol() {
         .unwrap();
     shell.select(survivor, false);
 
-    // `e` duplicates: two instances, the second offset one grid step.
-    shell.key(Key::Char('e'));
+    // `E` duplicates: two instances, the second offset one grid step.
+    shell.key(Key::Char('E'));
     let symbols: Vec<(uuid::Uuid, elec_core::geometry::Point)> = shell
         .sheet()
         .file

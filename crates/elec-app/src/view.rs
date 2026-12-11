@@ -48,6 +48,7 @@ pub fn ui(shell: &mut Shell, ctx: &egui::Context) {
         Mode::Palette => palette(shell, ctx),
         Mode::Help => help(shell, ctx),
         Mode::SymbolChooser => symbol_chooser(shell, ctx),
+        Mode::EditingProperty => property_editor(shell, ctx),
     }
 }
 
@@ -448,6 +449,64 @@ fn symbol_chooser(shell: &Shell, ctx: &egui::Context) {
             }
             ui.separator();
             ui.weak("type filters · ⌫ deletes · Enter places · ↑↓ walk · Esc closes");
+        });
+}
+
+/// The property editor over the canvas: the symbol's properties in a grid,
+/// the one under the cursor strong; `v`/`V` type its value or name and
+/// Enter commits.
+fn property_editor(shell: &mut Shell, ctx: &egui::Context) {
+    let Some(edit) = shell.property_edit().cloned() else {
+        return;
+    };
+    let symbol = match shell.sheet().file.document.find(edit.symbol_uuid) {
+        Some(elec_core::schematic::ItemRef::Item(elec_core::schematic::Item::Symbol(symbol))) => {
+            symbol.clone()
+        }
+        _ => return,
+    };
+    let mut open = true;
+    egui::Window::new("Properties")
+        .id(egui::Id::new("property_editor"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
+        .show(ctx, |ui| {
+            ui.strong(&symbol.lib_id);
+            ui.separator();
+            egui::Grid::new("property-grid")
+                .num_columns(3)
+                .show(ui, |ui| {
+                    for (position, property) in symbol.properties.iter().enumerate() {
+                        let on = position == edit.index;
+                        let name = egui::Label::new(egui::RichText::new(&property.name).strong())
+                            .selectable(false);
+                        ui.add(name);
+                        if on && edit.typing {
+                            ui.strong(format!(
+                                "{}{}",
+                                property.value,
+                                if edit.field == crate::shell::PropertyField::Value {
+                                    " ✎"
+                                } else {
+                                    ""
+                                }
+                            ));
+                            ui.label(&edit.text);
+                        } else {
+                            ui.monospace(&property.value);
+                            ui.label("");
+                        }
+                        ui.end_row();
+                    }
+                });
+            ui.separator();
+            ui.weak(if edit.typing {
+                "type edits · Enter commits · Esc cancels"
+            } else {
+                "↑↓ walk · v value · V name · Enter commits · Esc closes"
+            });
         });
 }
 

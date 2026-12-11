@@ -57,6 +57,24 @@ pub enum Action {
     NudgeDown,
     /// Copies the selected items, offset by one grid step.
     Duplicate,
+    /// Opens the property editor over the selected symbol.
+    EditProperties,
+    /// Walks the property editor to the next property.
+    PropertyNext,
+    /// Walks the property editor to the previous property.
+    PropertyPrev,
+    /// Edits the value of the property under the cursor.
+    PropertyEditValue,
+    /// Edits the name of the property under the cursor.
+    PropertyEditName,
+    /// Commits the property editor's typed text.
+    PropertyCommit,
+    /// Cancels the property editor's typed text.
+    PropertyCancel,
+    /// Types a character into the property editor's field.
+    PropertyType(char),
+    /// Deletes the last character of the property editor's field.
+    PropertyBackspace,
     /// Deletes the selected items.
     DeleteSelection,
     /// Rotates the selected items a quarter turn about their anchor.
@@ -136,6 +154,11 @@ impl Action {
         Action::NudgeUp,
         Action::NudgeDown,
         Action::Duplicate,
+        Action::EditProperties,
+        Action::PropertyNext,
+        Action::PropertyPrev,
+        Action::PropertyEditValue,
+        Action::PropertyEditName,
         Action::DeleteSelection,
         Action::RotateSelected,
         Action::RotateSelectedBack,
@@ -188,6 +211,15 @@ impl Action {
             Self::NudgeUp => "edit.nudge_up",
             Self::NudgeDown => "edit.nudge_down",
             Self::Duplicate => "edit.duplicate",
+            Self::EditProperties => "edit.properties",
+            Self::PropertyNext => "property.next",
+            Self::PropertyPrev => "property.prev",
+            Self::PropertyEditValue => "property.edit_value",
+            Self::PropertyEditName => "property.edit_name",
+            Self::PropertyCommit => "property.commit",
+            Self::PropertyCancel => "property.cancel",
+            Self::PropertyType(_) => "property.type",
+            Self::PropertyBackspace => "property.backspace",
             Self::DeleteSelection => "edit.delete_selection",
             Self::RotateSelected => "edit.rotate_selected",
             Self::RotateSelectedBack => "edit.rotate_selected_back",
@@ -252,6 +284,15 @@ impl Action {
             Self::NudgeUp => "move the selection one step up",
             Self::NudgeDown => "move the selection one step down",
             Self::Duplicate => "copy the selection",
+            Self::EditProperties => "edit the properties of the selection",
+            Self::PropertyNext => "next property",
+            Self::PropertyPrev => "previous property",
+            Self::PropertyEditValue => "edit the property's value",
+            Self::PropertyEditName => "edit the property's name",
+            Self::PropertyCommit => "commit the property editor",
+            Self::PropertyType(_) => "type a character",
+            Self::PropertyBackspace => "delete a character",
+            Self::PropertyCancel => "cancel the property editor",
             Self::DeleteSelection => "delete the selection",
             Self::RotateSelected => "rotate the selection",
             Self::RotateSelectedBack => "rotate the selection back",
@@ -289,6 +330,11 @@ impl Action {
             (Action::Undo, "Undo", "undo the last edit"),
             (Action::Redo, "Redo", "redo the last undone edit"),
             (Action::SelectAll, "Select all", "select every item"),
+            (
+                Action::EditProperties,
+                "Properties",
+                "edit the properties of the selection",
+            ),
             (
                 Action::Recover,
                 "Recover autosave",
@@ -338,6 +384,13 @@ mod tests {
             Action::RotateSelectedBack,
             Action::MirrorSelectedX,
             Action::MirrorSelectedY,
+            Action::EditProperties,
+            Action::PropertyNext,
+            Action::PropertyPrev,
+            Action::PropertyEditValue,
+            Action::PropertyEditName,
+            Action::PropertyCommit,
+            Action::PropertyCancel,
             Action::StartWire,
             Action::CommitWire,
             Action::FinishWire,

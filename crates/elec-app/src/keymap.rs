@@ -67,7 +67,7 @@ impl Context {
         Self::ALL
             .iter()
             .position(|context| *context == self)
-            .expect("every context is in Context::ALL")
+            .expect("a context is in ALL")
     }
 }
 
@@ -101,13 +101,15 @@ pub const DEFAULT: &str = r#"[global]
     "r" = "autosave.recover"
     "R" = "autosave.discard"
     # selection edits: Ctrl+N/E/S/Y nudge the selection one grid step
-    # (up/down/left/right), e duplicates, x deletes, m mirrors about X,
-    # w/w rotates, p opens the symbol chooser, Enter places it
+    # (up/down/left/right), e opens the property editor, E duplicates,
+    # x deletes, m mirrors about X, w/w rotates, p opens the symbol
+    # chooser, Enter places it
     "Ctrl+N" = "edit.nudge_up"
     "Ctrl+E" = "edit.nudge_down"
     "Ctrl+S" = "edit.nudge_left"
     "Ctrl+Y" = "edit.nudge_right"
-    "e" = "edit.duplicate"
+    "e" = "edit.properties"
+    "E" = "edit.duplicate"
     "x" = "edit.delete_selection"
     "m" = "edit.mirror_selected_x"
     "w" = "edit.rotate_selected"

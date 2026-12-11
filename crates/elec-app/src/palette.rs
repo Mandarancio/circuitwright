@@ -138,6 +138,7 @@ mod tests {
                 "Undo",
                 "Redo",
                 "Select all",
+                "Properties",
                 "Recover autosave",
                 "Discard autosave",
                 "Quit"
@@ -186,6 +187,8 @@ mod tests {
         assert_eq!(palette.selection(), Some(Action::Redo));
         palette.down();
         assert_eq!(palette.selection(), Some(Action::SelectAll));
+        palette.down();
+        assert_eq!(palette.selection(), Some(Action::EditProperties));
         palette.down();
         assert_eq!(palette.selection(), Some(Action::Recover));
         palette.down();

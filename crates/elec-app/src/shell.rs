@@ -42,6 +42,9 @@ pub enum Mode {
     /// A label is being placed: the name is typed inline and committed with
     /// `Enter`.
     PlacingLabel,
+    /// The property editor is open over a symbol: its properties are
+    /// listed, one is typed into inline and committed with `Enter`.
+    EditingProperty,
 }
 
 impl Mode {
@@ -54,6 +57,7 @@ impl Mode {
             Self::SymbolChooser => "symbol chooser",
             Self::DrawingWire => "wire",
             Self::PlacingLabel => "label",
+            Self::EditingProperty => "property editor",
         }
     }
 }
@@ -175,6 +179,38 @@ pub fn overlay_bindings(mode: Mode) -> &'static [Binding] {
                 description: "cancel the label",
             },
         ],
+        Mode::EditingProperty => &[
+            Binding {
+                key: Key::Enter,
+                action: Action::PropertyCommit,
+                description: "commit the property",
+            },
+            Binding {
+                key: Key::Escape,
+                action: Action::PropertyCancel,
+                description: "cancel the property edit",
+            },
+            Binding {
+                key: Key::ArrowDown,
+                action: Action::PropertyNext,
+                description: "next property",
+            },
+            Binding {
+                key: Key::ArrowUp,
+                action: Action::PropertyPrev,
+                description: "previous property",
+            },
+            Binding {
+                key: Key::Char('v'),
+                action: Action::PropertyEditValue,
+                description: "edit the property's value",
+            },
+            Binding {
+                key: Key::Char('V'),
+                action: Action::PropertyEditName,
+                description: "edit the property's name",
+            },
+        ],
     }
 }
 
@@ -231,6 +267,8 @@ pub struct Shell {
     label: Option<(elec_core::schematic::LabelKind, String)>,
     /// The position where the label is being placed, snapped to the grid.
     label_at: Option<elec_core::geometry::Point>,
+    /// The property editor's state; `None` when it is closed.
+    property: Option<PropertyEdit>,
     /// When the shell last saved itself, in Unix seconds; `None` before the
     /// first save.
     last_autosave: Option<u64>,
@@ -295,6 +333,7 @@ impl Shell {
             wire_pointer: None,
             label: None,
             label_at: None,
+            property: None,
             last_autosave: None,
             pending_recovery,
             status,
@@ -833,6 +872,211 @@ impl Shell {
         }
     }
 
+    /// The symbol the property editor is open on, if it is open.
+    pub fn property_edit(&self) -> Option<&PropertyEdit> {
+        self.property.as_ref()
+    }
+
+    /// Opens the property editor over the first selected symbol, listing
+    /// its properties, the first under the cursor. With no symbol selected,
+    /// or a selection of no symbols, the status line says so and nothing
+    /// opens.
+    fn open_property_editor(&mut self) {
+        let uuid = match self.selection.items().copied().next() {
+            Some(uuid) => uuid,
+            None => {
+                self.status = "select a symbol to edit its properties".to_string();
+                return;
+            }
+        };
+        let symbol = match self.sheet.file.document.find(uuid) {
+            Some(elec_core::schematic::ItemRef::Item(elec_core::schematic::Item::Symbol(
+                symbol,
+            ))) => symbol.clone(),
+            _ => {
+                self.status = "select a symbol to edit its properties".to_string();
+                return;
+            }
+        };
+        if symbol.properties.is_empty() {
+            self.status = format!("{} has no properties", symbol.lib_id);
+            return;
+        }
+        self.property = Some(PropertyEdit {
+            symbol_uuid: uuid,
+            index: 0,
+            text: String::new(),
+            field: PropertyField::Value,
+            typing: false,
+        });
+        self.mode = Mode::EditingProperty;
+        self.status =
+            "property editor: v edits the value, V the name, Enter commits, Esc closes".to_string();
+    }
+
+    /// Closes the property editor without committing anything.
+    fn close_property_editor(&mut self) {
+        self.property = None;
+        if self.mode == Mode::EditingProperty {
+            self.mode = Mode::Normal;
+            self.status = "property editor closed".to_string();
+        }
+    }
+
+    /// Moves the cursor to the next property, wrapping at the end, and
+    /// leaves typing if in progress.
+    fn property_next(&mut self) {
+        if let Some(edit) = &mut self.property
+            && edit.typing
+        {
+            edit.typing = false;
+            edit.text.clear();
+        }
+        let Some(symbol) = self.property_symbol().cloned() else {
+            return;
+        };
+        if let Some(edit) = &mut self.property {
+            edit.index = (edit.index + 1) % symbol.properties.len();
+            self.status = format!(
+                "property {}/{}: {}",
+                edit.index + 1,
+                symbol.properties.len(),
+                symbol.properties[edit.index].name
+            );
+        }
+    }
+
+    /// Moves the cursor to the previous property, wrapping at the start,
+    /// and leaves typing if in progress.
+    fn property_prev(&mut self) {
+        if let Some(edit) = &mut self.property
+            && edit.typing
+        {
+            edit.typing = false;
+            edit.text.clear();
+        }
+        let Some(symbol) = self.property_symbol().cloned() else {
+            return;
+        };
+        if let Some(edit) = &mut self.property {
+            edit.index = if edit.index == 0 {
+                symbol.properties.len() - 1
+            } else {
+                edit.index - 1
+            };
+            self.status = format!(
+                "property {}/{}: {}",
+                edit.index + 1,
+                symbol.properties.len(),
+                symbol.properties[edit.index].name
+            );
+        }
+    }
+
+    /// Starts typing the value of the property under the cursor.
+    fn property_edit_value(&mut self) {
+        self.property_typing(PropertyField::Value);
+    }
+
+    /// Starts typing the name of the property under the cursor.
+    fn property_edit_name(&mut self) {
+        self.property_typing(PropertyField::Name);
+    }
+
+    fn property_typing(&mut self, field: PropertyField) {
+        if let Some(edit) = &mut self.property {
+            edit.field = field;
+            edit.text.clear();
+            edit.typing = true;
+        }
+    }
+
+    /// Commits the typed text over the property under the cursor, as one
+    /// change set; a field it empties is left as it is.
+    fn property_commit(&mut self) {
+        let Some(edit) = self.property.take() else {
+            return;
+        };
+        if edit.typing && !edit.text.is_empty() {
+            // Read the symbol from the document using the uuid from edit,
+            // since self.property is already None after the take().
+            let symbol = self.property_symbol_for(edit.symbol_uuid);
+            if let Some(symbol) = symbol {
+                let mut updated = symbol.clone();
+                match edit.field {
+                    PropertyField::Value => updated.properties[edit.index].value = edit.text,
+                    PropertyField::Name => updated.properties[edit.index].name = edit.text,
+                }
+                let change = elec_core::change::ChangeSet::new(vec![
+                    elec_core::change::Operation::Replace {
+                        item: elec_core::schematic::Item::Symbol(updated),
+                    },
+                ]);
+                self.apply_change(&change);
+                self.status = "property committed".to_string();
+            }
+        } else {
+            self.status = "property unchanged".to_string();
+        }
+        // Keep the editor open on the next property when it committed.
+        if let Some(symbol) = self.property_symbol_for(edit.symbol_uuid) {
+            self.property = Some(PropertyEdit {
+                symbol_uuid: edit.symbol_uuid,
+                index: edit.index.min(symbol.properties.len().saturating_sub(1)),
+                text: String::new(),
+                field: edit.field,
+                typing: false,
+            });
+        } else {
+            self.property = None;
+            self.mode = Mode::Normal;
+        }
+    }
+
+    /// Cancels the typed text without committing it, then closes the editor.
+    fn property_cancel(&mut self) {
+        if self.property.is_none() {
+            return;
+        }
+        self.close_property_editor();
+    }
+
+    /// Types a character into the field being typed.
+    fn property_type(&mut self, c: char) {
+        if let Some(edit) = &mut self.property
+            && edit.typing
+        {
+            edit.text.push(c);
+        }
+    }
+
+    /// Deletes the last character of the field being typed.
+    fn property_backspace(&mut self) {
+        if let Some(edit) = &mut self.property
+            && edit.typing
+        {
+            edit.text.pop();
+        }
+    }
+
+    /// The symbol the editor is open on, read from the document.
+    fn property_symbol(&self) -> Option<&elec_core::schematic::SymbolInstance> {
+        let uuid = self.property.as_ref()?.symbol_uuid;
+        self.property_symbol_for(uuid)
+    }
+
+    fn property_symbol_for(
+        &self,
+        uuid: uuid::Uuid,
+    ) -> Option<&elec_core::schematic::SymbolInstance> {
+        match self.sheet.file.document.find(uuid) {
+            Some(elec_core::schematic::ItemRef::Item(elec_core::schematic::Item::Symbol(
+                symbol,
+            ))) => Some(symbol),
+            _ => None,
+        }
+    }
+
     /// Moves the highlighted entry of the chooser down, wrapping at the end.
     pub fn chooser_down(&mut self) {
         if self.chooser.is_empty() {
@@ -862,7 +1106,8 @@ impl Shell {
             | Mode::Help
             | Mode::SymbolChooser
             | Mode::DrawingWire
-            | Mode::PlacingLabel => overlay_bindings(mode).to_vec(),
+            | Mode::PlacingLabel
+            | Mode::EditingProperty => overlay_bindings(mode).to_vec(),
         }
     }
 
@@ -915,13 +1160,23 @@ impl Shell {
     ///
     /// `None` when the key does nothing in the active mode.
     pub fn key(&mut self, key: Key) -> Option<Action> {
-        let action = if self.mode == Mode::Palette || self.mode == Mode::SymbolChooser {
-            match key {
+        let action = match self.mode {
+            Mode::Palette | Mode::SymbolChooser => match key {
                 Key::Char(c) => Some(Action::PaletteType(c)),
                 _ => self.bound(key),
+            },
+            // Every typed character goes to the field; `v` and `V` are the
+            // command keys while the editor is not typing, so they follow
+            // the overlay's bindings.
+            Mode::EditingProperty => {
+                let typing = self.property.as_ref().map(|p| p.typing).unwrap_or(false);
+                match key {
+                    Key::Char('v') | Key::Char('V') if !typing => self.bound(key),
+                    Key::Char(c) => Some(Action::PropertyType(c)),
+                    _ => self.bound(key),
+                }
             }
-        } else {
-            self.bound(key)
+            _ => self.bound(key),
         }?;
         self.run(action);
         Some(action)
@@ -950,6 +1205,7 @@ impl Shell {
                 Mode::Normal => {}
                 Mode::DrawingWire => self.cancel_wire(),
                 Mode::PlacingLabel => self.cancel_label(),
+                Mode::EditingProperty => self.close_property_editor(),
             },
             Action::PaletteType(c) => match self.mode {
                 Mode::SymbolChooser => self.chooser_type(c),
@@ -1032,6 +1288,15 @@ impl Shell {
             Action::CancelLabel => self.cancel_label(),
             Action::LabelType(c) => self.label_type(c),
             Action::LabelBackspace => self.label_backspace(),
+            Action::EditProperties => self.open_property_editor(),
+            Action::PropertyNext => self.property_next(),
+            Action::PropertyPrev => self.property_prev(),
+            Action::PropertyEditValue => self.property_edit_value(),
+            Action::PropertyEditName => self.property_edit_name(),
+            Action::PropertyCommit => self.property_commit(),
+            Action::PropertyCancel => self.property_cancel(),
+            Action::PropertyType(c) => self.property_type(c),
+            Action::PropertyBackspace => self.property_backspace(),
         }
     }
 
@@ -1044,7 +1309,8 @@ impl Shell {
             | Mode::Help
             | Mode::SymbolChooser
             | Mode::DrawingWire
-            | Mode::PlacingLabel => overlay_bindings(self.mode)
+            | Mode::PlacingLabel
+            | Mode::EditingProperty => overlay_bindings(self.mode)
                 .iter()
                 .find(|b| b.key == key)
                 .map(|b| b.action),
@@ -1263,6 +1529,34 @@ fn point_on_segment(point: Point, a: Point, b: Point) -> bool {
     }
 }
 
+/// Which field of a property the editor types into: its value or its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PropertyField {
+    /// The property's value.
+    #[default]
+    Value,
+    /// The property's name.
+    Name,
+}
+
+/// The property editor's state: the symbol it lists, the property the
+/// cursor is on, the text being typed, the field being typed into, and
+/// whether typing is in progress.
+#[derive(Clone, Debug)]
+pub struct PropertyEdit {
+    /// The symbol being edited.
+    pub symbol_uuid: uuid::Uuid,
+    /// The property the cursor is on, as an index into the symbol's
+    /// properties.
+    pub index: usize,
+    /// The text being typed into the field.
+    pub text: String,
+    /// Which field the typed text goes to.
+    pub field: PropertyField,
+    /// Whether typing is in progress.
+    pub typing: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1316,8 +1610,8 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "+", "-", "=", "R", "U", "W", "a", "b", "d", "e", "f", "h", "j", "k", "l", "m",
-                "p", "r", "u", "w", "x", "Ctrl+E", "Ctrl+G", "Ctrl+L", "Ctrl+N", "Ctrl+P",
+                "+", "-", "=", "E", "R", "U", "W", "a", "b", "d", "e", "f", "h", "j", "k", "l",
+                "m", "p", "r", "u", "w", "x", "Ctrl+E", "Ctrl+G", "Ctrl+L", "Ctrl+N", "Ctrl+P",
                 "Ctrl+S", "Ctrl+Y", "Enter", "Esc", "↑", "↓", "←", "→", ":", "?", "q", "Ctrl+K",
                 "Ctrl+Q", "Esc", "?"
             ]
@@ -1342,7 +1636,7 @@ mod tests {
         assert_eq!(shell.status(), "robot: boards: main, panel");
 
         shell.key(Key::Ctrl('k'));
-        assert_eq!(shell.palette_matches().len(), 8);
+        assert_eq!(shell.palette_matches().len(), 9);
         assert_eq!(
             press(
                 &mut shell,
@@ -1398,7 +1692,7 @@ mod tests {
         shell.key(Key::Escape);
         shell.key(Key::Ctrl('k'));
         // Select all, then Quit.
-        for _ in 0..7 {
+        for _ in 0..8 {
             shell.key(Key::ArrowDown);
         }
         shell.key(Key::Enter);
