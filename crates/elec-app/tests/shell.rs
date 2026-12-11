@@ -146,6 +146,22 @@ fn effect(shell: &Shell, action: Action) -> &'static str {
         | Action::ZoomIn
         | Action::ZoomOut
         | Action::ZoomFit => "view moved",
+        Action::NudgeLeft
+        | Action::NudgeDown
+        | Action::NudgeUp
+        | Action::NudgeRight
+        | Action::Duplicate
+        | Action::DeleteSelection
+        | Action::RotateSelected
+        | Action::RotateSelectedBack
+        | Action::MirrorSelectedX
+        | Action::MirrorSelectedY
+            if shell.history().can_undo() =>
+        {
+            "selection edited"
+        }
+        Action::ChooseSymbol if shell.mode() == Mode::SymbolChooser => "chooser opened",
+        Action::PlaceSymbol if shell.mode() == Mode::Normal => "chooser closed",
         _ => "nothing",
     }
 }
@@ -160,9 +176,9 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
         for binding in elec_app::keymap::Keymap::default().bindings(context) {
             let mut shell = launch(&[scratch.path().to_str().unwrap()]);
             shell.set_context(context);
-            // A selected item, so the selection actions have something to
-            // select and clear: the scratch sheet is empty.
-            let one = uuid::Uuid::new_v4();
+            // The scratch sheet's one symbol, so the selection edits have
+            // something to act on: a random uuid selects nothing.
+            let one = shell.drawing().elements()[0].item;
             shell.select(one, false);
             let before = shell.viewport();
             assert_eq!(
@@ -189,6 +205,21 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
                 | Action::ZoomIn
                 | Action::ZoomOut
                 | Action::ZoomFit => "view moved",
+                // The selection edits act on the selected item; on the empty
+                // scratch sheet there is nothing to act on but the chooser,
+                // which the dispatch arms open and close around them.
+                Action::NudgeLeft
+                | Action::NudgeDown
+                | Action::NudgeUp
+                | Action::NudgeRight
+                | Action::Duplicate
+                | Action::DeleteSelection
+                | Action::RotateSelected
+                | Action::RotateSelectedBack
+                | Action::MirrorSelectedX
+                | Action::MirrorSelectedY => "selection edited",
+                Action::ChooseSymbol => "chooser opened",
+                Action::PlaceSymbol => "chooser closed",
                 other => panic!("unexpected {context:?} action {other:?}"),
             };
             if matches!(
@@ -391,4 +422,263 @@ fn a_change_is_recorded_undone_and_redone_through_the_keys() {
     assert_ne!(shell.sheet().file.document, original);
     assert!(shell.history().can_undo());
     assert!(!shell.history().can_redo());
+}
+
+/// The `Device:R` library symbol, as an embedded `lib_symbols` node. The
+/// scratch sheet starts with an empty library index, so the chooser has
+/// nothing to search until a symbol is embedded.
+const DEVICE_R_LIB: &str = "(symbol \"Device:R\" (pin passive line (at 0 0 0) (length 2.54) (name \"~\" (effects (font (size 1 1)))) (number \"1\" (effects (font (size 1 1))))) (symbol \"R_0_1\" (rectangle (start -1.27 2.54) (end 1.27 -2.54) (stroke (width 0) (type default)) (fill (type none)))))";
+
+/// Writes `lib` into the root sheet's `lib_symbols` section.
+fn embed_lib(scratch: &Scratch, lib: &str) {
+    let root = scratch.path().join("robot.kicad_sch");
+    let text = std::fs::read_to_string(&root).unwrap();
+    let mut file = elec_kicad::sch::read_schematic(&text).unwrap();
+    file.lib_symbols.push(parse_lib(lib));
+    std::fs::write(&root, elec_kicad::sch::write_schematic(&file)).unwrap();
+}
+
+/// Parses one `(symbol …)` node into a `LibSymbol`, the way reading the
+/// whole file parses its `lib_symbols` section.
+fn parse_lib(node: &str) -> elec_kicad::sch::LibSymbol {
+    let header = format!(
+        "(kicad_sch (version 20260306) (generator \"x\") (uuid \"0f6a5b1e-0000-4000-8000-000000000010\") (lib_symbols {node}))"
+    );
+    let file = elec_kicad::sch::read_schematic(&header).unwrap();
+    file.lib_symbols
+        .into_iter()
+        .next()
+        .expect("the node parses into one library symbol")
+}
+
+#[test]
+fn the_symbol_chooser_places_the_highlighted_symbol_on_enter() {
+    let scratch = Scratch::new();
+    let kicad_pro = scratch.init_project();
+    embed_lib(&scratch, DEVICE_R_LIB);
+    let mut shell = launch(&[kicad_pro.to_str().unwrap()]);
+    let before = shell.sheet().file.document.clone();
+
+    shell.key(Key::Char('p'));
+    assert_eq!(shell.mode(), Mode::SymbolChooser);
+    // The chooser searches the library index; `Device:R` is in it.
+    type_query(&mut shell, "R");
+    assert!(
+        shell.chooser().contains(&"Device:R".to_string()),
+        "chooser holds {:?}",
+        shell.chooser()
+    );
+    // Walk the highlight to `Device:R` if the sort put it elsewhere.
+    while shell.chooser()[shell.chooser_index()] != "Device:R" {
+        shell.key(Key::ArrowDown);
+    }
+    shell.key(Key::Enter);
+    assert_eq!(shell.mode(), Mode::Normal);
+
+    let symbols: Vec<_> = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(symbols.len(), 2, "the placed resistor is a second instance");
+    assert_eq!(symbols[1].lib_id, "Device:R");
+    assert!(shell.history().can_undo());
+    assert_ne!(shell.sheet().file.document, before);
+
+    // `Esc` closes the chooser without placing.
+    shell.key(Key::Char('p'));
+    shell.key(Key::Char('z'));
+    shell.key(Key::Escape);
+    assert_eq!(shell.mode(), Mode::Normal);
+    assert_eq!(
+        shell
+            .sheet()
+            .file
+            .document
+            .items
+            .iter()
+            .filter(|item| matches!(item, elec_core::schematic::Item::Symbol(_)))
+            .count(),
+        2,
+        "Esc places nothing"
+    );
+}
+
+#[test]
+fn the_edit_keys_rotate_mirror_and_delete_the_selected_symbol() {
+    let scratch = Scratch::new();
+    let kicad_pro = scratch.init_project();
+    let mut shell = launch(&[kicad_pro.to_str().unwrap()]);
+    shell.canvas_seen(elec_app::shell::HOME_CANVAS);
+    let original = shell.sheet().file.document.clone();
+    let symbol = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .find_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol.uuid),
+            _ => None,
+        })
+        .unwrap();
+    shell.select(symbol, false);
+
+    // `w` rotates the selection 90°.
+    shell.key(Key::Char('w'));
+    let rotated = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .find_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol.at.rotation),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(rotated, elec_core::geometry::Degrees(90.0));
+
+    // `W` rotates it back.
+    shell.key(Key::Char('W'));
+    let back = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .find_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol.at.rotation),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(back, elec_core::geometry::Degrees(0.0));
+
+    // `m` mirrors about X: the mirror flag flips, then flips back.
+    shell.key(Key::Char('m'));
+    let mirrored = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .find_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol.at.mirror),
+            _ => None,
+        })
+        .unwrap();
+    assert!(mirrored.is_some());
+    shell.key(Key::Char('m'));
+    let unmirrored = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .find_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol.at.mirror),
+            _ => None,
+        })
+        .unwrap();
+    assert!(unmirrored.is_none());
+
+    // `x` deletes the selection; `u` undoes it.
+    shell.key(Key::Char('x'));
+    assert_eq!(
+        shell
+            .sheet()
+            .file
+            .document
+            .items
+            .iter()
+            .filter(|item| matches!(item, elec_core::schematic::Item::Symbol(_)))
+            .count(),
+        0
+    );
+    shell.key(Key::Char('u'));
+    assert_eq!(
+        shell
+            .sheet()
+            .file
+            .document
+            .items
+            .iter()
+            .filter(|item| matches!(item, elec_core::schematic::Item::Symbol(_)))
+            .count(),
+        1
+    );
+
+    // The undo cleared the selection; select the survivor again so `e`
+    // duplicates it.
+    let survivor = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .find_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol.uuid),
+            _ => None,
+        })
+        .unwrap();
+    shell.select(survivor, false);
+
+    // `e` duplicates: two instances, the second offset one grid step.
+    shell.key(Key::Char('e'));
+    let symbols: Vec<(uuid::Uuid, elec_core::geometry::Point)> = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some((symbol.uuid, symbol.at.position)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(symbols.len(), 2);
+    assert_ne!(symbols[0].1, symbols[1].1);
+
+    // `Ctrl+N` nudges the selection up: position y changes by one grid.
+    shell.clear_selection();
+    shell.select(symbols[0].0, false);
+    let before_nudge = symbols[0].1.y;
+    shell.key(Key::Ctrl('n'));
+    let nudged = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .find_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol.at.position.y),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        nudged.0,
+        elec_core::geometry::DEFAULT_GRID
+            .snap(elec_core::geometry::Point {
+                x: elec_core::geometry::Millimetres(0.0),
+                y: elec_core::geometry::Millimetres(
+                    before_nudge.0 + elec_core::geometry::DEFAULT_GRID.0.0
+                ),
+            })
+            .y
+            .0
+    );
+
+    // Nothing selected: the edit keys are a no-op.
+    let quiet = shell.sheet().file.document.clone();
+    shell.clear_selection();
+    shell.key(Key::Char('w'));
+    shell.key(Key::Char('x'));
+    assert_eq!(shell.sheet().file.document, quiet);
+    assert_ne!(shell.sheet().file.document, original);
 }

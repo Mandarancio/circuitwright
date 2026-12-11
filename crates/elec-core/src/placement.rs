@@ -5,6 +5,8 @@
 //! the editor applies and the undo stack stores: applying it edits the
 //! document, its inverse restores the document as it was.
 
+use std::fmt;
+
 use uuid::Uuid;
 
 use crate::change::{ChangeSet, Operation};
@@ -91,6 +93,64 @@ pub fn delete(document: &Schematic, uuid: Uuid) -> Result<ChangeSet, DeleteError
     Ok(ChangeSet::new(vec![Operation::Remove { uuid }]))
 }
 
+/// Copies the item with this UUID, offset by `offset`, as one change set.
+/// The copy gets a fresh UUID and is appended at the end of the document's
+/// items, so the original keeps its place and identity.
+pub fn duplicate(
+    document: &Schematic,
+    uuid: Uuid,
+    offset: Point,
+) -> Result<ChangeSet, DuplicateError> {
+    let item = document
+        .find(uuid)
+        .ok_or(DuplicateError::NotFound { uuid })?;
+    let crate::schematic::ItemRef::Item(item) = item else {
+        return Err(DuplicateError::NotDuplicable { uuid });
+    };
+    Ok(ChangeSet::new(vec![Operation::Add {
+        index: document.items.len(),
+        item: copy(item, offset),
+    }]))
+}
+
+/// Moves the item with this UUID by `offset`, snapping the result to
+/// `grid`, as one change set. Unlike [`move_item`], which places the item
+/// at an absolute point, `nudge` moves it relative to where it is: the
+/// first point of a wire, the position of a symbol, junction or label
+/// gains `offset`.
+pub fn nudge(
+    document: &Schematic,
+    uuid: Uuid,
+    offset: Point,
+    grid: Grid,
+) -> Result<ChangeSet, MoveError> {
+    let item = match document.find(uuid).ok_or(MoveError::NotFound { uuid })? {
+        crate::schematic::ItemRef::Item(item) => item,
+        crate::schematic::ItemRef::SheetPin(_) => {
+            return Err(MoveError::NotMovable { uuid });
+        }
+    };
+    let moved = translate(item, add(item_origin(item), offset), grid)?;
+    Ok(ChangeSet::new(vec![Operation::Replace { item: moved }]))
+}
+
+/// The point an item's first point sits at: the position of a symbol,
+/// junction, label, text or bus entry, the first point of a wire or bus,
+/// and the corner of a sheet.
+fn item_origin(item: &Item) -> Point {
+    match item {
+        Item::Symbol(symbol) => symbol.at.position,
+        Item::Wire(wire) => wire.points.first().copied().unwrap_or_default(),
+        Item::Bus(bus) => bus.points.first().copied().unwrap_or_default(),
+        Item::Junction(junction) => junction.at,
+        Item::Label(label) => label.at,
+        Item::Text(text) => text.at,
+        Item::BusEntry(entry) => entry.at,
+        Item::NoConnect(no_connect) => no_connect.at,
+        Item::Sheet(sheet) => sheet.at,
+    }
+}
+
 /// Why a placement builder could not build its change set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveError {
@@ -125,6 +185,62 @@ pub enum MirrorError {
 pub enum DeleteError {
     /// The document does not hold the item.
     NotFound { uuid: Uuid },
+}
+
+/// Why a duplicate could not build its change set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicateError {
+    /// The document does not hold the item.
+    NotFound { uuid: Uuid },
+    /// The item is a sheet pin: it duplicates with its sheet, not on its own.
+    NotDuplicable { uuid: Uuid },
+}
+
+impl fmt::Display for MoveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound { uuid } => write!(f, "no item with uuid {uuid}"),
+            Self::NotMovable { uuid } => write!(f, "the sheet pin {uuid} does not move"),
+        }
+    }
+}
+
+impl fmt::Display for RotateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound { uuid } => write!(f, "no item with uuid {uuid}"),
+            Self::NotQuarterTurn { degrees } => {
+                write!(f, "{} degrees is not a quarter turn", degrees.0)
+            }
+            Self::NotMovable { uuid } => write!(f, "the sheet pin {uuid} does not turn"),
+        }
+    }
+}
+
+impl fmt::Display for MirrorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound { uuid } => write!(f, "no item with uuid {uuid}"),
+            Self::NotMovable { uuid } => write!(f, "the sheet pin {uuid} does not mirror"),
+        }
+    }
+}
+
+impl fmt::Display for DeleteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound { uuid } => write!(f, "no item with uuid {uuid}"),
+        }
+    }
+}
+
+impl fmt::Display for DuplicateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound { uuid } => write!(f, "no item with uuid {uuid}"),
+            Self::NotDuplicable { uuid } => write!(f, "the sheet pin {uuid} does not duplicate"),
+        }
+    }
 }
 
 /// The item translated so that its first point sits at `to`, snapped to
@@ -318,6 +434,86 @@ fn sub(a: Point, b: Point) -> Point {
     Point {
         x: crate::geometry::Millimetres(a.x.0 - b.x.0),
         y: crate::geometry::Millimetres(a.y.0 - b.y.0),
+    }
+}
+
+/// The item `item` as a copy offset by `offset`, with a fresh UUID. Every
+/// point moves by the offset; a symbol's placement position moves too. The
+/// nested pins of a symbol and the pins of a sheet get fresh UUIDs as well,
+/// so the copy collides with nothing.
+fn copy(item: &Item, offset: Point) -> Item {
+    let moved = |point: Point| add(point, offset);
+    match item {
+        Item::Symbol(symbol) => {
+            let mut copy = symbol.clone();
+            copy.uuid = Uuid::new_v4();
+            copy.at.position = moved(symbol.at.position);
+            copy.pins = symbol
+                .pins
+                .iter()
+                .map(|pin| crate::schematic::PinInstance {
+                    uuid: Uuid::new_v4(),
+                    number: pin.number.clone(),
+                })
+                .collect();
+            Item::Symbol(copy)
+        }
+        Item::Wire(wire) => {
+            let mut copy = wire.clone();
+            copy.uuid = Uuid::new_v4();
+            copy.points = wire.points.iter().copied().map(moved).collect();
+            Item::Wire(copy)
+        }
+        Item::Junction(junction) => Item::Junction(Junction {
+            uuid: Uuid::new_v4(),
+            at: moved(junction.at),
+        }),
+        Item::Label(label) => Item::Label(Label {
+            uuid: Uuid::new_v4(),
+            kind: label.kind,
+            text: label.text.clone(),
+            at: moved(label.at),
+            rotation: label.rotation,
+        }),
+        Item::Sheet(sheet) => Item::Sheet(Sheet {
+            uuid: Uuid::new_v4(),
+            name: sheet.name.clone(),
+            file: sheet.file.clone(),
+            at: moved(sheet.at),
+            size: sheet.size,
+            pins: sheet
+                .pins
+                .iter()
+                .map(|pin| crate::schematic::SheetPin {
+                    uuid: Uuid::new_v4(),
+                    name: pin.name.clone(),
+                    at: moved(pin.at),
+                    rotation: pin.rotation,
+                    direction: pin.direction,
+                })
+                .collect(),
+        }),
+        Item::Bus(bus) => {
+            let mut copy = bus.clone();
+            copy.uuid = Uuid::new_v4();
+            copy.points = bus.points.iter().copied().map(moved).collect();
+            Item::Bus(copy)
+        }
+        Item::BusEntry(entry) => Item::BusEntry(crate::schematic::BusEntry {
+            uuid: Uuid::new_v4(),
+            at: moved(entry.at),
+            size: entry.size,
+        }),
+        Item::NoConnect(no_connect) => Item::NoConnect(NoConnect {
+            uuid: Uuid::new_v4(),
+            at: moved(no_connect.at),
+        }),
+        Item::Text(text) => Item::Text(Text {
+            uuid: Uuid::new_v4(),
+            text: text.text.clone(),
+            at: moved(text.at),
+            rotation: text.rotation,
+        }),
     }
 }
 
@@ -516,6 +712,30 @@ mod tests {
     }
 
     #[test]
+    fn nudge_moves_an_item_relative_to_where_it_is_and_snaps_to_the_grid() {
+        let document = document();
+        let symbol = symbol_uuid(&document);
+        let changes = nudge(&document, symbol, at(1.0, 2.0), DEFAULT_GRID).unwrap();
+        let mut applied = document.clone();
+        changes.apply(&mut applied).unwrap();
+        let Item::Symbol(moved) = &applied.items[0] else {
+            panic!("expected a symbol")
+        };
+        // the symbol sits at (10, 20); +(1, 2) snaps to the grid
+        assert_eq!(moved.at.position, at(10.16, 22.86));
+    }
+
+    #[test]
+    fn nudge_of_a_missing_item_is_an_error() {
+        let document = document();
+        let missing = Uuid::new_v4();
+        assert_eq!(
+            nudge(&document, missing, at(1.0, 0.0), DEFAULT_GRID),
+            Err(MoveError::NotFound { uuid: missing })
+        );
+    }
+
+    #[test]
     fn delete_of_a_missing_item_is_an_error() {
         let document = document();
         let missing = Uuid::new_v4();
@@ -576,5 +796,61 @@ mod tests {
             changes.apply(&mut applied),
             Err(ApplyError::IndexOutOfBounds { index: 99 })
         );
+    }
+
+    #[test]
+    fn duplicate_copies_the_item_offset_with_a_fresh_uuid() {
+        let document = document();
+        let wire = wire_uuid(&document);
+        let changes = duplicate(&document, wire, at(5.08, 0.0)).unwrap();
+        let mut applied = document.clone();
+        changes.apply(&mut applied).unwrap();
+        assert_eq!(applied.items.len(), 3);
+        let Item::Wire(copy) = &applied.items[2] else {
+            panic!("expected a wire")
+        };
+        assert_ne!(copy.uuid, wire);
+        assert_eq!(copy.points[0], at(15.08, 20.0));
+        assert_eq!(copy.points[1], at(35.08, 20.0));
+        assert_eq!(copy.points[2], at(35.08, 40.0));
+    }
+
+    #[test]
+    fn duplicate_of_a_missing_item_is_an_error() {
+        let document = document();
+        let missing = Uuid::new_v4();
+        assert_eq!(
+            duplicate(&document, missing, at(0.0, 0.0)),
+            Err(DuplicateError::NotFound { uuid: missing })
+        );
+        assert_eq!(document.items.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_of_a_sheet_pin_is_refused() {
+        let mut document = document();
+        let mut sheet = Sheet::new(
+            "power",
+            "power.kicad_sch",
+            at(0.0, 0.0),
+            crate::geometry::Size {
+                width: Millimetres(10.0),
+                height: Millimetres(10.0),
+            },
+        );
+        sheet.pins.push(crate::schematic::SheetPin::new(
+            "IN",
+            at(0.0, 0.0),
+            crate::schematic::SheetPinDirection::Input,
+        ));
+        document.items.push(Item::Sheet(sheet));
+        let pin = document.items.iter().find_map(|item| match item {
+            Item::Sheet(sheet) => sheet.pins.first().map(|pin| pin.uuid),
+            _ => None,
+        });
+        assert!(matches!(
+            duplicate(&document, pin.unwrap(), at(0.0, 0.0)),
+            Err(DuplicateError::NotDuplicable { .. })
+        ));
     }
 }

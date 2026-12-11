@@ -47,6 +47,7 @@ pub fn ui(shell: &mut Shell, ctx: &egui::Context) {
         Mode::Normal => {}
         Mode::Palette => palette(shell, ctx),
         Mode::Help => help(shell, ctx),
+        Mode::SymbolChooser => symbol_chooser(shell, ctx),
     }
 }
 
@@ -182,7 +183,7 @@ fn paint(shell: &Shell, ui: &egui::Ui, rect: egui::Rect) {
     };
     let selection = shell.selection();
     for element in shell.visible() {
-        let ink = colour(element.ink, selection.contains(&element.item));
+        let ink = colour(element.ink, selection.contains(element.item));
         for primitive in &element.primitives {
             match primitive {
                 Primitive::Path {
@@ -345,6 +346,42 @@ fn palette(shell: &Shell, ctx: &egui::Context) {
                     ui.add(egui::Label::new(text).selectable(false));
                 }
             }
+        });
+}
+
+/// The symbol chooser over the canvas: the query, then the library symbols
+/// matching it, the highlighted one strong; typing refines, Enter places.
+fn symbol_chooser(shell: &Shell, ctx: &egui::Context) {
+    let mut open = true;
+    egui::Window::new("Symbol chooser")
+        .id(egui::Id::new("symbol_chooser"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("›");
+                ui.monospace(shell.chooser_query());
+            });
+            ui.separator();
+            let entries = shell.chooser();
+            let index = shell.chooser_index();
+            if entries.is_empty() {
+                ui.weak("no matching symbol");
+                return;
+            }
+            for (position, lib_id) in entries.iter().enumerate() {
+                if position == index {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(lib_id).strong()).selectable(false),
+                    );
+                } else {
+                    ui.add(egui::Label::new(lib_id).selectable(false));
+                }
+            }
+            ui.separator();
+            ui.weak("type filters · Enter places · ↑↓ walk · Esc closes");
         });
 }
 

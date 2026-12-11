@@ -47,6 +47,30 @@ pub enum Action {
     BoxSelectStart,
     /// Ends the box selection under the pointer's sheet position.
     BoxSelectEnd,
+    /// Moves the selected items one grid step left, in millimetres.
+    NudgeLeft,
+    /// Moves the selected items one grid step right, in millimetres.
+    NudgeRight,
+    /// Moves the selected items one grid step up, in millimetres.
+    NudgeUp,
+    /// Moves the selected items one grid step down, in millimetres.
+    NudgeDown,
+    /// Copies the selected items, offset by one grid step.
+    Duplicate,
+    /// Deletes the selected items.
+    DeleteSelection,
+    /// Rotates the selected items a quarter turn about their anchor.
+    RotateSelected,
+    /// Rotates the selected items a quarter turn the other way.
+    RotateSelectedBack,
+    /// Mirrors the selected items about the X axis.
+    MirrorSelectedX,
+    /// Mirrors the selected items about the Y axis.
+    MirrorSelectedY,
+    /// Opens the symbol chooser over the sheet, so a symbol can be placed.
+    ChooseSymbol,
+    /// Places the symbol the chooser highlights, snapped to the grid.
+    PlaceSymbol,
     /// Restores the newest autosave over the sheet in memory.
     Recover,
     /// Drops the offered autosave, keeping what is on disk.
@@ -82,6 +106,18 @@ impl Action {
         Action::ClearSelection,
         Action::BoxSelectStart,
         Action::BoxSelectEnd,
+        Action::NudgeLeft,
+        Action::NudgeRight,
+        Action::NudgeUp,
+        Action::NudgeDown,
+        Action::Duplicate,
+        Action::DeleteSelection,
+        Action::RotateSelected,
+        Action::RotateSelectedBack,
+        Action::MirrorSelectedX,
+        Action::MirrorSelectedY,
+        Action::ChooseSymbol,
+        Action::PlaceSymbol,
         Action::Recover,
         Action::DiscardRecovery,
         Action::Quit,
@@ -112,6 +148,18 @@ impl Action {
             Self::ClearSelection => "select.clear",
             Self::BoxSelectStart => "select.box_start",
             Self::BoxSelectEnd => "select.box_end",
+            Self::NudgeLeft => "edit.nudge_left",
+            Self::NudgeRight => "edit.nudge_right",
+            Self::NudgeUp => "edit.nudge_up",
+            Self::NudgeDown => "edit.nudge_down",
+            Self::Duplicate => "edit.duplicate",
+            Self::DeleteSelection => "edit.delete_selection",
+            Self::RotateSelected => "edit.rotate_selected",
+            Self::RotateSelectedBack => "edit.rotate_selected_back",
+            Self::MirrorSelectedX => "edit.mirror_selected_x",
+            Self::MirrorSelectedY => "edit.mirror_selected_y",
+            Self::ChooseSymbol => "symbol.choose",
+            Self::PlaceSymbol => "symbol.place",
             Self::Recover => "autosave.recover",
             Self::DiscardRecovery => "autosave.discard",
             Self::Quit => "app.quit",
@@ -152,6 +200,18 @@ impl Action {
             Self::ClearSelection => "clear the selection",
             Self::BoxSelectStart => "start a box selection",
             Self::BoxSelectEnd => "end a box selection",
+            Self::NudgeLeft => "move the selection one step left",
+            Self::NudgeRight => "move the selection one step right",
+            Self::NudgeUp => "move the selection one step up",
+            Self::NudgeDown => "move the selection one step down",
+            Self::Duplicate => "copy the selection",
+            Self::DeleteSelection => "delete the selection",
+            Self::RotateSelected => "rotate the selection",
+            Self::RotateSelectedBack => "rotate the selection back",
+            Self::MirrorSelectedX => "mirror the selection about X",
+            Self::MirrorSelectedY => "mirror the selection about Y",
+            Self::ChooseSymbol => "choose a symbol to place",
+            Self::PlaceSymbol => "place the chosen symbol",
             Self::Recover => "restore the newest autosave",
             Self::DiscardRecovery => "drop the offered autosave",
             Self::Quit => "quit",
@@ -209,6 +269,24 @@ mod tests {
             Action::ZoomOut,
             Action::ZoomFit,
             Action::Quit,
+            Action::NudgeLeft,
+            Action::NudgeRight,
+            Action::NudgeUp,
+            Action::NudgeDown,
+            Action::Duplicate,
+            Action::DeleteSelection,
+            Action::RotateSelected,
+            Action::RotateSelectedBack,
+            Action::MirrorSelectedX,
+            Action::MirrorSelectedY,
+            Action::ChooseSymbol,
+            Action::PlaceSymbol,
+            Action::SelectAll,
+            Action::ClearSelection,
+            Action::BoxSelectStart,
+            Action::BoxSelectEnd,
+            Action::Recover,
+            Action::DiscardRecovery,
         ];
         let mut ids: Vec<&str> = all.iter().map(Action::id).collect();
         ids.sort_unstable();

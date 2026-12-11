@@ -4,6 +4,21 @@ A gap analysis of elecagent against the PRD (`tasks/prd-elecagent.md`, 100 user 
 across 5 phases) and against the staged pipeline model of [cuprio.dev](https://cuprio.dev/).
 Story numbers and pass status are in `tasks/prd.json`; the table below is derived from it.
 
+## Implemented since the first gap analysis
+
+The Tier-1 and Tier-2 batches are now passing; the "Missing" entries below that no longer
+hold are struck through here:
+
+- **US-018/US-019** — done: selection model (`Selection`, hit-test, box-select, select-all),
+  edit keys (Ctrl+N/E/S/Y nudge, `e` duplicate, `x` delete, `m` mirror, `w`/`W` rotate,
+  `p` opens the symbol chooser, Enter places), and the chooser (fuzzy-search over the
+  sheet's embedded library index).
+- **US-021** net naming — done.
+- **US-030** selection — done.
+- **US-032** ERC wrapper — done.
+- **US-036** autosave — done.
+- **US-035** undo/redo — done (earlier).
+
 ## Implemented (stories passing, `passes: true`)
 
 | Phase | Stories | Capability |
@@ -18,10 +33,6 @@ US-018.
 ## Missing (stories not passing)
 
 ### Phase 1 — Schematic editor (the bulk of the work)
-- **US-018/US-019** — editing actions in the shell (place/move/rotate/mirror/delete keys,
-  symbol chooser). The change-set builders exist (US-017); what is missing is the shell
-  integration: selection, hit-testing feedback, and the action loop.
-- **US-021** net naming — label-driven net names, power flags, net class assignment.
 - **US-022** wire tool — draw/extend wires from the keyboard with snapping.
 - **US-023** label tools — place labels, text, bus entries.
 - **US-024** netlist parity tests — compare `elec-netlist` output against KiCad's own
@@ -30,10 +41,9 @@ US-018.
 - **US-026** sheet editing — create/destroy sheets, sheet pins, navigation.
 - **US-028** annotation — renumber reference designators.
 - **US-029** property editor — edit symbol fields/properties.
-- **US-030/US-031** selection model and keyboard navigation.
-- **US-032/US-033** `kicad-cli sch erc` wrapper and ERC markers.
+- **US-031** keyboard navigation (US-030 selection is done).
+- **US-033** ERC markers on the canvas (US-032 ERC wrapper is done).
 - **US-034** netlist export command.
-- **US-036** autosave and recovery.
 
 ### Phase 2 — Simulation
 - **US-037…US-052** — entire crate `elec-sim` is a stub: Simulator trait + ngspice
@@ -113,9 +123,8 @@ the same Simulator trait. Closest story: US-037 (trait design) — keep it open-
 
 ## Suggested next stories (in order)
 
-1. **US-018/US-019** — wire the US-017 builders into the shell (selection + editing
-   actions). Blocks most of Phase 1 and every AI proposal flow.
-2. **US-036** — autosave: cheap, high value, no dependencies.
-3. **US-021…US-024** — net naming, wire tool, labels, parity tests: completes a usable
+1. **US-022…US-024** — wire tool, labels, netlist parity tests: completes a usable
    schematic editor.
+2. **US-026** — sheet editing: the hierarchical pipeline the PRD's Phase 1 needs.
+3. **US-031** — keyboard navigation: completes the selection story.
 4. **US-099** — keyboard coverage audit early, so gaps surface before the UI grows.

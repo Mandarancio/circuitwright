@@ -381,7 +381,7 @@ mod tests {
             .count();
         assert!(changed > 1000, "{changed} pixels changed");
         // Away from the window and from any text, the frame is the normal one.
-        for (x, y) in [(100, 100), (1100, 650), (600, 760)] {
+        for (x, y) in [(100, 100), (1100, 650), (600, 795)] {
             assert_eq!(
                 normal[(y * 1200 + x) * 4..][..3],
                 help[(y * 1200 + x) * 4..][..3],

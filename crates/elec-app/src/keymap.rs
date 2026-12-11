@@ -100,6 +100,20 @@ pub const DEFAULT: &str = r#"[global]
     "Escape" = "select.clear"
     "r" = "autosave.recover"
     "R" = "autosave.discard"
+    # selection edits: Ctrl+N/E/S/Y nudge the selection one grid step
+    # (up/down/left/right), e duplicates, x deletes, m mirrors about X,
+    # w/w rotates, p opens the symbol chooser, Enter places it
+    "Ctrl+N" = "edit.nudge_up"
+    "Ctrl+E" = "edit.nudge_down"
+    "Ctrl+S" = "edit.nudge_left"
+    "Ctrl+Y" = "edit.nudge_right"
+    "e" = "edit.duplicate"
+    "x" = "edit.delete_selection"
+    "m" = "edit.mirror_selected_x"
+    "w" = "edit.rotate_selected"
+    "W" = "edit.rotate_selected_back"
+    "p" = "symbol.choose"
+    "Enter" = "symbol.place"
 
 [pcb]
     "b" = "project.show_boards"

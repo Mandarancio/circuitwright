@@ -1,8 +1,12 @@
 //! The shell: which mode is active, what each key does in it, the palette,
 //! the help overlay, the project and the canvas its root sheet is drawn on.
 
+use elec_core::change::Operation;
 use elec_core::command;
+use elec_core::geometry::{DEFAULT_GRID, Degrees, Millimetres, Mirror, Placement, Point};
 use elec_core::project::Project;
+use elec_core::schematic::{Property, Schematic};
+use uuid::Uuid;
 
 use crate::action::Action;
 use crate::drawing::{Drawing, Element, Hit};
@@ -29,6 +33,9 @@ pub enum Mode {
     Palette,
     /// The help overlay is shown.
     Help,
+    /// The symbol chooser is open: the library symbols matching the query
+    /// are listed, the highlighted one is what Enter places.
+    SymbolChooser,
 }
 
 impl Mode {
@@ -38,6 +45,7 @@ impl Mode {
             Self::Normal => "normal",
             Self::Palette => "palette",
             Self::Help => "help",
+            Self::SymbolChooser => "symbol chooser",
         }
     }
 }
@@ -98,6 +106,28 @@ pub fn overlay_bindings(mode: Mode) -> &'static [Binding] {
                 description: "close help",
             },
         ],
+        Mode::SymbolChooser => &[
+            Binding {
+                key: Key::Escape,
+                action: Action::Close,
+                description: "close the symbol chooser",
+            },
+            Binding {
+                key: Key::ArrowDown,
+                action: Action::PaletteDown,
+                description: "next symbol",
+            },
+            Binding {
+                key: Key::ArrowUp,
+                action: Action::PaletteUp,
+                description: "previous symbol",
+            },
+            Binding {
+                key: Key::Enter,
+                action: Action::PlaceSymbol,
+                description: "place the highlighted symbol",
+            },
+        ],
     }
 }
 
@@ -134,8 +164,15 @@ pub struct Shell {
     palette: Palette,
     /// The undo and redo stacks of the root sheet's document.
     history: elec_core::history::History,
-    /// The selected items, by UUID. Empty until something is selected.
-    selection: std::collections::HashSet<uuid::Uuid>,
+    /// The selected items, as a set of UUIDs. Empty until something is
+    /// selected.
+    selection: elec_core::selection::Selection,
+    /// The query typed into the symbol chooser, and its entries: the library
+    /// symbols whose identifier fuzzy-matches the query. The chooser is empty
+    /// when it is closed.
+    chooser_query: String,
+    chooser: Vec<String>,
+    chooser_index: usize,
     /// When the shell last saved itself, in Unix seconds; `None` before the
     /// first save.
     last_autosave: Option<u64>,
@@ -192,7 +229,10 @@ impl Shell {
             help_for: Mode::Normal,
             palette: Palette::default(),
             history: elec_core::history::History::new(),
-            selection: std::collections::HashSet::new(),
+            selection: elec_core::selection::Selection::new(),
+            chooser_query: String::new(),
+            chooser: Vec::new(),
+            chooser_index: 0,
             last_autosave: None,
             pending_recovery,
             status,
@@ -280,7 +320,7 @@ impl Shell {
     }
 
     /// The selected items, by UUID, in no particular order.
-    pub fn selection(&self) -> &std::collections::HashSet<uuid::Uuid> {
+    pub fn selection(&self) -> &elec_core::selection::Selection {
         &self.selection
     }
 
@@ -288,10 +328,9 @@ impl Shell {
     /// does.
     pub fn select(&mut self, item: uuid::Uuid, extend: bool) {
         if extend {
-            self.selection.insert(item);
+            self.selection.add(item);
         } else {
-            self.selection.clear();
-            self.selection.insert(item);
+            self.selection.set_all([item]);
         }
     }
 
@@ -303,7 +342,7 @@ impl Shell {
         }
         for element in self.drawing.elements() {
             if bounds.intersects(element.bounds) {
-                self.selection.insert(element.item);
+                self.selection.add(element.item);
             }
         }
     }
@@ -312,7 +351,7 @@ impl Shell {
     pub fn select_all(&mut self) {
         self.selection.clear();
         for element in self.drawing.elements() {
-            self.selection.insert(element.item);
+            self.selection.add(element.item);
         }
     }
 
@@ -416,12 +455,141 @@ impl Shell {
         self.context = context;
     }
 
+    /// The symbol chooser's entries: the library symbols matching the
+    /// query, as their library identifiers, in match order. The chooser is
+    /// empty while it is closed.
+    pub fn chooser(&self) -> &[String] {
+        &self.chooser
+    }
+
+    /// The index the chooser's highlight is on.
+    pub fn chooser_index(&self) -> usize {
+        self.chooser_index
+    }
+
+    /// The query typed into the symbol chooser.
+    pub fn chooser_query(&self) -> &str {
+        &self.chooser_query
+    }
+
+    /// Opens the symbol chooser over the sheet: every library symbol of the
+    /// sheet, fuzzy-matched against the query, with the best match
+    /// highlighted. The keys of the chooser are those of [`overlay_bindings`]
+    /// under [`Mode::SymbolChooser`]: up and down walk, Enter places,
+    /// Escape closes.
+    pub fn open_symbol_chooser(&mut self) {
+        self.chooser_query.clear();
+        self.refresh_chooser();
+        self.mode = Mode::SymbolChooser;
+        self.status = "symbol chooser: type to filter, Enter places, Esc closes".to_string();
+    }
+
+    /// Rebuilds the chooser's entries from the sheet's library symbols,
+    /// keeping the query, best match first, and clamps the highlight onto
+    /// the new entries.
+    pub fn refresh_chooser(&mut self) {
+        let query = self.chooser_query.to_lowercase();
+        let mut matches: Vec<(i64, String)> = self
+            .sheet
+            .file
+            .lib_symbols
+            .iter()
+            .map(|symbol| symbol.lib_id.clone())
+            .filter_map(|lib_id| {
+                crate::palette::fuzzy_score(&query, &lib_id).map(|score| (score, lib_id))
+            })
+            .collect();
+        matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        self.chooser = matches.into_iter().map(|(_, lib_id)| lib_id).collect();
+        if self.chooser_index >= self.chooser.len() {
+            self.chooser_index = self.chooser.len().saturating_sub(1);
+        }
+    }
+
+    /// Types a character into the chooser's query and refreshes it.
+    pub fn chooser_type(&mut self, c: char) {
+        self.chooser_query.push(c);
+        self.chooser_index = 0;
+        self.refresh_chooser();
+    }
+
+    /// Deletes the last character of the chooser's query and refreshes it.
+    pub fn chooser_backspace(&mut self) {
+        self.chooser_query.pop();
+        self.chooser_index = 0;
+        self.refresh_chooser();
+    }
+
+    /// Closes the symbol chooser, keeping nothing of it.
+    pub fn close_symbol_chooser(&mut self) {
+        self.chooser.clear();
+        self.chooser_query.clear();
+        self.chooser_index = 0;
+        if self.mode == Mode::SymbolChooser {
+            self.mode = Mode::Normal;
+            self.status = "chooser closed".to_string();
+        }
+    }
+
+    /// Places a new instance of the highlighted library symbol of the chooser
+    /// at the sheet's origin, with a fresh reference designator, and closes
+    /// the chooser. A chooser with no entries reports that in the status line.
+    pub fn place_symbol(&mut self) {
+        let Some(lib_id) = self.chooser.get(self.chooser_index).cloned() else {
+            self.status = "nothing to place".to_string();
+            self.close_symbol_chooser();
+            return;
+        };
+        let at = DEFAULT_GRID.snap(Point {
+            x: Millimetres(0.0),
+            y: Millimetres(0.0),
+        });
+        let mut symbol = elec_core::schematic::SymbolInstance::new(
+            &lib_id,
+            Placement {
+                position: at,
+                ..Placement::default()
+            },
+        );
+        symbol.properties.push(Property {
+            name: "Reference".to_string(),
+            value: next_reference(&self.sheet.file.document, &lib_id),
+            hidden: false,
+        });
+        self.apply_change(&elec_core::placement::place(
+            &self.sheet.file.document,
+            &symbol,
+        ));
+        self.status = format!("placed {lib_id}");
+        self.close_symbol_chooser();
+    }
+
+    /// Moves the highlighted entry of the chooser down, wrapping at the end.
+    pub fn chooser_down(&mut self) {
+        if self.chooser.is_empty() {
+            return;
+        }
+        self.chooser_index = (self.chooser_index + 1) % self.chooser.len();
+    }
+
+    /// Moves the highlighted entry of the chooser up, wrapping at the start.
+    pub fn chooser_up(&mut self) {
+        if self.chooser.is_empty() {
+            return;
+        }
+        self.chooser_index = if self.chooser_index == 0 {
+            self.chooser.len() - 1
+        } else {
+            self.chooser_index - 1
+        };
+    }
+
     /// The keys that work in `mode`: the overlay's own, or in normal mode
     /// the active context's keys from the keymap.
     pub fn bindings(&self, mode: Mode) -> Vec<Binding> {
         match mode {
             Mode::Normal => self.keymap.bindings(self.context),
-            Mode::Palette | Mode::Help => overlay_bindings(mode).to_vec(),
+            Mode::Palette | Mode::Help | Mode::SymbolChooser => overlay_bindings(mode).to_vec(),
         }
     }
 
@@ -505,12 +673,25 @@ impl Shell {
             Action::Close => match self.mode {
                 Mode::Palette => self.close_palette(),
                 Mode::Help => self.mode = self.help_for,
+                Mode::SymbolChooser => self.close_symbol_chooser(),
                 Mode::Normal => {}
             },
-            Action::PaletteType(c) => self.palette.type_char(c),
-            Action::PaletteBackspace => self.palette.backspace(),
-            Action::PaletteDown => self.palette.down(),
-            Action::PaletteUp => self.palette.up(),
+            Action::PaletteType(c) => match self.mode {
+                Mode::SymbolChooser => self.chooser_type(c),
+                _ => self.palette.type_char(c),
+            },
+            Action::PaletteBackspace => match self.mode {
+                Mode::SymbolChooser => self.chooser_backspace(),
+                _ => self.palette.backspace(),
+            },
+            Action::PaletteDown => match self.mode {
+                Mode::SymbolChooser => self.chooser_down(),
+                _ => self.palette.down(),
+            },
+            Action::PaletteUp => match self.mode {
+                Mode::SymbolChooser => self.chooser_up(),
+                _ => self.palette.up(),
+            },
             Action::PaletteRun => {
                 if let Some(action) = self.palette.selection() {
                     self.close_palette();
@@ -552,6 +733,18 @@ impl Shell {
                 self.clear_selection();
             }
             Action::BoxSelectEnd => {}
+            Action::NudgeLeft => self.nudge(DEFAULT_GRID.0.0, [1.0, 0.0]),
+            Action::NudgeRight => self.nudge(DEFAULT_GRID.0.0, [-1.0, 0.0]),
+            Action::NudgeUp => self.nudge(DEFAULT_GRID.0.0, [0.0, 1.0]),
+            Action::NudgeDown => self.nudge(DEFAULT_GRID.0.0, [0.0, -1.0]),
+            Action::Duplicate => self.duplicate_selection(),
+            Action::DeleteSelection => self.delete_selection(),
+            Action::RotateSelected => self.rotate_selection(90.0),
+            Action::RotateSelectedBack => self.rotate_selection(-90.0),
+            Action::MirrorSelectedX => self.mirror_selection(Mirror::X),
+            Action::MirrorSelectedY => self.mirror_selection(Mirror::Y),
+            Action::ChooseSymbol => self.open_symbol_chooser(),
+            Action::PlaceSymbol => self.place_symbol(),
         }
     }
 
@@ -560,7 +753,7 @@ impl Shell {
         match self.mode {
             // The keymap decides, the context over `global`.
             Mode::Normal => self.keymap.get(self.context, key),
-            Mode::Palette | Mode::Help => overlay_bindings(self.mode)
+            Mode::Palette | Mode::Help | Mode::SymbolChooser => overlay_bindings(self.mode)
                 .iter()
                 .find(|b| b.key == key)
                 .map(|b| b.action),
@@ -570,6 +763,150 @@ impl Shell {
     fn close_palette(&mut self) {
         self.palette.open = false;
         self.mode = Mode::Normal;
+    }
+
+    /// Moves every selected item by `step` in the direction `direction`:
+    /// one change set for the whole selection, so undo takes the whole
+    /// move back at once. An empty selection does nothing.
+    fn nudge(&mut self, step: f64, direction: [f64; 2]) {
+        if step == 0.0 || self.selection.is_empty() {
+            return;
+        }
+        let offset = Point {
+            x: Millimetres(direction[0] * step),
+            y: Millimetres(direction[1] * step),
+        };
+        let mut changes = elec_core::change::ChangeSet::new(Vec::new());
+        for uuid in self.selection.items().copied().collect::<Vec<_>>() {
+            match elec_core::placement::nudge(&self.sheet.file.document, uuid, offset, DEFAULT_GRID)
+            {
+                Ok(change) => changes.operations.extend(change.operations),
+                Err(error) => self.status = format!("cannot move the selection: {error}"),
+            }
+        }
+        if !changes.operations.is_empty() {
+            self.apply_change(&changes);
+            self.status = format!("moved the selection by {step} mm");
+        }
+    }
+
+    /// Copies every selected item, offset by one grid step, as one change
+    /// set; the copies join the selection. An empty selection does nothing.
+    fn duplicate_selection(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let step = DEFAULT_GRID.0.0;
+        let offset = Point {
+            x: Millimetres(step),
+            y: Millimetres(step),
+        };
+        let mut changes = elec_core::change::ChangeSet::new(Vec::new());
+        let mut placed: Vec<Uuid> = Vec::new();
+        for uuid in self.selection.items().copied().collect::<Vec<_>>() {
+            match elec_core::placement::duplicate(&self.sheet.file.document, uuid, offset) {
+                Ok(change) => {
+                    if let Some(Operation::Add { item, .. }) = change.operations.first() {
+                        placed.push(item.uuid());
+                    }
+                    changes.operations.extend(change.operations);
+                }
+                Err(error) => self.status = format!("cannot duplicate the selection: {error}"),
+            }
+        }
+        if !changes.operations.is_empty() {
+            self.apply_change(&changes);
+            self.selection.set_all(placed);
+            self.status = "duplicated the selection".to_string();
+        }
+    }
+
+    /// Deletes every selected item as one change set, leaving the selection
+    /// empty. An empty selection does nothing.
+    fn delete_selection(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let mut changes = elec_core::change::ChangeSet::new(Vec::new());
+        for uuid in self.selection.items().copied().collect::<Vec<_>>() {
+            match elec_core::placement::delete(&self.sheet.file.document, uuid) {
+                Ok(change) => changes.operations.extend(change.operations),
+                Err(error) => self.status = format!("cannot delete the selection: {error}"),
+            }
+        }
+        if !changes.operations.is_empty() {
+            self.apply_change(&changes);
+            self.clear_selection();
+            self.status = "deleted the selection".to_string();
+        }
+    }
+
+    /// Rotates every selected item a quarter turn about the centre of the
+    /// selection, as one change set. An empty selection does nothing.
+    fn rotate_selection(&mut self, degrees: f64) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let anchor = self.selection_anchor();
+        let mut changes = elec_core::change::ChangeSet::new(Vec::new());
+        for uuid in self.selection.items().copied().collect::<Vec<_>>() {
+            match elec_core::placement::rotate(
+                &self.sheet.file.document,
+                uuid,
+                anchor,
+                Degrees(degrees),
+            ) {
+                Ok(change) => changes.operations.extend(change.operations),
+                Err(error) => self.status = format!("cannot rotate the selection: {error}"),
+            }
+        }
+        if !changes.operations.is_empty() {
+            self.apply_change(&changes);
+            self.status = format!("rotated the selection {degrees}°");
+        }
+    }
+
+    /// Mirrors every selected item about `axis`, as one change set. An empty
+    /// selection does nothing.
+    fn mirror_selection(&mut self, axis: Mirror) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let mut changes = elec_core::change::ChangeSet::new(Vec::new());
+        for uuid in self.selection.items().copied().collect::<Vec<_>>() {
+            match elec_core::placement::mirror(&self.sheet.file.document, uuid, axis) {
+                Ok(change) => changes.operations.extend(change.operations),
+                Err(error) => self.status = format!("cannot mirror the selection: {error}"),
+            }
+        }
+        if !changes.operations.is_empty() {
+            self.apply_change(&changes);
+            self.status = format!("mirrored the selection about {axis:?}");
+        }
+    }
+
+    /// The centre of the selected items, as the document point their element
+    /// bounds average to; an empty selection centres on the origin.
+    fn selection_anchor(&self) -> Point {
+        let mut sum = (0.0, 0.0);
+        let mut count = 0usize;
+        for element in self.drawing.elements() {
+            if self.selection.contains(element.item) {
+                sum.0 += element.bounds.centre().x.0;
+                sum.1 += element.bounds.centre().y.0;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Point {
+                x: Millimetres(0.0),
+                y: Millimetres(0.0),
+            };
+        }
+        Point {
+            x: Millimetres(sum.0 / count as f64),
+            y: Millimetres(sum.1 / count as f64),
+        }
     }
 }
 
@@ -590,6 +927,27 @@ fn boards_summary(project: &Project) -> String {
     }
     let names: Vec<&str> = boards.iter().map(|b| b.name.as_str()).collect();
     format!("boards: {}", names.join(", "))
+}
+
+/// The next reference designator for a symbol of `lib_id`: the prefix of its
+/// library identifier, then a number one past the highest already used, so
+/// `Device:R` over R1, R2 and R5 gives `R6`.
+fn next_reference(document: &Schematic, lib_id: &str) -> String {
+    let prefix = lib_id.rsplit(':').next().unwrap_or(lib_id).to_string();
+    let mut highest = 0u32;
+    for item in &document.items {
+        if let elec_core::schematic::Item::Symbol(symbol) = item {
+            for property in &symbol.properties {
+                if property.name == "Reference" {
+                    let rest = property.value.strip_prefix(&prefix);
+                    if let Some(number) = rest.and_then(|r| r.parse::<u32>().ok()) {
+                        highest = highest.max(number);
+                    }
+                }
+            }
+        }
+    }
+    format!("{prefix}{}", highest + 1)
 }
 
 #[cfg(test)]
@@ -640,12 +998,13 @@ mod tests {
         shell.key(Key::Char('?'));
         assert_eq!(shell.mode(), Mode::Help);
         let keys: Vec<String> = shell.help().into_iter().map(|e| e.key).collect();
-        // The schematic context's canvas keys and `b`, then global: `:`,
+        // The schematic context's canvas and edit keys, then global: `:`,
         // `?`, `q`, Ctrl+K, Ctrl+Q.
         assert_eq!(
             keys,
             [
-                "+", "-", "=", "R", "U", "a", "b", "f", "h", "j", "k", "l", "r", "u", "Esc", "↑",
+                "+", "-", "=", "R", "U", "W", "a", "b", "e", "f", "h", "j", "k", "l", "m", "p",
+                "r", "u", "w", "x", "Ctrl+E", "Ctrl+N", "Ctrl+S", "Ctrl+Y", "Enter", "Esc", "↑",
                 "↓", "←", "→", ":", "?", "q", "Ctrl+K", "Ctrl+Q", "Esc", "?"
             ]
         );
@@ -758,8 +1117,8 @@ mod tests {
         let mut shell = fresh();
         assert_eq!(
             shell.key(Key::Enter),
-            None,
-            "Enter does nothing in normal mode"
+            Some(Action::PlaceSymbol),
+            "Enter places the highlighted symbol of the chooser; with the chooser\n            // closed it places nothing"
         );
 
         // Normal mode.

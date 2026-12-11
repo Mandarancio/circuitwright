@@ -362,7 +362,7 @@
         "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 18,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-017",
@@ -385,7 +385,7 @@
         "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 19,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-015",

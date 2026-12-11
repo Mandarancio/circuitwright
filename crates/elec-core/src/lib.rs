@@ -7,6 +7,7 @@ pub mod history;
 pub mod placement;
 pub mod project;
 pub mod schematic;
+pub mod selection;
 
 #[test]
 fn crate_name_is_stable() {
