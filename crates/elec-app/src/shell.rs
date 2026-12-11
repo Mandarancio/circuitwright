@@ -36,6 +36,9 @@ pub enum Mode {
     /// The symbol chooser is open: the library symbols matching the query
     /// are listed, the highlighted one is what Enter places.
     SymbolChooser,
+    /// A wire is being drawn: the free end follows the pointer until
+    /// `Enter` commits it or `Esc` cancels it.
+    DrawingWire,
 }
 
 impl Mode {
@@ -46,6 +49,7 @@ impl Mode {
             Self::Palette => "palette",
             Self::Help => "help",
             Self::SymbolChooser => "symbol chooser",
+            Self::DrawingWire => "wire",
         }
     }
 }
@@ -133,6 +137,23 @@ pub fn overlay_bindings(mode: Mode) -> &'static [Binding] {
                 description: "place the highlighted symbol",
             },
         ],
+        Mode::DrawingWire => &[
+            Binding {
+                key: Key::Enter,
+                action: Action::CommitWire,
+                description: "commit the wire and keep drawing",
+            },
+            Binding {
+                key: Key::Escape,
+                action: Action::CancelWire,
+                description: "cancel the wire in progress",
+            },
+            Binding {
+                key: Key::Char('f'),
+                action: Action::FinishWire,
+                description: "commit the wire and finish",
+            },
+        ],
     }
 }
 
@@ -178,6 +199,12 @@ pub struct Shell {
     chooser_query: String,
     chooser: Vec<String>,
     chooser_index: usize,
+    /// The points of the wire being drawn, first to free end; `None` when no
+    /// wire is in progress.
+    wire: Option<Vec<elec_core::geometry::Point>>,
+    /// The pointer's snapped position while a wire is being drawn, for the
+    /// preview line; `None` when the pointer is outside the canvas.
+    wire_pointer: Option<elec_core::geometry::Point>,
     /// When the shell last saved itself, in Unix seconds; `None` before the
     /// first save.
     last_autosave: Option<u64>,
@@ -238,6 +265,8 @@ impl Shell {
             chooser_query: String::new(),
             chooser: Vec::new(),
             chooser_index: 0,
+            wire: None,
+            wire_pointer: None,
             last_autosave: None,
             pending_recovery,
             status,
@@ -574,6 +603,145 @@ impl Shell {
         self.close_symbol_chooser();
     }
 
+    /// Starts a wire at the centre of the viewport, snapped to the grid.
+    fn start_wire(&mut self) {
+        let centre = self.viewport.centre();
+        let snapped = DEFAULT_GRID.snap(centre);
+        self.wire = Some(vec![snapped]);
+        self.wire_pointer = None;
+        self.mode = Mode::DrawingWire;
+        self.status = "drawing wire".to_string();
+    }
+
+    /// Appends a point to the wire being drawn, snapped to the grid. Called
+    /// by the view when the user clicks while in `DrawingWire` mode.
+    pub fn wire_extend_at(&mut self, point: Point) {
+        let snapped = DEFAULT_GRID.snap(point);
+        if let Some(wire) = &mut self.wire
+            && wire.last() != Some(&snapped)
+        {
+            wire.push(snapped);
+        }
+    }
+
+    /// Starts a wire at `point`, snapped to the grid, and enters drawing
+    /// mode. Called by the view when the user clicks to start a wire.
+    pub fn wire_start_at(&mut self, point: Point) {
+        let snapped = DEFAULT_GRID.snap(point);
+        self.wire = Some(vec![snapped]);
+        self.wire_pointer = None;
+        self.mode = Mode::DrawingWire;
+        self.status = "drawing wire".to_string();
+    }
+
+    /// Updates the pointer's snapped position for the preview line. Called
+    /// by the view when the mouse moves while in `DrawingWire` mode.
+    pub fn wire_pointer(&mut self, point: Option<Point>) {
+        self.wire_pointer = point.map(|p| DEFAULT_GRID.snap(p));
+    }
+
+    /// The points of the wire being drawn, if any.
+    pub fn wire(&self) -> Option<&[Point]> {
+        self.wire.as_deref()
+    }
+
+    /// The pointer's snapped position for the preview, if any.
+    pub fn wire_pointer_point(&self) -> Option<Point> {
+        self.wire_pointer
+    }
+
+    /// Commits the wire being drawn: writes it to the document, adds
+    /// junctions where it overlaps other wires, and either keeps drawing
+    /// (starting a new wire from the last point) or finishes (returning to
+    /// normal mode).
+    fn commit_wire(&mut self, keep_drawing: bool) {
+        let Some(points) = self.wire.take() else {
+            self.mode = Mode::Normal;
+            return;
+        };
+        if points.len() < 2 {
+            self.wire_pointer = None;
+            self.mode = if keep_drawing {
+                Mode::DrawingWire
+            } else {
+                Mode::Normal
+            };
+            self.status = "wire cancelled".to_string();
+            return;
+        }
+
+        // Write the wire to the document, then add junctions at the
+        // endpoints that overlap other wires.
+        let mut changes = elec_core::change::ChangeSet::new(Vec::new());
+        let base = self.sheet.file.document.items.len();
+        changes.operations.push(Operation::Add {
+            index: base,
+            item: elec_core::schematic::Item::Wire(elec_core::schematic::Wire::new(points.clone())),
+        });
+
+        // Collect the junction positions to add: endpoints of the new wire
+        // that lie on another wire's segment or coincide with another
+        // wire's endpoint, and no junction already sits there.
+        let mut junction_points: Vec<Point> = Vec::new();
+        for &endpoint in &[points.first(), points.last()] {
+            if let Some(&endpoint) = endpoint {
+                for item in &self.sheet.file.document.items {
+                    let elec_core::schematic::Item::Wire(other) = item else {
+                        continue;
+                    };
+                    if other.points.first() == Some(&endpoint)
+                        || other.points.last() == Some(&endpoint)
+                    {
+                        push_unique(&mut junction_points, endpoint);
+                        continue;
+                    }
+                    for pair in other.points.windows(2) {
+                        if point_on_segment(endpoint, pair[0], pair[1]) {
+                            push_unique(&mut junction_points, endpoint);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // Skip points where a junction already exists.
+        junction_points.retain(|at| {
+            !self
+                .sheet
+                .file
+                .document
+                .items
+                .iter()
+                .any(|item| matches!(item, elec_core::schematic::Item::Junction(j) if j.at == *at))
+        });
+        for (i, at) in junction_points.into_iter().enumerate() {
+            changes.operations.push(Operation::Add {
+                index: base + 1 + i,
+                item: elec_core::schematic::Item::Junction(elec_core::schematic::Junction::new(at)),
+            });
+        }
+
+        self.apply_change(&changes);
+        self.status = "wire committed".to_string();
+
+        if keep_drawing {
+            self.wire = Some(vec![*points.last().unwrap()]);
+            self.wire_pointer = None;
+            self.mode = Mode::DrawingWire;
+        } else {
+            self.wire_pointer = None;
+            self.mode = Mode::Normal;
+        }
+    }
+
+    /// Cancels the wire being drawn and returns to normal mode.
+    fn cancel_wire(&mut self) {
+        self.wire = None;
+        self.wire_pointer = None;
+        self.mode = Mode::Normal;
+        self.status = "wire cancelled".to_string();
+    }
+
     /// Moves the highlighted entry of the chooser down, wrapping at the end.
     pub fn chooser_down(&mut self) {
         if self.chooser.is_empty() {
@@ -599,7 +767,9 @@ impl Shell {
     pub fn bindings(&self, mode: Mode) -> Vec<Binding> {
         match mode {
             Mode::Normal => self.keymap.bindings(self.context),
-            Mode::Palette | Mode::Help | Mode::SymbolChooser => overlay_bindings(mode).to_vec(),
+            Mode::Palette | Mode::Help | Mode::SymbolChooser | Mode::DrawingWire => {
+                overlay_bindings(mode).to_vec()
+            }
         }
     }
 
@@ -685,6 +855,7 @@ impl Shell {
                 Mode::Help => self.mode = self.help_for,
                 Mode::SymbolChooser => self.close_symbol_chooser(),
                 Mode::Normal => {}
+                Mode::DrawingWire => self.cancel_wire(),
             },
             Action::PaletteType(c) => match self.mode {
                 Mode::SymbolChooser => self.chooser_type(c),
@@ -755,6 +926,11 @@ impl Shell {
             Action::MirrorSelectedY => self.mirror_selection(Mirror::Y),
             Action::ChooseSymbol => self.open_symbol_chooser(),
             Action::PlaceSymbol => self.place_symbol(),
+            Action::StartWire => self.start_wire(),
+            Action::CommitWire => self.commit_wire(true),
+            Action::FinishWire => self.commit_wire(false),
+            Action::CancelWire => self.cancel_wire(),
+            Action::MoveWireEnd => {}
         }
     }
 
@@ -763,10 +939,12 @@ impl Shell {
         match self.mode {
             // The keymap decides, the context over `global`.
             Mode::Normal => self.keymap.get(self.context, key),
-            Mode::Palette | Mode::Help | Mode::SymbolChooser => overlay_bindings(self.mode)
-                .iter()
-                .find(|b| b.key == key)
-                .map(|b| b.action),
+            Mode::Palette | Mode::Help | Mode::SymbolChooser | Mode::DrawingWire => {
+                overlay_bindings(self.mode)
+                    .iter()
+                    .find(|b| b.key == key)
+                    .map(|b| b.action)
+            }
         }
     }
 
@@ -960,6 +1138,28 @@ fn next_reference(document: &Schematic, lib_id: &str) -> String {
     format!("{prefix}{}", highest + 1)
 }
 
+/// Pushes `point` onto `vec` unless it is already present.
+fn push_unique(vec: &mut Vec<Point>, point: Point) {
+    if !vec.contains(&point) {
+        vec.push(point);
+    }
+}
+
+/// Whether `point` lies on the segment from `a` to `b`. The segment is
+/// axis-aligned (horizontal or vertical), so the check is a simple
+/// coordinate comparison.
+fn point_on_segment(point: Point, a: Point, b: Point) -> bool {
+    if a.x == b.x {
+        // Vertical segment.
+        point.x == a.x && point.y.0 >= a.y.0.min(b.y.0) && point.y.0 <= a.y.0.max(b.y.0)
+    } else if a.y == b.y {
+        // Horizontal segment.
+        point.y == a.y && point.x.0 >= a.x.0.min(b.x.0) && point.x.0 <= a.x.0.max(b.x.0)
+    } else {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1013,9 +1213,9 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "+", "-", "=", "R", "U", "W", "a", "b", "e", "f", "h", "j", "k", "l", "m", "p",
-                "r", "u", "w", "x", "Ctrl+E", "Ctrl+N", "Ctrl+S", "Ctrl+Y", "Enter", "Esc", "↑",
-                "↓", "←", "→", ":", "?", "q", "Ctrl+K", "Ctrl+Q", "Esc", "?"
+                "+", "-", "=", "R", "U", "W", "a", "b", "d", "e", "f", "h", "j", "k", "l", "m",
+                "p", "r", "u", "w", "x", "Ctrl+E", "Ctrl+N", "Ctrl+S", "Ctrl+Y", "Enter", "Esc",
+                "↑", "↓", "←", "→", ":", "?", "q", "Ctrl+K", "Ctrl+Q", "Esc", "?"
             ]
         );
 

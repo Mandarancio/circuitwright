@@ -25,6 +25,8 @@ pub enum Scene {
     Edited,
     /// The symbol chooser over the sheet, filtered to a query.
     Chooser,
+    /// The wire tool with a wire in progress and the pointer preview.
+    Wire,
 }
 
 /// The scene that types into the symbol chooser.
@@ -48,6 +50,7 @@ impl Scene {
         Scene::Zoomed,
         Scene::Edited,
         Scene::Chooser,
+        Scene::Wire,
     ];
 
     /// How the scene is named on the command line.
@@ -60,6 +63,7 @@ impl Scene {
             Self::Zoomed => "zoomed",
             Self::Edited => "edited",
             Self::Chooser => "chooser",
+            Self::Wire => "wire",
         }
     }
 
@@ -73,6 +77,7 @@ impl Scene {
             Self::Zoomed => "the canvas zoomed in three steps and panned",
             Self::Edited => "the canvas after a symbol was moved",
             Self::Chooser => "the symbol chooser over the sheet, filtered to a query",
+            Self::Wire => "the wire tool with a wire in progress and the pointer preview",
         }
     }
 
@@ -163,6 +168,25 @@ impl Scene {
                 for c in CHOOSER_QUERY.chars() {
                     shell.key(Key::Char(c));
                 }
+            }
+            Self::Wire => {
+                // Start a wire at the viewport centre and extend it by one
+                // segment, so the canvas shows a wire in progress and the
+                // pointer preview.
+                shell.run(Action::StartWire);
+                if let Some(points) = shell.wire()
+                    && let Some(first) = points.first()
+                {
+                    let end = elec_core::geometry::Point {
+                        x: elec_core::geometry::Millimetres(first.x.0 + 10.0),
+                        y: elec_core::geometry::Millimetres(first.y.0 + 10.0),
+                    };
+                    shell.wire_extend_at(end);
+                }
+                shell.wire_pointer(Some(elec_core::geometry::Point {
+                    x: elec_core::geometry::Millimetres(50.0),
+                    y: elec_core::geometry::Millimetres(50.0),
+                }));
             }
         }
         shell
@@ -322,5 +346,17 @@ mod tests {
             "chooser holds {:?}",
             shell.chooser()
         );
+    }
+
+    #[test]
+    fn the_wire_scene_shows_a_wire_in_progress() {
+        let (dir, project) = project();
+        let shell = Scene::Wire.open(project);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(shell.mode(), Mode::DrawingWire);
+        assert!(shell.wire().is_some());
+        assert_eq!(shell.wire().unwrap().len(), 2);
+        assert!(shell.wire_pointer_point().is_some());
     }
 }

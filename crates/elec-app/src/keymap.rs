@@ -114,6 +114,7 @@ pub const DEFAULT: &str = r#"[global]
     "W" = "edit.rotate_selected_back"
     "p" = "symbol.choose"
     "Enter" = "symbol.place"
+    "d" = "wire.start"
 
 [pcb]
     "b" = "project.show_boards"

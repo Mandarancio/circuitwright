@@ -67,6 +67,17 @@ pub enum Action {
     MirrorSelectedX,
     /// Mirrors the selected items about the Y axis.
     MirrorSelectedY,
+    /// Starts a wire at the pointer's sheet position, snapped to the grid.
+    StartWire,
+    /// Commits the wire in progress, and starts another from its last point.
+    CommitWire,
+    /// Commits the wire in progress and leaves wire mode.
+    FinishWire,
+    /// Cancels the wire in progress without committing it.
+    CancelWire,
+    /// Moves the free end of the wire in progress to the pointer's sheet
+    /// position.
+    MoveWireEnd,
     /// Opens the symbol chooser over the sheet, so a symbol can be placed.
     ChooseSymbol,
     /// Places the symbol the chooser highlights, snapped to the grid.
@@ -116,6 +127,11 @@ impl Action {
         Action::RotateSelectedBack,
         Action::MirrorSelectedX,
         Action::MirrorSelectedY,
+        Action::StartWire,
+        Action::CommitWire,
+        Action::FinishWire,
+        Action::CancelWire,
+        Action::MoveWireEnd,
         Action::ChooseSymbol,
         Action::PlaceSymbol,
         Action::Recover,
@@ -158,6 +174,11 @@ impl Action {
             Self::RotateSelectedBack => "edit.rotate_selected_back",
             Self::MirrorSelectedX => "edit.mirror_selected_x",
             Self::MirrorSelectedY => "edit.mirror_selected_y",
+            Self::StartWire => "wire.start",
+            Self::CommitWire => "wire.commit",
+            Self::FinishWire => "wire.finish",
+            Self::CancelWire => "wire.cancel",
+            Self::MoveWireEnd => "wire.move_end",
             Self::ChooseSymbol => "symbol.choose",
             Self::PlaceSymbol => "symbol.place",
             Self::Recover => "autosave.recover",
@@ -210,6 +231,11 @@ impl Action {
             Self::RotateSelectedBack => "rotate the selection back",
             Self::MirrorSelectedX => "mirror the selection about X",
             Self::MirrorSelectedY => "mirror the selection about Y",
+            Self::StartWire => "start a wire",
+            Self::CommitWire => "commit the wire and keep drawing",
+            Self::FinishWire => "commit the wire and finish",
+            Self::CancelWire => "cancel the wire in progress",
+            Self::MoveWireEnd => "move the free end of the wire",
             Self::ChooseSymbol => "choose a symbol to place",
             Self::PlaceSymbol => "place the chosen symbol",
             Self::Recover => "restore the newest autosave",
@@ -279,6 +305,11 @@ mod tests {
             Action::RotateSelectedBack,
             Action::MirrorSelectedX,
             Action::MirrorSelectedY,
+            Action::StartWire,
+            Action::CommitWire,
+            Action::FinishWire,
+            Action::CancelWire,
+            Action::MoveWireEnd,
             Action::ChooseSymbol,
             Action::PlaceSymbol,
             Action::SelectAll,

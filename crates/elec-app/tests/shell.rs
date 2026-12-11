@@ -162,6 +162,7 @@ fn effect(shell: &Shell, action: Action) -> &'static str {
         }
         Action::ChooseSymbol if shell.mode() == Mode::SymbolChooser => "chooser opened",
         Action::PlaceSymbol if shell.mode() == Mode::Normal => "chooser closed",
+        Action::StartWire if shell.mode() == Mode::DrawingWire => "wire started",
         _ => "nothing",
     }
 }
@@ -220,6 +221,7 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
                 | Action::MirrorSelectedY => "selection edited",
                 Action::ChooseSymbol => "chooser opened",
                 Action::PlaceSymbol => "chooser closed",
+                Action::StartWire => "wire started",
                 other => panic!("unexpected {context:?} action {other:?}"),
             };
             if matches!(
@@ -695,4 +697,82 @@ fn the_edit_keys_rotate_mirror_and_delete_the_selected_symbol() {
     shell.key(Key::Char('x'));
     assert_eq!(shell.sheet().file.document, quiet);
     assert_ne!(shell.sheet().file.document, original);
+}
+
+#[test]
+fn the_wire_tool_draws_a_wire_and_commits_it() {
+    let scratch = Scratch::new();
+    let kicad_pro = scratch.init_project();
+    embed_lib(&scratch, DEVICE_R_LIB);
+    let mut shell = launch(&[kicad_pro.to_str().unwrap()]);
+    shell.canvas_seen(elec_app::shell::HOME_CANVAS);
+
+    // Press `d` to start a wire at the viewport centre.
+    shell.key(Key::Char('d'));
+    assert_eq!(shell.mode(), Mode::DrawingWire);
+    assert!(shell.wire().is_some());
+    let start = *shell.wire().unwrap().first().unwrap();
+
+    // Simulate a click to extend the wire. In a real UI this would be a
+    // canvas click; here we call the API directly.
+    let end_point = elec_core::geometry::Point {
+        x: elec_core::geometry::Millimetres(start.x.0 + 5.08),
+        y: elec_core::geometry::Millimetres(start.y.0),
+    };
+    shell.wire_extend_at(end_point);
+    assert_eq!(shell.wire().unwrap().len(), 2);
+
+    // Press `f` to finish the wire and commit it.
+    let before = shell.sheet().file.document.clone();
+    shell.key(Key::Char('f'));
+    assert_eq!(shell.mode(), Mode::Normal);
+    assert!(shell.wire().is_none());
+    assert!(shell.history().can_undo());
+    assert_ne!(shell.sheet().file.document, before);
+
+    // The document now has a wire.
+    let wires: Vec<_> = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            elec_core::schematic::Item::Wire(wire) => Some(wire),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wires.len(), 1);
+    assert_eq!(wires[0].points.len(), 2);
+}
+
+#[test]
+fn the_wire_tool_esc_cancels_the_wire() {
+    let scratch = Scratch::new();
+    let kicad_pro = scratch.init_project();
+    let mut shell = launch(&[kicad_pro.to_str().unwrap()]);
+    shell.canvas_seen(elec_app::shell::HOME_CANVAS);
+
+    // Press `d` to start a wire.
+    shell.key(Key::Char('d'));
+    assert_eq!(shell.mode(), Mode::DrawingWire);
+
+    // Press Escape to cancel.
+    shell.key(Key::Escape);
+    assert_eq!(shell.mode(), Mode::Normal);
+    assert!(shell.wire().is_none());
+
+    // The document is unchanged.
+    let wires: Vec<_> = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            elec_core::schematic::Item::Wire(wire) => Some(wire),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wires.len(), 0);
 }

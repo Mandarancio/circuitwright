@@ -44,7 +44,7 @@ pub fn ui(shell: &mut Shell, ctx: &egui::Context) {
     status_line(shell, ctx);
     canvas(shell, ctx);
     match shell.mode() {
-        Mode::Normal => {}
+        Mode::Normal | Mode::DrawingWire => {}
         Mode::Palette => palette(shell, ctx),
         Mode::Help => help(shell, ctx),
         Mode::SymbolChooser => symbol_chooser(shell, ctx),
@@ -104,10 +104,42 @@ fn canvas(shell: &mut Shell, ctx: &egui::Context) {
 /// drag with `Shift` held selects what its box covers. A click that hits
 /// nothing clears the selection.
 fn select(shell: &mut Shell, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
-    if !response.hovered() || shell.mode() != Mode::Normal {
+    if !response.hovered() {
         return;
     }
     let shift = ui.input(|input| input.modifiers.shift);
+
+    // In wire mode, clicks extend the wire; pointer moves update the preview.
+    if shell.mode() == Mode::DrawingWire {
+        if response.clicked() {
+            let local = ui.input(|input| {
+                input
+                    .pointer
+                    .latest_pos()
+                    .map(|pos| [pos.x - rect.left(), pos.y - rect.top()])
+            });
+            if let Some(local) = local {
+                let point = shell.viewport().to_document(local, shell.canvas());
+                shell.wire_extend_at(point);
+            }
+        } else {
+            // Update the pointer preview.
+            let local = ui.input(|input| {
+                input
+                    .pointer
+                    .latest_pos()
+                    .map(|pos| [pos.x - rect.left(), pos.y - rect.top()])
+            });
+            let point = local.map(|p| shell.viewport().to_document(p, shell.canvas()));
+            shell.wire_pointer(point);
+        }
+        return;
+    }
+
+    if shell.mode() != Mode::Normal {
+        return;
+    }
+
     if response.clicked() {
         let local = ui.input(|input| {
             input
@@ -266,6 +298,40 @@ fn paint(shell: &Shell, ui: &egui::Ui, rect: egui::Rect) {
                     );
                 }
             }
+        }
+    }
+
+    // Paint the in-progress wire, if any, in a distinct colour.
+    if shell.mode() == Mode::DrawingWire {
+        let wire_colour = Color32::from_rgb(0, 200, 0);
+        let stroke = stroke(0.5, scale, wire_colour);
+        if let Some(points) = shell.wire() {
+            for pair in points.windows(2) {
+                let ca = view.to_canvas(pair[0], canvas);
+                let cb = view.to_canvas(pair[1], canvas);
+                painter.line_segment(
+                    [
+                        egui::pos2(rect.left() + ca[0], rect.top() + ca[1]),
+                        egui::pos2(rect.left() + cb[0], rect.top() + cb[1]),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        // Draw the preview line from the last point to the pointer.
+        if let (Some(last), Some(pointer)) = (
+            shell.wire().and_then(|p| p.last()),
+            shell.wire_pointer_point(),
+        ) {
+            let ca = view.to_canvas(*last, canvas);
+            let cb = view.to_canvas(pointer, canvas);
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left() + ca[0], rect.top() + ca[1]),
+                    egui::pos2(rect.left() + cb[0], rect.top() + cb[1]),
+                ],
+                stroke,
+            );
         }
     }
 }

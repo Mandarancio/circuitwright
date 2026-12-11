@@ -657,4 +657,37 @@ mod tests {
         let list = resolve(&document, &[]);
         assert_ne!(list.nets[0].name, "GHOST");
     }
+
+    #[test]
+    fn two_pins_of_different_symbols_joined_by_a_wire_share_one_net() {
+        let mut document = Schematic::new("test");
+        // Resistor R1 at (0, 0): pins at (0, 0) and (5.08, 0).
+        document.items.push(Item::Symbol(SymbolInstance::new(
+            "Device:R",
+            Placement {
+                position: at(0.0, 0.0),
+                rotation: Degrees(0.0),
+                mirror: None,
+            },
+        )));
+        // Resistor R2 at (10.16, 0): pins at (10.16, 0) and (15.24, 0).
+        document.items.push(Item::Symbol(SymbolInstance::new(
+            "Device:R",
+            Placement {
+                position: at(10.16, 0.0),
+                rotation: Degrees(0.0),
+                mirror: None,
+            },
+        )));
+        // Wire joining R1 pin 2 to R2 pin 1.
+        document
+            .items
+            .push(wire(vec![at(5.08, 0.0), at(10.16, 0.0)]));
+        let list = resolve(&document, &[resistor()]);
+        // One net: the wire joining R1 pin 2 to R2 pin 1. The other pins
+        // have no wire and are unconnected.
+        assert_eq!(list.nets.len(), 1);
+        assert_eq!(list.nets[0].pins.len(), 2);
+        assert_eq!(list.unconnected.len(), 2);
+    }
 }
