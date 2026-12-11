@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+pub mod parity;
+
 use elec_core::geometry::{Millimetres, Mirror, Point};
 use elec_core::schematic::{Item, Label, LabelKind, Schematic, SymbolInstance, Wire};
 use elec_kicad::sch::{LibPin, LibSymbol};
@@ -59,7 +61,15 @@ fn net_name(labels: &[&Label]) -> String {
             LabelKind::Local => 2,
             LabelKind::Hierarchical => 3,
         });
-    best.map(|label| label.text.clone()).unwrap_or_default()
+    match best {
+        None => String::new(),
+        Some(label) => match label.kind {
+            // KiCad writes a local label's net name with a `/` prefix; a
+            // global label keeps its text as the net name.
+            LabelKind::Local => format!("/{}", label.text),
+            _ => label.text.clone(),
+        },
+    }
 }
 
 /// A KiCad auto-generated net name for a net no label names: the first item
@@ -517,7 +527,12 @@ mod tests {
         document
             .items
             .push(wire(vec![at(5.08, 0.0), at(10.16, 0.0)]));
-        let list = resolve(&document, &[]);
+        // Both wire ends carry pins, so the three items form one net.
+        let symbol = symbol_at(at(0.0, 0.0));
+        document.items.push(Item::Symbol(symbol.clone()));
+        let symbol = symbol_at(at(10.16, 0.0));
+        document.items.push(Item::Symbol(symbol));
+        let list = resolve(&document, &[resistor()]);
         assert_eq!(list.nets.len(), 1);
         assert_eq!(list.nets[0].items.len(), 3);
     }
@@ -531,7 +546,12 @@ mod tests {
         document
             .items
             .push(wire(vec![at(5.08, 0.0), at(5.08, 5.08)]));
-        let list = resolve(&document, &[]);
+        // Both wire ends carry pins, so the two wires form one net.
+        let symbol = symbol_at(at(0.0, 0.0));
+        document.items.push(Item::Symbol(symbol.clone()));
+        let symbol = symbol_at(at(5.08, 5.08));
+        document.items.push(Item::Symbol(symbol));
+        let list = resolve(&document, &[resistor()]);
         assert_eq!(list.nets.len(), 1);
         assert_eq!(list.nets[0].items.len(), 2);
     }
@@ -610,7 +630,7 @@ mod tests {
             .push(label(LabelKind::Local, "VOUT", at(2.54, 0.0)));
         let list = resolve(&document, &[]);
         assert_eq!(list.nets.len(), 1);
-        assert_eq!(list.nets[0].name, "VOUT");
+        assert_eq!(list.nets[0].name, "/VOUT");
     }
 
     #[test]
