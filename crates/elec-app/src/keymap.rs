@@ -115,7 +115,9 @@ pub const DEFAULT: &str = r#"[global]
     "p" = "symbol.choose"
     "Enter" = "symbol.place"
     "d" = "wire.start"
-
+    "Ctrl+L" = "label.local"
+    "Ctrl+G" = "label.global"
+    "Ctrl+P" = "label.power"
 [pcb]
     "b" = "project.show_boards"
 

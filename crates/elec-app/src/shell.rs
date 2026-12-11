@@ -39,6 +39,9 @@ pub enum Mode {
     /// A wire is being drawn: the free end follows the pointer until
     /// `Enter` commits it or `Esc` cancels it.
     DrawingWire,
+    /// A label is being placed: the name is typed inline and committed with
+    /// `Enter`.
+    PlacingLabel,
 }
 
 impl Mode {
@@ -50,6 +53,7 @@ impl Mode {
             Self::Help => "help",
             Self::SymbolChooser => "symbol chooser",
             Self::DrawingWire => "wire",
+            Self::PlacingLabel => "label",
         }
     }
 }
@@ -153,6 +157,23 @@ pub fn overlay_bindings(mode: Mode) -> &'static [Binding] {
                 action: Action::FinishWire,
                 description: "commit the wire and finish",
             },
+            Binding {
+                key: Key::Char('f'),
+                action: Action::FinishWire,
+                description: "commit the wire and finish",
+            },
+        ],
+        Mode::PlacingLabel => &[
+            Binding {
+                key: Key::Enter,
+                action: Action::CommitLabel,
+                description: "commit the label",
+            },
+            Binding {
+                key: Key::Escape,
+                action: Action::CancelLabel,
+                description: "cancel the label",
+            },
         ],
     }
 }
@@ -205,6 +226,11 @@ pub struct Shell {
     /// The pointer's snapped position while a wire is being drawn, for the
     /// preview line; `None` when the pointer is outside the canvas.
     wire_pointer: Option<elec_core::geometry::Point>,
+    /// The label being placed: its kind and the text typed so far; `None`
+    /// when no label is in progress.
+    label: Option<(elec_core::schematic::LabelKind, String)>,
+    /// The position where the label is being placed, snapped to the grid.
+    label_at: Option<elec_core::geometry::Point>,
     /// When the shell last saved itself, in Unix seconds; `None` before the
     /// first save.
     last_autosave: Option<u64>,
@@ -267,6 +293,8 @@ impl Shell {
             chooser_index: 0,
             wire: None,
             wire_pointer: None,
+            label: None,
+            label_at: None,
             last_autosave: None,
             pending_recovery,
             status,
@@ -742,6 +770,69 @@ impl Shell {
         self.status = "wire cancelled".to_string();
     }
 
+    /// Starts placing a label of the given kind at the viewport centre.
+    fn start_label(&mut self, kind: elec_core::schematic::LabelKind) {
+        let centre = if self.drawing.bounds().is_empty() {
+            elec_core::geometry::Point::default()
+        } else {
+            self.drawing.bounds().centre()
+        };
+        let snapped = elec_core::geometry::DEFAULT_GRID.snap(centre);
+        self.label = Some((kind, String::new()));
+        self.label_at = Some(snapped);
+        self.mode = Mode::PlacingLabel;
+        self.status = "typing label name".to_string();
+    }
+
+    /// Commits the label being placed and returns to normal mode.
+    fn commit_label(&mut self) {
+        let Some((kind, text)) = self.label.take() else {
+            return;
+        };
+        let Some(at) = self.label_at.take() else {
+            self.mode = Mode::Normal;
+            return;
+        };
+
+        let label = elec_core::schematic::Label {
+            uuid: uuid::Uuid::new_v4(),
+            kind,
+            at,
+            text: text.clone(),
+            rotation: elec_core::geometry::Degrees(0.0),
+        };
+        let op = elec_core::change::Operation::Add {
+            index: self.sheet.file.document.items.len(),
+            item: elec_core::schematic::Item::Label(label),
+        };
+        let change = elec_core::change::ChangeSet::new(vec![op]);
+        self.apply_change(&change);
+        self.mode = Mode::Normal;
+        self.status = format!("label '{}' committed", text);
+    }
+
+    /// Cancels the label being placed and returns to normal mode.
+    fn cancel_label(&mut self) {
+        self.label = None;
+        self.label_at = None;
+        self.mode = Mode::Normal;
+        self.status = "label cancelled".to_string();
+    }
+
+    /// Types a character into the label being placed.
+    fn label_type(&mut self, c: char) {
+        if let Some((_, text)) = &mut self.label {
+            text.push(c);
+        }
+    }
+
+    /// Removes the last character of the label being placed.
+    fn label_backspace(&mut self) {
+        if let Some((_, text)) = &mut self.label {
+            text.pop();
+        }
+    }
+
     /// Moves the highlighted entry of the chooser down, wrapping at the end.
     pub fn chooser_down(&mut self) {
         if self.chooser.is_empty() {
@@ -767,9 +858,11 @@ impl Shell {
     pub fn bindings(&self, mode: Mode) -> Vec<Binding> {
         match mode {
             Mode::Normal => self.keymap.bindings(self.context),
-            Mode::Palette | Mode::Help | Mode::SymbolChooser | Mode::DrawingWire => {
-                overlay_bindings(mode).to_vec()
-            }
+            Mode::Palette
+            | Mode::Help
+            | Mode::SymbolChooser
+            | Mode::DrawingWire
+            | Mode::PlacingLabel => overlay_bindings(mode).to_vec(),
         }
     }
 
@@ -856,6 +949,7 @@ impl Shell {
                 Mode::SymbolChooser => self.close_symbol_chooser(),
                 Mode::Normal => {}
                 Mode::DrawingWire => self.cancel_wire(),
+                Mode::PlacingLabel => self.cancel_label(),
             },
             Action::PaletteType(c) => match self.mode {
                 Mode::SymbolChooser => self.chooser_type(c),
@@ -931,6 +1025,13 @@ impl Shell {
             Action::FinishWire => self.commit_wire(false),
             Action::CancelWire => self.cancel_wire(),
             Action::MoveWireEnd => {}
+            Action::StartLocalLabel => self.start_label(elec_core::schematic::LabelKind::Local),
+            Action::StartGlobalLabel => self.start_label(elec_core::schematic::LabelKind::Global),
+            Action::StartPowerLabel => self.start_label(elec_core::schematic::LabelKind::Power),
+            Action::CommitLabel => self.commit_label(),
+            Action::CancelLabel => self.cancel_label(),
+            Action::LabelType(c) => self.label_type(c),
+            Action::LabelBackspace => self.label_backspace(),
         }
     }
 
@@ -939,12 +1040,14 @@ impl Shell {
         match self.mode {
             // The keymap decides, the context over `global`.
             Mode::Normal => self.keymap.get(self.context, key),
-            Mode::Palette | Mode::Help | Mode::SymbolChooser | Mode::DrawingWire => {
-                overlay_bindings(self.mode)
-                    .iter()
-                    .find(|b| b.key == key)
-                    .map(|b| b.action)
-            }
+            Mode::Palette
+            | Mode::Help
+            | Mode::SymbolChooser
+            | Mode::DrawingWire
+            | Mode::PlacingLabel => overlay_bindings(self.mode)
+                .iter()
+                .find(|b| b.key == key)
+                .map(|b| b.action),
         }
     }
 
@@ -1214,8 +1317,9 @@ mod tests {
             keys,
             [
                 "+", "-", "=", "R", "U", "W", "a", "b", "d", "e", "f", "h", "j", "k", "l", "m",
-                "p", "r", "u", "w", "x", "Ctrl+E", "Ctrl+N", "Ctrl+S", "Ctrl+Y", "Enter", "Esc",
-                "↑", "↓", "←", "→", ":", "?", "q", "Ctrl+K", "Ctrl+Q", "Esc", "?"
+                "p", "r", "u", "w", "x", "Ctrl+E", "Ctrl+G", "Ctrl+L", "Ctrl+N", "Ctrl+P",
+                "Ctrl+S", "Ctrl+Y", "Enter", "Esc", "↑", "↓", "←", "→", ":", "?", "q", "Ctrl+K",
+                "Ctrl+Q", "Esc", "?"
             ]
         );
 

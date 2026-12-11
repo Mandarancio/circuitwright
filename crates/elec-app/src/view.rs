@@ -44,7 +44,7 @@ pub fn ui(shell: &mut Shell, ctx: &egui::Context) {
     status_line(shell, ctx);
     canvas(shell, ctx);
     match shell.mode() {
-        Mode::Normal | Mode::DrawingWire => {}
+        Mode::Normal | Mode::DrawingWire | Mode::PlacingLabel => {}
         Mode::Palette => palette(shell, ctx),
         Mode::Help => help(shell, ctx),
         Mode::SymbolChooser => symbol_chooser(shell, ctx),

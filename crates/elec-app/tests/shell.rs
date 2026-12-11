@@ -161,6 +161,11 @@ fn effect(shell: &Shell, action: Action) -> &'static str {
             "selection edited"
         }
         Action::ChooseSymbol if shell.mode() == Mode::SymbolChooser => "chooser opened",
+        Action::StartLocalLabel | Action::StartGlobalLabel | Action::StartPowerLabel
+            if shell.mode() == Mode::PlacingLabel =>
+        {
+            "label started"
+        }
         Action::PlaceSymbol if shell.mode() == Mode::Normal => "chooser closed",
         Action::StartWire if shell.mode() == Mode::DrawingWire => "wire started",
         _ => "nothing",
@@ -222,6 +227,9 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
                 Action::ChooseSymbol => "chooser opened",
                 Action::PlaceSymbol => "chooser closed",
                 Action::StartWire => "wire started",
+                Action::StartLocalLabel | Action::StartGlobalLabel | Action::StartPowerLabel => {
+                    "label started"
+                }
                 other => panic!("unexpected {context:?} action {other:?}"),
             };
             if matches!(

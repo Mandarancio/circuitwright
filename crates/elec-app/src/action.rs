@@ -78,6 +78,20 @@ pub enum Action {
     /// Moves the free end of the wire in progress to the pointer's sheet
     /// position.
     MoveWireEnd,
+    /// Starts placing a local label at the pointer's sheet position.
+    StartLocalLabel,
+    /// Starts placing a global label at the pointer's sheet position.
+    StartGlobalLabel,
+    /// Starts placing a power label at the pointer's sheet position.
+    StartPowerLabel,
+    /// Commits the label in progress, typed inline.
+    CommitLabel,
+    /// Cancels the label in progress without committing it.
+    CancelLabel,
+    /// Types a character into the label being placed.
+    LabelType(char),
+    /// Removes the last character of the label being placed.
+    LabelBackspace,
     /// Opens the symbol chooser over the sheet, so a symbol can be placed.
     ChooseSymbol,
     /// Places the symbol the chooser highlights, snapped to the grid.
@@ -132,6 +146,11 @@ impl Action {
         Action::FinishWire,
         Action::CancelWire,
         Action::MoveWireEnd,
+        Action::StartLocalLabel,
+        Action::StartGlobalLabel,
+        Action::StartPowerLabel,
+        Action::CommitLabel,
+        Action::CancelLabel,
         Action::ChooseSymbol,
         Action::PlaceSymbol,
         Action::Recover,
@@ -179,6 +198,13 @@ impl Action {
             Self::FinishWire => "wire.finish",
             Self::CancelWire => "wire.cancel",
             Self::MoveWireEnd => "wire.move_end",
+            Self::StartLocalLabel => "label.local",
+            Self::StartGlobalLabel => "label.global",
+            Self::StartPowerLabel => "label.power",
+            Self::CommitLabel => "label.commit",
+            Self::CancelLabel => "label.cancel",
+            Self::LabelType(_) => "label.type",
+            Self::LabelBackspace => "label.backspace",
             Self::ChooseSymbol => "symbol.choose",
             Self::PlaceSymbol => "symbol.place",
             Self::Recover => "autosave.recover",
@@ -236,6 +262,13 @@ impl Action {
             Self::FinishWire => "commit the wire and finish",
             Self::CancelWire => "cancel the wire in progress",
             Self::MoveWireEnd => "move the free end of the wire",
+            Self::StartLocalLabel => "start a local label",
+            Self::StartGlobalLabel => "start a global label",
+            Self::StartPowerLabel => "start a power label",
+            Self::CommitLabel => "commit the label",
+            Self::CancelLabel => "cancel the label",
+            Self::LabelType(_) => "type a character",
+            Self::LabelBackspace => "delete a character",
             Self::ChooseSymbol => "choose a symbol to place",
             Self::PlaceSymbol => "place the chosen symbol",
             Self::Recover => "restore the newest autosave",
