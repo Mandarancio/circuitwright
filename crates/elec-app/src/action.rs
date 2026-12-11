@@ -1,0 +1,199 @@
+//! What a key or a palette entry can make the shell do.
+
+/// Something the shell does on a key press or from the palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Opens the command palette.
+    OpenPalette,
+    /// Shows the help overlay for the active mode, or hides it.
+    ToggleHelp,
+    /// Closes the palette or the help overlay.
+    Close,
+    /// Adds a typed character to the palette query.
+    PaletteType(char),
+    /// Removes the last character of the palette query.
+    PaletteBackspace,
+    /// Moves the palette selection down one entry.
+    PaletteDown,
+    /// Moves the palette selection up one entry.
+    PaletteUp,
+    /// Runs the selected palette entry.
+    PaletteRun,
+    /// Lists the project's boards in the status line.
+    ShowBoards,
+    /// Scrolls the canvas to what lies to the left.
+    PanLeft,
+    /// Scrolls the canvas to what lies below.
+    PanDown,
+    /// Scrolls the canvas to what lies above.
+    PanUp,
+    /// Scrolls the canvas to what lies to the right.
+    PanRight,
+    /// Zooms the canvas in one step, about its centre.
+    ZoomIn,
+    /// Zooms the canvas out one step, about its centre.
+    ZoomOut,
+    /// Shows the whole drawing in the canvas.
+    ZoomFit,
+    /// Undoes the newest change set.
+    Undo,
+    /// Redoes the most recently undone change set.
+    Redo,
+    /// Closes the application.
+    Quit,
+}
+
+impl Action {
+    /// Every action a key can be bound to, in the order the keymap names them.
+    ///
+    /// [`Action::PaletteType`] is not among them: it carries the typed
+    /// character, which the palette takes as it is typed.
+    pub const BINDABLE: &[Action] = &[
+        Action::OpenPalette,
+        Action::ToggleHelp,
+        Action::Close,
+        Action::PaletteBackspace,
+        Action::PaletteDown,
+        Action::PaletteUp,
+        Action::PaletteRun,
+        Action::ShowBoards,
+        Action::PanLeft,
+        Action::PanDown,
+        Action::PanUp,
+        Action::PanRight,
+        Action::ZoomIn,
+        Action::ZoomOut,
+        Action::ZoomFit,
+        Action::Undo,
+        Action::Redo,
+        Action::Quit,
+    ];
+
+    /// A short, stable identifier, as the keymap file spells it.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::OpenPalette => "palette.open",
+            Self::ToggleHelp => "help.toggle",
+            Self::Close => "close",
+            Self::PaletteType(_) => "palette.type",
+            Self::PaletteBackspace => "palette.backspace",
+            Self::PaletteDown => "palette.down",
+            Self::PaletteUp => "palette.up",
+            Self::PaletteRun => "palette.run",
+            Self::ShowBoards => "project.show_boards",
+            Self::PanLeft => "canvas.pan_left",
+            Self::PanDown => "canvas.pan_down",
+            Self::PanUp => "canvas.pan_up",
+            Self::PanRight => "canvas.pan_right",
+            Self::ZoomIn => "canvas.zoom_in",
+            Self::ZoomOut => "canvas.zoom_out",
+            Self::ZoomFit => "canvas.zoom_fit",
+            Self::Undo => "edit.undo",
+            Self::Redo => "edit.redo",
+            Self::Quit => "app.quit",
+        }
+    }
+
+    /// The action an identifier from a keymap file names, if it is one a key
+    /// can be bound to.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::BINDABLE
+            .iter()
+            .copied()
+            .find(|action| action.id() == id)
+    }
+
+    /// What the action does, shown in the help overlay.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::OpenPalette => "command palette",
+            Self::ToggleHelp => "help for this mode",
+            Self::Close => "close",
+            Self::PaletteType(_) => "type a character",
+            Self::PaletteBackspace => "delete a character",
+            Self::PaletteDown => "next entry",
+            Self::PaletteUp => "previous entry",
+            Self::PaletteRun => "run the entry",
+            Self::ShowBoards => "list the project's boards",
+            Self::PanLeft => "pan left",
+            Self::PanDown => "pan down",
+            Self::PanUp => "pan up",
+            Self::PanRight => "pan right",
+            Self::ZoomIn => "zoom in",
+            Self::ZoomOut => "zoom out",
+            Self::ZoomFit => "fit the drawing in the canvas",
+            Self::Undo => "undo the last edit",
+            Self::Redo => "redo the last undone edit",
+            Self::Quit => "quit",
+        }
+    }
+
+    /// The entries the palette offers, in their default order.
+    pub fn palette_entries() -> &'static [(Action, &'static str, &'static str)] {
+        &[
+            (Action::ShowBoards, "Boards", "list the project's boards"),
+            (
+                Action::ToggleHelp,
+                "Help",
+                "show the keys of the active mode",
+            ),
+            (Action::Undo, "Undo", "undo the last edit"),
+            (Action::Redo, "Redo", "redo the last undone edit"),
+            (Action::Quit, "Quit", "close the application"),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_ids_are_unique() {
+        let all = [
+            Action::OpenPalette,
+            Action::ToggleHelp,
+            Action::Close,
+            Action::PaletteType('x'),
+            Action::PaletteBackspace,
+            Action::PaletteDown,
+            Action::PaletteUp,
+            Action::PaletteRun,
+            Action::ShowBoards,
+            Action::PanLeft,
+            Action::PanDown,
+            Action::PanUp,
+            Action::PanRight,
+            Action::ZoomIn,
+            Action::ZoomOut,
+            Action::ZoomFit,
+            Action::Quit,
+        ];
+        let mut ids: Vec<&str> = all.iter().map(Action::id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), all.len());
+    }
+
+    #[test]
+    fn identifiers_resolve_back_to_their_bindable_action() {
+        for action in Action::BINDABLE {
+            assert_eq!(
+                Action::from_id(action.id()),
+                Some(*action),
+                "{}",
+                action.id()
+            );
+        }
+        assert_eq!(Action::from_id("palette.type"), None);
+        assert_eq!(Action::from_id("app.quit "), None);
+        assert_eq!(Action::from_id("no.such_action"), None);
+    }
+
+    #[test]
+    fn every_palette_entry_is_bindable() {
+        for (action, _, _) in Action::palette_entries() {
+            assert!(Action::BINDABLE.contains(action), "{}", action.id());
+        }
+    }
+}

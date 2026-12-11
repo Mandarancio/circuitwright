@@ -1,0 +1,121 @@
+# Features: implemented, missing, and possible
+
+A gap analysis of elecagent against the PRD (`tasks/prd-elecagent.md`, 100 user stories
+across 5 phases) and against the staged pipeline model of [cuprio.dev](https://cuprio.dev/).
+Story numbers and pass status are in `tasks/prd.json`; the table below is derived from it.
+
+## Implemented (stories passing, `passes: true`)
+
+| Phase | Stories | Capability |
+|---|---|---|
+| 0 Foundations | US-001…US-015, US-016, US-017 | Workspace + `xtask` gates, s-expr parser/writer, schematic model, change sets with invert + proptest, KiCad 10 reader/writer (symbols, graphics, labels, sheets, buses), project/sidecar model, CLI skeleton, command bus, egui shell, keymap, off-screen screenshots, library tables, **canvas rendering (US-016)**, **placement operations (US-017)**, **undo/redo (US-035)** |
+| 1 Schematic | US-020 | **Connectivity resolver** — union-find over quantized points; wires, junctions, placed library pins (rotated/mirrored) join; endpoint-on-wire merges; crossing wires stay separate; lone pins reported unconnected |
+
+Note: US-035 (undo/redo) sits in a later phase but was completed early because it only
+needed the change-set machinery (US-005) and the shell (US-012); it does not depend on
+US-018.
+
+## Missing (stories not passing)
+
+### Phase 1 — Schematic editor (the bulk of the work)
+- **US-018/US-019** — editing actions in the shell (place/move/rotate/mirror/delete keys,
+  symbol chooser). The change-set builders exist (US-017); what is missing is the shell
+  integration: selection, hit-testing feedback, and the action loop.
+- **US-021** net naming — label-driven net names, power flags, net class assignment.
+- **US-022** wire tool — draw/extend wires from the keyboard with snapping.
+- **US-023** label tools — place labels, text, bus entries.
+- **US-024** netlist parity tests — compare `elec-netlist` output against KiCad's own
+  netlist for fixture schematics.
+- **US-025/US-027** hierarchical flattening and hierarchical netlist parity.
+- **US-026** sheet editing — create/destroy sheets, sheet pins, navigation.
+- **US-028** annotation — renumber reference designators.
+- **US-029** property editor — edit symbol fields/properties.
+- **US-030/US-031** selection model and keyboard navigation.
+- **US-032/US-033** `kicad-cli sch erc` wrapper and ERC markers.
+- **US-034** netlist export command.
+- **US-036** autosave and recovery.
+
+### Phase 2 — Simulation
+- **US-037…US-052** — entire crate `elec-sim` is a stub: Simulator trait + ngspice
+  runtime loading, SPICE mapping fields, netlist generation, analyses (OP/DC/transient,
+  AC/noise, pole-zero/transfer/sensitivity), probes + probe list panel, plot view,
+  cursors/measurements, trace math/FFT, plot export, test file format, test runner,
+  PDF test report.
+
+### Phase 3 — AI assistant
+- **US-053…US-072** — `elec-ai` is a stub: provider trait + OpenAI-compatible and
+  Anthropic providers, `elec ai check`, read tools, propose-change tool, proposal review
+  panel, review editing + auto-apply, component selection assistant, place suggested
+  component, sub-circuit assistant, validation assistant, component sources (KiCad
+  official, SnapEDA, Ultra Librarian, Digi-Key), web import into project library,
+  AI test proposal, image import command/proposal.
+
+### Phase 4 — PCB
+- **US-073…US-098** — `elec-pcb` is a stub: KiCad 10 PCB reader (footprints, copper,
+  zones, rules), writer, canvas, change operations, board sync, footprint chooser/
+  recommendation, track geometry/clearance checking, interactive routing, routing
+  edits, deterministic placer, placement proposal review, stackup/impedance (closed-form
+  v1 + plugin interface), differential-pair route proposal, impedance report, DRC
+  wrapper + markers, panelisation generator + regeneration/check, fab export.
+
+### Phase 5 — Polish
+- **US-099/US-100** — keyboard coverage audit; documentation and packaging.
+
+## Cuprio-inspired additions
+
+cuprio.dev (a web-based EDA with a staged pipeline: Spec → Plan → Schematic →
+Placement → Routing → Checks → Release → Case → Simulate → Firmware) has features the
+PRD does not yet cover. Each is a candidate story; the closest PRD story is noted.
+
+### 1. Staged pipeline with gates
+cuprio makes every stage (spec, plan, schematic, placement, routing, checks, release,
+case, simulate, firmware) an explicit gate with a pass/fail state. elecagent's command
+bus already models every mutation as a change set; the missing piece is a **pipeline
+state machine** that tracks which stage a project is in and gates transitions on the
+previous stage's checks. Closest story: none — new.
+
+### 2. MCP wrapper over the command bus
+cuprio exposes its tooling through an MCP (Model Context Protocol) server so AI agents
+can drive it. elecagent's command bus is already a clean JSON-callable surface (the AI
+tools in US-057 are JSON Schema descriptions of it). An **MCP wrapper that maps bus
+commands to MCP tools** would make the harness usable from any MCP client, including
+the AI assistant itself. Closest story: US-056 (`elec ai check`) — extend it.
+
+### 3. Via and trace ampacity checks
+cuprio's Checks stage includes current-carrying capacity warnings on vias and traces.
+This belongs in elec-pcb (US-082 track geometry / US-092 DRC) as a **thermal/ampacity
+rule** on trace width vs. current and via current capacity, using IPC-2152-style
+closed-form rules. Closest story: US-082, US-092.
+
+### 4. Pricing sources
+cuprio shows component pricing (from Digi-Key/Mouser/etc.) in the BOM. The PRD already
+lists Digi-Key as a component source (US-069) but has no price field. Add a
+**`price` + `stock` field to the component record** and surface it in the BOM export
+(US-097) and the review panel. Closest story: US-069, US-097.
+
+### 5. Case generation
+cuprio's Case stage generates an enclosure from the board outline and component
+heights. Out of scope for a keyboard EDA harness, but a **board-outline → STEP/STL
+export** with component height envelopes is a natural elec-pcb follow-up.
+Closest story: none — new.
+
+### 6. Foreign EDA import
+cuprio imports from foreign EDA tools. elecagent is KiCad-native; the useful inverse is
+a **KiCad-import compatibility layer**: read Altium/OrCAD/Eagle netlists and suggest
+symbol/footprint equivalences into the project library. Closest story: US-066 (web
+import) — reuse the library-import machinery.
+
+### 7. Multi-physics / SPICE coupling
+cuprio simulates thermal and mechanical behavior alongside SPICE. The PRD's sim scope
+(US-037…US-052) is SPICE-only. A **coupled-domain simulator** (electro-thermal, e.g.
+junction temperature from power dissipation) is a plausible Phase 2 extension behind
+the same Simulator trait. Closest story: US-037 (trait design) — keep it open-ended.
+
+## Suggested next stories (in order)
+
+1. **US-018/US-019** — wire the US-017 builders into the shell (selection + editing
+   actions). Blocks most of Phase 1 and every AI proposal flow.
+2. **US-036** — autosave: cheap, high value, no dependencies.
+3. **US-021…US-024** — net naming, wire tool, labels, parity tests: completes a usable
+   schematic editor.
+4. **US-099** — keyboard coverage audit early, so gaps surface before the UI grows.

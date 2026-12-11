@@ -1,0 +1,990 @@
+//! The shell: which mode is active, what each key does in it, the palette,
+//! the help overlay, the project and the canvas its root sheet is drawn on.
+
+use elec_core::command;
+use elec_core::project::Project;
+
+use crate::action::Action;
+use crate::drawing::{Drawing, Element, Hit};
+use crate::key::Key;
+use crate::keymap::{Context, Keymap};
+use crate::palette::Palette;
+use crate::sheet::Sheet;
+use crate::viewport::{Canvas, PAN_STEP, Viewport, ZOOM_STEP};
+
+/// How far a canvas position may be from a line and still be on it, in
+/// points.
+pub const HIT_TOLERANCE: f32 = 4.0;
+/// The canvas a shell assumes until the window has told it its own: the
+/// size of a screenshot.
+pub const HOME_CANVAS: Canvas = [1200.0, 800.0];
+
+/// The modes the shell can be in. The active mode decides what keys do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Mode {
+    /// Nothing is overlaid; the keys of the active context ([`Keymap`]).
+    #[default]
+    Normal,
+    /// The command palette is open and takes typing.
+    Palette,
+    /// The help overlay is shown.
+    Help,
+}
+
+impl Mode {
+    /// How the mode is named in the status line.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Palette => "palette",
+            Self::Help => "help",
+        }
+    }
+}
+
+/// A key and what it does in one mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding {
+    pub key: Key,
+    pub action: Action,
+    /// What the action does, shown in the help overlay.
+    pub description: &'static str,
+}
+
+/// The keys of the overlays, which no keymap changes.
+///
+/// In the palette, any printable character reaches the query as
+/// [`Action::PaletteType`] before these are consulted. Normal mode has no
+/// fixed keys: its keys are the [`Keymap`]'s.
+pub fn overlay_bindings(mode: Mode) -> &'static [Binding] {
+    match mode {
+        Mode::Normal => &[],
+        Mode::Palette => &[
+            Binding {
+                key: Key::Escape,
+                action: Action::Close,
+                description: "close the palette",
+            },
+            Binding {
+                key: Key::Backspace,
+                action: Action::PaletteBackspace,
+                description: "delete a character",
+            },
+            Binding {
+                key: Key::ArrowDown,
+                action: Action::PaletteDown,
+                description: "next entry",
+            },
+            Binding {
+                key: Key::ArrowUp,
+                action: Action::PaletteUp,
+                description: "previous entry",
+            },
+            Binding {
+                key: Key::Enter,
+                action: Action::PaletteRun,
+                description: "run the entry",
+            },
+        ],
+        Mode::Help => &[
+            Binding {
+                key: Key::Escape,
+                action: Action::Close,
+                description: "close help",
+            },
+            Binding {
+                key: Key::Char('?'),
+                action: Action::ToggleHelp,
+                description: "close help",
+            },
+        ],
+    }
+}
+
+/// A line of the help overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpEntry {
+    /// How the key is written, e.g. `Ctrl+K`.
+    pub key: String,
+    /// What it does.
+    pub description: &'static str,
+}
+
+/// The application state behind the window.
+#[derive(Debug)]
+pub struct Shell {
+    project: Project,
+    /// The project's root sheet, as its file holds it.
+    sheet: Sheet,
+    /// The sheet drawn: what the canvas paints and hit-tests.
+    drawing: Drawing,
+    /// Which part of the sheet the canvas shows.
+    viewport: Viewport,
+    /// The canvas's size, in points.
+    canvas: Canvas,
+    /// Whether the drawing is still to be fitted to the canvas, which waits
+    /// for the window to report the canvas's size.
+    fit_pending: bool,
+    keymap: Keymap,
+    context: Context,
+    mode: Mode,
+    /// The mode the help overlay describes: the one that was active when
+    /// help opened.
+    help_for: Mode,
+    palette: Palette,
+    /// The undo and redo stacks of the root sheet's document.
+    history: elec_core::history::History,
+    status: String,
+    quit: bool,
+}
+
+impl Shell {
+    /// A shell in normal mode showing `project`: its root sheet fitted to
+    /// the canvas, with the built-in keys and the schematic context active.
+    pub fn new(project: Project) -> Self {
+        let mut status = format!(
+            "{}: {}",
+            project
+                .kicad_pro
+                .file_stem()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default(),
+            boards_summary(&project)
+        );
+        let sheet = Sheet::load(&project);
+        if let Some(error) = &sheet.error {
+            status.push_str(&format!("; cannot read {}: {error}", file_name(&project)));
+        }
+        let drawing = Drawing::new(&sheet.file.document, &sheet.file.lib_symbols);
+        Self {
+            project,
+            sheet,
+            drawing,
+            viewport: Viewport::default(),
+            canvas: HOME_CANVAS,
+            fit_pending: true,
+            keymap: Keymap::default(),
+            context: Context::default(),
+            mode: Mode::Normal,
+            help_for: Mode::Normal,
+            palette: Palette::default(),
+            history: elec_core::history::History::new(),
+            status,
+            quit: false,
+        }
+    }
+
+    /// The same shell with `keymap` deciding what the keys of normal mode do.
+    pub fn with_keymap(mut self, keymap: Keymap) -> Self {
+        self.keymap = keymap;
+        self
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// The project's root sheet, as its file holds it.
+    pub fn sheet(&self) -> &Sheet {
+        &self.sheet
+    }
+
+    /// The sheet as it is drawn: what the canvas paints and hit-tests.
+    pub fn drawing(&self) -> &Drawing {
+        &self.drawing
+    }
+
+    /// The undo and redo stacks of the root sheet's document.
+    pub fn history(&self) -> &elec_core::history::History {
+        &self.history
+    }
+
+    /// Applies `change` to the root sheet's document through the command
+    /// bus, records its inverse for undo, and redraws the sheet.
+    pub fn apply_change(&mut self, change: &elec_core::change::ChangeSet) {
+        match self.history.apply(&mut self.sheet.file.document, change) {
+            Ok(_) => self.redraw(),
+            Err(error) => self.status = format!("edit failed: {error}"),
+        }
+    }
+
+    /// Which part of the sheet the canvas shows.
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// The canvas's size, in points.
+    pub fn canvas(&self) -> Canvas {
+        self.canvas
+    }
+
+    /// Tells the shell the size of the canvas it is drawn on, in points.
+    ///
+    /// A shell opens with its drawing still to be fitted, which needs the
+    /// size: the first call fits it; later calls only let later fits and
+    /// pans measure in the right canvas.
+    pub fn canvas_seen(&mut self, canvas: Canvas) {
+        self.canvas = canvas;
+        if self.fit_pending {
+            self.fit_pending = false;
+            self.zoom_to_fit();
+        }
+    }
+
+    /// Shows the whole drawing in the canvas.
+    pub fn zoom_to_fit(&mut self) {
+        self.viewport.fit(self.drawing.bounds(), self.canvas);
+    }
+
+    /// Rebuilds the drawing from the sheet's document, as an edit leaves
+    /// it.
+    fn redraw(&mut self) {
+        self.drawing = Drawing::new(&self.sheet.file.document, &self.sheet.file.lib_symbols);
+    }
+
+    /// Zooms by `factor`, keeping the sheet point under the canvas position
+    /// `anchor` where it is.
+    pub fn zoom(&mut self, factor: f32, anchor: Canvas) {
+        self.viewport.zoom(factor, anchor, self.canvas);
+    }
+
+    /// Moves the drawing by `delta` canvas points, as a drag of the mouse
+    /// does.
+    pub fn pan(&mut self, delta: Canvas) {
+        self.viewport.pan(delta);
+    }
+
+    /// Zooms by `steps` turns of the wheel, a positive number zooming in,
+    /// about the canvas position `anchor`: the sheet point under the pointer
+    /// stays under it. Returns whether the scale changed.
+    pub fn wheel(&mut self, steps: f32, anchor: Canvas) -> bool {
+        self.viewport
+            .zoom(ZOOM_STEP.powf(steps), anchor, self.canvas)
+    }
+
+    /// The elements in view on the canvas, in painting order; those outside
+    /// it are left out.
+    pub fn visible(&self) -> impl Iterator<Item = &Element> {
+        self.drawing.visible(self.viewport.visible(self.canvas))
+    }
+
+    /// What is drawn at the canvas position `position`, in points from the
+    /// canvas's top left corner: the topmost thing there.
+    pub fn hit(&self, position: Canvas) -> Option<Hit> {
+        let at = self.viewport.to_document(position, self.canvas);
+        let tolerance = f64::from(HIT_TOLERANCE / self.viewport.scale());
+        self.drawing.hit(at, tolerance)
+    }
+
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The context whose keys normal mode uses.
+    pub fn context(&self) -> Context {
+        self.context
+    }
+
+    /// Moves the attention to `context`: normal mode now uses its keys.
+    pub fn set_context(&mut self, context: Context) {
+        self.context = context;
+    }
+
+    /// The keys that work in `mode`: the overlay's own, or in normal mode
+    /// the active context's keys from the keymap.
+    pub fn bindings(&self, mode: Mode) -> Vec<Binding> {
+        match mode {
+            Mode::Normal => self.keymap.bindings(self.context),
+            Mode::Palette | Mode::Help => overlay_bindings(mode).to_vec(),
+        }
+    }
+
+    /// The text of the status line.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
+    /// The palette's matching entries with their labels, best first.
+    pub fn palette_matches(&self) -> Vec<(Action, &'static str, &'static str)> {
+        self.palette
+            .matches()
+            .into_iter()
+            .map(|index| {
+                let (action, label, description) = Action::palette_entries()[index];
+                (action, label, description)
+            })
+            .collect()
+    }
+
+    /// Whether the palette selection is on the entry at `position` of
+    /// [`Shell::palette_matches`].
+    pub fn is_selected(&self, position: usize) -> bool {
+        self.palette.selected == position
+    }
+
+    /// The help overlay's lines: the keys of the mode that was active when
+    /// help opened, and of help itself.
+    pub fn help(&self) -> Vec<HelpEntry> {
+        self.bindings(self.help_for)
+            .into_iter()
+            .chain(overlay_bindings(Mode::Help).iter().copied())
+            .map(|b| HelpEntry {
+                key: b.key.label(),
+                description: b.description,
+            })
+            .collect()
+    }
+
+    /// Whether the last action asked the application to quit.
+    pub fn wants_quit(&self) -> bool {
+        self.quit
+    }
+
+    /// Feeds a key press to the active mode and returns the action it ran.
+    ///
+    /// `None` when the key does nothing in the active mode.
+    pub fn key(&mut self, key: Key) -> Option<Action> {
+        let action = if self.mode == Mode::Palette {
+            match key {
+                Key::Char(c) => Some(Action::PaletteType(c)),
+                _ => self.bound(key),
+            }
+        } else {
+            self.bound(key)
+        }?;
+        self.run(action);
+        Some(action)
+    }
+
+    /// Runs an action, whether a key or the palette asked for it.
+    pub fn run(&mut self, action: Action) {
+        match action {
+            Action::OpenPalette => {
+                self.palette.reset();
+                self.palette.open = true;
+                self.mode = Mode::Palette;
+            }
+            Action::ToggleHelp => {
+                if self.mode == Mode::Help {
+                    self.mode = self.help_for;
+                } else {
+                    self.help_for = self.mode;
+                    self.mode = Mode::Help;
+                }
+            }
+            Action::Close => match self.mode {
+                Mode::Palette => self.close_palette(),
+                Mode::Help => self.mode = self.help_for,
+                Mode::Normal => {}
+            },
+            Action::PaletteType(c) => self.palette.type_char(c),
+            Action::PaletteBackspace => self.palette.backspace(),
+            Action::PaletteDown => self.palette.down(),
+            Action::PaletteUp => self.palette.up(),
+            Action::PaletteRun => {
+                if let Some(action) = self.palette.selection() {
+                    self.close_palette();
+                    self.run(action);
+                }
+            }
+            Action::ShowBoards => {
+                self.status = boards_summary(&self.project);
+            }
+            // the drawing moves the other way: scrolling left shows what
+            // lies to the left
+            Action::PanLeft => self.viewport.pan_by([PAN_STEP, 0.0], self.canvas),
+            Action::PanDown => self.viewport.pan_by([0.0, -PAN_STEP], self.canvas),
+            Action::PanUp => self.viewport.pan_by([0.0, PAN_STEP], self.canvas),
+            Action::PanRight => self.viewport.pan_by([-PAN_STEP, 0.0], self.canvas),
+            Action::ZoomIn => {
+                self.viewport.zoom_step(true, self.canvas);
+            }
+            Action::ZoomOut => {
+                self.viewport.zoom_step(false, self.canvas);
+            }
+            Action::ZoomFit => self.zoom_to_fit(),
+            Action::Undo => {
+                self.history.undo(&mut self.sheet.file.document);
+                self.redraw();
+            }
+            Action::Redo => {
+                self.history.redo(&mut self.sheet.file.document);
+                self.redraw();
+            }
+            Action::Quit => self.quit = true,
+        }
+    }
+
+    /// The action `key` is bound to in the active mode.
+    fn bound(&self, key: Key) -> Option<Action> {
+        match self.mode {
+            // The keymap decides, the context over `global`.
+            Mode::Normal => self.keymap.get(self.context, key),
+            Mode::Palette | Mode::Help => overlay_bindings(self.mode)
+                .iter()
+                .find(|b| b.key == key)
+                .map(|b| b.action),
+        }
+    }
+
+    fn close_palette(&mut self) {
+        self.palette.open = false;
+        self.mode = Mode::Normal;
+    }
+}
+
+/// The file name of `project`'s root schematic.
+fn file_name(project: &Project) -> String {
+    project
+        .root_schematic
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The boards of `project` as one status line.
+fn boards_summary(project: &Project) -> String {
+    let boards = command::list_boards(project);
+    if boards.is_empty() {
+        return "no boards".to_string();
+    }
+    let names: Vec<&str> = boards.iter().map(|b| b.name.as_str()).collect();
+    format!("boards: {}", names.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::Part;
+    use elec_core::geometry::{Millimetres, Point};
+
+    fn fresh() -> Shell {
+        Shell::new(Project::new("/home/me/robot/robot.kicad_pro"))
+    }
+
+    fn press(shell: &mut Shell, keys: &[Key]) -> Vec<Action> {
+        keys.iter().filter_map(|key| shell.key(*key)).collect()
+    }
+
+    fn point(x: f64, y: f64) -> Point {
+        Point {
+            x: Millimetres(x),
+            y: Millimetres(y),
+        }
+    }
+
+    #[test]
+    fn a_new_shell_is_in_normal_mode() {
+        let shell = fresh();
+        assert_eq!(shell.mode(), Mode::Normal);
+        assert_eq!(shell.status(), "robot: no boards");
+        assert!(!shell.palette().open);
+        assert!(!shell.wants_quit());
+    }
+
+    #[test]
+    fn ctrl_k_opens_the_palette_and_escape_closes_it() {
+        let mut shell = fresh();
+        assert_eq!(shell.key(Key::Ctrl('k')), Some(Action::OpenPalette));
+        assert_eq!(shell.mode(), Mode::Palette);
+        assert!(shell.palette().open);
+
+        assert_eq!(shell.key(Key::Escape), Some(Action::Close));
+        assert_eq!(shell.mode(), Mode::Normal);
+        assert!(!shell.palette().open);
+    }
+
+    #[test]
+    fn help_lists_the_keys_of_the_mode_it_was_opened_from() {
+        let mut shell = fresh();
+        shell.key(Key::Char('?'));
+        assert_eq!(shell.mode(), Mode::Help);
+        let keys: Vec<String> = shell.help().into_iter().map(|e| e.key).collect();
+        // The schematic context's canvas keys and `b`, then global: `:`,
+        // `?`, `q`, Ctrl+K, Ctrl+Q.
+        assert_eq!(
+            keys,
+            [
+                "+", "-", "=", "U", "b", "f", "h", "j", "k", "l", "u", "↑", "↓", "←", "→", ":",
+                "?", "q", "Ctrl+K", "Ctrl+Q", "Esc", "?"
+            ]
+        );
+
+        shell.key(Key::Escape);
+        assert_eq!(shell.mode(), Mode::Normal);
+
+        // In the palette every character, `?` included, goes to the query.
+        shell.key(Key::Ctrl('k'));
+        assert_eq!(shell.key(Key::Char('?')), Some(Action::PaletteType('?')));
+        assert_eq!(shell.mode(), Mode::Palette);
+        assert_eq!(shell.palette().query, "?");
+    }
+
+    #[test]
+    fn typing_filters_the_palette_and_enter_runs_the_selection() {
+        let mut project = Project::new("/home/me/robot/robot.kicad_pro");
+        elec_core::command::add_board(&mut project, "main", vec![]).unwrap();
+        elec_core::command::add_board(&mut project, "panel", vec![]).unwrap();
+        let mut shell = Shell::new(project);
+        assert_eq!(shell.status(), "robot: boards: main, panel");
+
+        shell.key(Key::Ctrl('k'));
+        assert_eq!(shell.palette_matches().len(), 5);
+        assert_eq!(
+            press(
+                &mut shell,
+                &[Key::Char('b'), Key::Char('r'), Key::Char('d')]
+            ),
+            [
+                Action::PaletteType('b'),
+                Action::PaletteType('r'),
+                Action::PaletteType('d')
+            ]
+        );
+        let matches = shell.palette_matches();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].1, "Boards");
+
+        assert_eq!(shell.key(Key::Enter), Some(Action::PaletteRun));
+        assert_eq!(shell.mode(), Mode::Normal);
+        assert_eq!(shell.status(), "boards: main, panel");
+    }
+
+    #[test]
+    fn enter_with_no_match_runs_nothing() {
+        let mut shell = fresh();
+        shell.key(Key::Ctrl('k'));
+        press(&mut shell, &[Key::Char('z'), Key::Char('z')]);
+        assert_eq!(shell.palette_matches().len(), 0);
+        assert_eq!(shell.key(Key::Enter), Some(Action::PaletteRun));
+        assert_eq!(shell.mode(), Mode::Palette, "the palette stays open");
+    }
+
+    #[test]
+    fn a_palette_entry_can_close_the_palette_or_the_application() {
+        let mut shell = fresh();
+        shell.key(Key::Ctrl('k'));
+        press(
+            &mut shell,
+            &[
+                Key::Char('h'),
+                Key::Char('e'),
+                Key::Char('l'),
+                Key::Char('p'),
+            ],
+        );
+        assert_eq!(shell.palette().selection(), Some(Action::ToggleHelp));
+        shell.key(Key::Enter);
+        assert_eq!(shell.mode(), Mode::Help);
+        let keys: Vec<String> = shell.help().into_iter().map(|e| e.key).collect();
+        assert!(
+            keys.contains(&"Ctrl+K".to_string()),
+            "help describes normal mode, the mode the palette left"
+        );
+
+        shell.key(Key::Escape);
+        shell.key(Key::Ctrl('k'));
+        shell.key(Key::ArrowDown);
+        shell.key(Key::ArrowDown);
+        shell.key(Key::ArrowDown);
+        shell.key(Key::ArrowDown);
+        shell.key(Key::Enter);
+        assert!(shell.wants_quit());
+    }
+
+    #[test]
+    fn the_arrow_keys_move_the_selection() {
+        let mut shell = fresh();
+        shell.key(Key::Ctrl('k'));
+        assert_eq!(
+            press(&mut shell, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowUp]),
+            [Action::PaletteDown, Action::PaletteDown, Action::PaletteUp]
+        );
+        assert!(shell.is_selected(1));
+    }
+
+    #[test]
+    fn backspace_edits_the_query() {
+        let mut shell = fresh();
+        shell.key(Key::Ctrl('k'));
+        press(&mut shell, &[Key::Char('b'), Key::Char('x')]);
+        assert_eq!(shell.palette_matches().len(), 0);
+        assert_eq!(shell.key(Key::Backspace), Some(Action::PaletteBackspace));
+        assert_eq!(shell.palette_matches().len(), 1);
+    }
+
+    #[test]
+    fn every_binding_dispatches_its_action_and_does_it() {
+        let mut shell = fresh();
+        assert_eq!(
+            shell.key(Key::Enter),
+            None,
+            "Enter does nothing in normal mode"
+        );
+
+        // Normal mode.
+        assert_eq!(shell.key(Key::Ctrl('q')), Some(Action::Quit));
+        assert!(shell.wants_quit());
+
+        // Help mode.
+        {
+            let under = Mode::Normal;
+            let mut shell = fresh();
+            shell.key(Key::Char('?'));
+            assert_eq!(shell.mode(), Mode::Help);
+            assert_eq!(shell.key(Key::Char('?')), Some(Action::ToggleHelp));
+            assert_eq!(shell.mode(), under);
+            shell.key(Key::Char('?'));
+            assert_eq!(shell.key(Key::Escape), Some(Action::Close));
+            assert_eq!(shell.mode(), under);
+        }
+
+        // Palette mode: every bound key runs its action.
+        let opened = fresh().bindings(Mode::Palette);
+        for binding in opened {
+            let mut shell = fresh();
+            shell.key(Key::Ctrl('k'));
+            assert_eq!(
+                shell.key(binding.key),
+                Some(binding.action),
+                "{}",
+                binding.key
+            );
+            assert_ne!(shell.mode(), Mode::Help, "{}", binding.key);
+        }
+        let mut shell = fresh();
+        shell.key(Key::Ctrl('k'));
+        shell.key(Key::Escape);
+        assert_eq!(shell.mode(), Mode::Normal, "Escape closes the palette");
+
+        // Palette typing is not a binding but is documented in help.
+        let mut shell = fresh();
+        shell.key(Key::Ctrl('k'));
+        assert_eq!(shell.key(Key::Char('b')), Some(Action::PaletteType('b')));
+        assert_eq!(shell.palette().query, "b");
+    }
+
+    #[test]
+    fn every_palette_entry_is_reachable_by_typing_its_label() {
+        let mut shell = fresh();
+        shell.key(Key::Ctrl('k'));
+        for (action, label, _) in Action::palette_entries() {
+            let mut shell = fresh();
+            shell.key(Key::Ctrl('k'));
+            for c in label.chars() {
+                shell.key(Key::Char(c));
+            }
+            assert_eq!(shell.palette().selection(), Some(*action), "{label}");
+        }
+    }
+
+    fn divider_project() -> (std::path::PathBuf, Project) {
+        let dir = std::env::temp_dir().join(format!("elec-shell-canvas-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("robot.kicad_sch"),
+            include_str!("../../elec-kicad/fixtures/kicad-10/divider.kicad_sch"),
+        )
+        .unwrap();
+        let kicad_pro = dir.join("robot.kicad_pro");
+        std::fs::write(&kicad_pro, "{}").unwrap();
+        let project = Project::new(kicad_pro);
+        (dir, project)
+    }
+
+    #[test]
+    fn a_shell_shows_the_root_sheet_and_fits_it_once_the_canvas_is_known() {
+        let (dir, project) = divider_project();
+        let mut shell = Shell::new(project);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(shell.status(), "robot: no boards");
+        assert_eq!(shell.sheet().file.document.items.len(), 8);
+        // every item once, and a symbol's body, its shown non-empty fields
+        // and two pins each
+        assert_eq!(shell.drawing().elements().len(), 6 + 2 * 5);
+        // Until the window reports its canvas, the sheet is shown from home.
+        assert_eq!(shell.viewport(), Viewport::default());
+        shell.canvas_seen([1200.0, 776.0]);
+        let view = shell.viewport();
+        assert!(view.scale() > 4.0, "fitted: {}", view.scale());
+        let bounds = shell.drawing().bounds();
+        assert!(view.visible([1200.0, 776.0]).contains(bounds.min));
+        assert!(view.visible([1200.0, 776.0]).contains(bounds.max));
+        // a later canvas does not undo a zoom
+        let before = shell.viewport();
+        shell.canvas_seen([800.0, 600.0]);
+        assert_eq!(shell.viewport(), before);
+        assert_eq!(shell.canvas(), [800.0, 600.0]);
+    }
+
+    #[test]
+    fn a_sheet_that_cannot_be_read_is_reported_and_shown_empty() {
+        let dir = std::env::temp_dir().join(format!("elec-shell-bad-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("robot.kicad_sch"), "(kicad_sch (version 1))").unwrap();
+        let shell = Shell::new(Project::new(dir.join("robot.kicad_pro")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let status = shell.status();
+        assert!(
+            status.starts_with("robot: no boards; cannot read robot.kicad_sch: "),
+            "{status}"
+        );
+        assert!(status.contains("1"), "{status}");
+        assert!(shell.drawing().elements().is_empty());
+    }
+
+    /// A shell over the divider fixture, its drawing fitted to a
+    /// 1200×800 canvas.
+    fn fitted() -> Shell {
+        let (dir, project) = divider_project();
+        let mut shell = Shell::new(project);
+        std::fs::remove_dir_all(&dir).unwrap();
+        shell.canvas_seen([1200.0, 800.0]);
+        shell
+    }
+
+    #[test]
+    fn the_canvas_keys_scroll_by_a_fifth_and_zoom_by_a_step() {
+        let home = fitted().viewport();
+
+        // Each scroll moves the centre a fifth of the canvas that way, so
+        // that the drawing moves the other way; nothing else changes.
+        for (key, action, dx, dy) in [
+            (Key::Char('h'), Action::PanLeft, -1.0, 0.0),
+            (Key::ArrowLeft, Action::PanLeft, -1.0, 0.0),
+            (Key::Char('l'), Action::PanRight, 1.0, 0.0),
+            (Key::ArrowRight, Action::PanRight, 1.0, 0.0),
+            (Key::Char('k'), Action::PanUp, 0.0, -1.0),
+            (Key::ArrowUp, Action::PanUp, 0.0, -1.0),
+            (Key::Char('j'), Action::PanDown, 0.0, 1.0),
+            (Key::ArrowDown, Action::PanDown, 0.0, 1.0),
+        ] {
+            let mut shell = fitted();
+            assert_eq!(shell.key(key), Some(action), "{key}");
+            let view = shell.viewport();
+            let millimetres = |points: f32| f64::from(points * PAN_STEP / view.scale());
+            assert!(
+                (view.centre().x.0 - home.centre().x.0 - dx * millimetres(1200.0)).abs() < 1e-6,
+                "{key}: {:?}",
+                view.centre()
+            );
+            assert!(
+                (view.centre().y.0 - home.centre().y.0 - dy * millimetres(800.0)).abs() < 1e-6,
+                "{key}: {:?}",
+                view.centre()
+            );
+            assert_eq!(view.scale(), home.scale(), "{key}");
+        }
+
+        // A zoom step scales about the centre of the canvas, and its
+        // opposite undoes it.
+        let mut shell = fitted();
+        assert_eq!(shell.key(Key::Char('+')), Some(Action::ZoomIn));
+        let zoomed = shell.viewport();
+        assert!((zoomed.scale() - home.scale() * 1.25).abs() < 1e-4);
+        assert_eq!(zoomed.centre(), home.centre());
+        assert_eq!(shell.key(Key::Char('-')), Some(Action::ZoomOut));
+        assert!((shell.viewport().scale() - home.scale()).abs() < 1e-4);
+
+        // Fitting shows the whole drawing again after a zoom and a scroll.
+        shell.key(Key::Char('='));
+        shell.key(Key::Char('j'));
+        assert_ne!(shell.viewport(), home);
+        assert_eq!(shell.key(Key::Char('f')), Some(Action::ZoomFit));
+        assert_eq!(shell.viewport(), home);
+    }
+
+    #[test]
+    fn a_hit_on_the_canvas_names_the_topmost_item_and_its_pin() {
+        let shell = fitted();
+        let view = shell.viewport();
+        let canvas = |x: f64, y: f64| view.to_canvas(point(x, y), [1200.0, 800.0]);
+        let first_pin = shell
+            .drawing()
+            .elements()
+            .iter()
+            .find(|e| e.part == Part::Pin("1".to_owned()))
+            .expect("R1's pin 1");
+
+        // R1's pin 1 is at (50.8, 54.61): the canvas position it is drawn
+        // at hits the pin, naming its symbol.
+        assert_eq!(
+            shell.hit(canvas(50.8, 54.7)),
+            Some(Hit {
+                item: first_pin.item,
+                part: Part::Pin("1".to_owned())
+            })
+        );
+        // the junction at (50.8, 73.66) is over the wires that meet there
+        let hit = shell.hit(canvas(50.8, 73.66)).expect("the junction");
+        assert_eq!(hit.part, Part::Item);
+        assert_ne!(hit.item, first_pin.item);
+        // a wire beside the junction
+        assert_eq!(
+            shell.hit(canvas(60.0, 73.66)).expect("the wire").part,
+            Part::Item
+        );
+        // empty sheet
+        assert_eq!(shell.hit(canvas(0.0, 0.0)), None);
+        // The tolerance is in points: 3 points off the wire is still on it,
+        // 6 are not.
+        let [x, y] = canvas(60.0, 73.66);
+        assert!(shell.hit([x, y + 3.0]).is_some());
+        assert!(shell.hit([x, y + 6.0]).is_none());
+    }
+
+    #[test]
+    fn the_wheel_zooms_by_a_step_a_turn_under_the_pointer_and_a_drag_pans() {
+        let mut shell = fitted();
+        let home = shell.viewport();
+        // The pointer over the junction at (50.8, 73.66).
+        let anchor = home.to_canvas(point(50.8, 73.66), [1200.0, 800.0]);
+
+        // One turn in is one zoom step, about the pointer: the sheet point
+        // under it stays there.
+        assert!(shell.wheel(1.0, anchor));
+        let zoomed = shell.viewport();
+        assert!((zoomed.scale() - home.scale() * ZOOM_STEP).abs() < 1e-4);
+        let under = zoomed.to_canvas(point(50.8, 73.66), [1200.0, 800.0]);
+        assert!((under[0] - anchor[0]).abs() < 1e-3 && (under[1] - anchor[1]).abs() < 1e-3);
+        assert!(shell.hit(under).is_some());
+
+        // A half turn out is half a step out; a whole one undoes the first.
+        assert!(shell.wheel(-0.5, anchor));
+        assert!((shell.viewport().scale() * ZOOM_STEP.sqrt() - zoomed.scale()).abs() < 1e-4);
+        assert!(shell.wheel(-0.5, anchor));
+        assert!((shell.viewport().scale() - home.scale()).abs() < 1e-4);
+
+        // No turn is no zoom; the ends of the range stop it.
+        assert!(!shell.wheel(0.0, anchor));
+        while shell.wheel(1.0, anchor) {}
+        assert_eq!(shell.viewport().scale(), crate::viewport::SCALE_RANGE.1);
+
+        // A drag of the mouse moves the drawing with it.
+        let before = shell.viewport();
+        shell.pan([30.0, -12.0]);
+        let per_point = 1.0 / f64::from(before.scale());
+        assert!(
+            (shell.viewport().centre().x.0 - before.centre().x.0 + 30.0 * per_point).abs() < 1e-6
+        );
+        assert!(
+            (shell.viewport().centre().y.0 - before.centre().y.0 - 12.0 * per_point).abs() < 1e-6
+        );
+    }
+
+    #[test]
+    fn only_the_elements_on_the_canvas_are_in_view() {
+        let mut shell = fitted();
+        let all = shell.drawing().elements().len();
+        assert!(shell.visible().count() > 0);
+        assert!(shell.visible().count() <= all);
+
+        // Fitted, everything drawn is on the canvas.
+        shell.run(Action::ZoomFit);
+        assert_eq!(shell.visible().count(), all);
+        // Zoomed in on the middle of the sheet, the drawing's far corners
+        // are off the canvas: fewer elements are in view, the fewer the
+        // closer the zoom.
+        shell.key(Key::Char('+'));
+        let once = shell.visible().count();
+        assert!(once < all, "{once} of {all}");
+        shell.key(Key::Char('+'));
+        assert!(shell.visible().count() <= once);
+        // Scrolled far away, nothing is.
+        for _ in 0..40 {
+            shell.key(Key::Char('l'));
+        }
+        assert_eq!(shell.visible().count(), 0);
+    }
+
+    #[test]
+    fn zooming_by_hand_keeps_the_sheet_point_under_the_anchor_still() {
+        let mut shell = fitted();
+        let before = shell.viewport();
+        shell.zoom(2.0, [300.0, 200.0]);
+        let under = before.to_document([300.0, 200.0], [1200.0, 800.0]);
+        let after = shell.viewport();
+        let moved = after.to_canvas(under, [1200.0, 800.0]);
+        assert!((moved[0] - 300.0).abs() < 1e-3 && (moved[1] - 200.0).abs() < 1e-3);
+        // a drag of the mouse moves the drawing with it
+        shell.pan([40.0, -10.0]);
+        let per_point = 1.0 / f64::from(after.scale());
+        assert!(
+            (shell.viewport().centre().x.0 - after.centre().x.0 + 40.0 * per_point).abs() < 1e-6
+        );
+        assert!(
+            (shell.viewport().centre().y.0 - after.centre().y.0 - 10.0 * per_point).abs() < 1e-6
+        );
+    }
+
+    #[test]
+    fn a_status_shows_the_boards_after_a_change() {
+        let mut shell = fresh();
+        assert_eq!(shell.status(), "robot: no boards");
+        elec_core::command::add_board(&mut shell.project, "main", vec![]).unwrap();
+        shell.run(Action::ShowBoards);
+        assert_eq!(shell.status(), "boards: main");
+    }
+
+    #[test]
+    fn a_key_from_the_keymap_dispatches_its_action() {
+        let keymap = Keymap::parse(
+            r#"[global]
+"x" = "app.quit"
+[plotter]
+"b" = "help.toggle"
+"#,
+        )
+        .unwrap();
+        let mut shell = fresh().with_keymap(keymap);
+        assert_eq!(
+            shell.context(),
+            Context::Schematic,
+            "the schematic is what the shell shows first"
+        );
+        assert_eq!(
+            shell.key(Key::Char('b')),
+            None,
+            "the file replaced the defaults"
+        );
+        assert_eq!(shell.key(Key::Char('?')), None);
+        assert_eq!(shell.key(Key::Ctrl('k')), None);
+
+        assert_eq!(shell.key(Key::Char('x')), Some(Action::Quit));
+        assert!(shell.wants_quit());
+
+        shell.set_context(Context::Plotter);
+        assert_eq!(shell.context(), Context::Plotter);
+        assert_eq!(shell.key(Key::Char('b')), Some(Action::ToggleHelp));
+        assert_eq!(shell.mode(), Mode::Help);
+        let keys: Vec<String> = shell.help().into_iter().map(|e| e.key).collect();
+        assert_eq!(
+            keys,
+            ["b", "x", "Esc", "?"],
+            "help shows the plotter keys, then the global ones"
+        );
+    }
+
+    #[test]
+    fn a_keymap_loaded_from_a_file_drives_the_shell() {
+        let dir = std::env::temp_dir().join(format!("elec-shell-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keymap.toml");
+        std::fs::write(&path, "[global]\n\"z\" = \"project.show_boards\"\n").unwrap();
+        let keymap = Keymap::load_from(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut shell = fresh().with_keymap(keymap);
+        elec_core::command::add_board(&mut shell.project, "main", vec![]).unwrap();
+        assert_eq!(shell.key(Key::Char('z')), Some(Action::ShowBoards));
+        assert_eq!(shell.status(), "boards: main");
+    }
+}

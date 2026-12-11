@@ -1,5 +1,7 @@
 //! S-expressions, KiCad file I/O, library tables and the `kicad-cli` wrapper.
 
+pub mod library;
+pub mod project;
 pub mod sch;
 pub mod sexpr;
 

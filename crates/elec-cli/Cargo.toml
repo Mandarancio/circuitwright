@@ -6,3 +6,11 @@ edition.workspace = true
 [[bin]]
 name = "elec"
 path = "src/main.rs"
+
+[dependencies]
+elec-core = { path = "../elec-core" }
+elec-kicad = { path = "../elec-kicad" }
+serde_json = "1"
+
+[dev-dependencies]
+uuid = "1"

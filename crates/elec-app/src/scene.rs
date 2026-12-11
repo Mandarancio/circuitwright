@@ -1,0 +1,282 @@
+//! Named scenes: a shell put in a known state, for scripted rendering.
+
+use std::fmt;
+
+use elec_core::project::Project;
+
+use crate::action::Action;
+use crate::key::Key;
+use crate::shell::Shell;
+
+/// A scene: a named state of the shell, as `--screenshot <scene>` renders it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scene {
+    /// The canvas and the status line, nothing overlaid.
+    Normal,
+    /// The command palette with an empty query.
+    Palette,
+    /// The palette filtered to a query, the selection on the best match.
+    PaletteQuery,
+    /// The help overlay over the schematic.
+    Help,
+    /// The canvas zoomed in three steps on the sheet and scrolled a little.
+    Zoomed,
+    /// The canvas after a symbol was moved, showing the changed drawing.
+    Edited,
+}
+
+/// The scene that types into the palette.
+const QUERY: &str = "bo";
+
+impl Scene {
+    /// Every scene, in the order their names are listed.
+    pub const ALL: &'static [Scene] = &[
+        Scene::Normal,
+        Scene::Palette,
+        Scene::PaletteQuery,
+        Scene::Help,
+        Scene::Zoomed,
+        Scene::Edited,
+    ];
+
+    /// How the scene is named on the command line.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Palette => "palette",
+            Self::PaletteQuery => "palette-query",
+            Self::Help => "help",
+            Self::Zoomed => "zoomed",
+            Self::Edited => "edited",
+        }
+    }
+
+    /// What the scene shows.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Normal => "the canvas and the status line, nothing overlaid",
+            Self::Palette => "the command palette with an empty query",
+            Self::PaletteQuery => "the palette filtered to a query",
+            Self::Help => "the help overlay over the schematic",
+            Self::Zoomed => "the canvas zoomed in three steps and panned",
+            Self::Edited => "the canvas after a symbol was moved",
+        }
+    }
+
+    /// The scene called `name`, or an error listing the available ones.
+    pub fn from_name(name: &str) -> Result<Self, UnknownSceneName> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|scene| scene.name() == name)
+            .ok_or_else(|| UnknownSceneName(name.to_owned()))
+    }
+
+    /// The names of every scene, comma-separated.
+    pub fn names() -> String {
+        Self::ALL
+            .iter()
+            .map(|scene| scene.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Opens `project` into a shell and puts it in this scene, by the same
+    /// keys and actions the window would run.
+    pub fn open(self, project: Project) -> Shell {
+        let mut shell = Shell::new(project);
+        // The scene is set on a canvas the window would have reported, so
+        // that its keys act on the fitted drawing, not on the home view.
+        shell.canvas_seen(crate::shell::HOME_CANVAS);
+        match self {
+            Self::Normal => {}
+            Self::Palette => {
+                shell.run(Action::OpenPalette);
+            }
+            Self::PaletteQuery => {
+                shell.run(Action::OpenPalette);
+                for c in QUERY.chars() {
+                    shell.key(Key::Char(c));
+                }
+            }
+            Self::Help => {
+                shell.run(Action::ToggleHelp);
+            }
+            Self::Zoomed => {
+                shell.run(Action::ZoomIn);
+                shell.run(Action::ZoomIn);
+                shell.run(Action::ZoomIn);
+                shell.run(Action::PanRight);
+            }
+            Self::Edited => {
+                // Move the project's first symbol and redraw, so the canvas
+                // shows the changed drawing.
+                let uuid = shell
+                    .sheet()
+                    .file
+                    .document
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        elec_core::schematic::Item::Symbol(symbol) => Some(symbol.uuid),
+                        _ => None,
+                    });
+                if let Some(uuid) = uuid {
+                    let changes = elec_core::placement::move_item(
+                        &shell.sheet().file.document,
+                        uuid,
+                        elec_core::geometry::Point {
+                            x: elec_core::geometry::Millimetres(120.0),
+                            y: elec_core::geometry::Millimetres(60.0),
+                        },
+                        elec_core::geometry::DEFAULT_GRID,
+                    )
+                    .expect("the document's first symbol is movable");
+                    shell.apply_change(&changes);
+                }
+            }
+        }
+        shell
+    }
+}
+
+/// The error of an unknown scene name: the name and the available scenes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UnknownSceneName(String);
+
+impl fmt::Display for UnknownSceneName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unknown scene \"{}\"; available scenes: {}",
+            self.0,
+            Scene::names()
+        )
+    }
+}
+
+impl std::error::Error for UnknownSceneName {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::Mode;
+
+    fn scratch() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("elec-app-scene-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn project() -> (std::path::PathBuf, Project) {
+        let dir = scratch();
+        let kicad_pro = dir.join("robot.kicad_pro");
+        elec_kicad::project::init(&kicad_pro.to_string_lossy()).unwrap();
+        let project = elec_kicad::project::open(&kicad_pro).unwrap();
+        (dir, project)
+    }
+
+    #[test]
+    fn every_scene_is_found_by_its_name() {
+        for scene in Scene::ALL {
+            assert_eq!(Scene::from_name(scene.name()), Ok(*scene));
+            assert!(
+                scene
+                    .description()
+                    .chars()
+                    .next()
+                    .unwrap()
+                    .is_ascii_lowercase()
+            );
+        }
+    }
+
+    #[test]
+    fn scene_names_are_distinct_and_listed() {
+        let mut names: Vec<_> = Scene::ALL.iter().map(|scene| scene.name()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Scene::ALL.len());
+
+        let listed = Scene::names();
+        for scene in Scene::ALL {
+            assert!(listed.contains(scene.name()));
+        }
+    }
+
+    #[test]
+    fn an_unknown_scene_is_an_error_naming_the_available_ones() {
+        let error = Scene::from_name("nope").unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("nope"), "{text}");
+        for scene in Scene::ALL {
+            assert!(text.contains(scene.name()), "{text}");
+        }
+        assert!(Scene::from_name("").is_err());
+    }
+
+    #[test]
+    fn the_normal_scene_is_the_shell_as_opened() {
+        let (dir, project) = project();
+        let shell = Scene::Normal.open(project);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(shell.mode(), Mode::Normal);
+        assert_eq!(shell.status(), "robot: no boards");
+    }
+
+    #[test]
+    fn the_palette_scenes_show_the_palette() {
+        let (dir, project) = project();
+        let palette = Scene::Palette.open(project);
+        let project = elec_kicad::project::open(&dir.join("robot.kicad_pro")).unwrap();
+        let queried = Scene::PaletteQuery.open(project);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(palette.mode(), Mode::Palette);
+        assert_eq!(palette.palette().query, "");
+
+        assert_eq!(queried.mode(), Mode::Palette);
+        assert_eq!(queried.palette().query, QUERY);
+        let matches = queried.palette_matches();
+        assert!(!matches.is_empty());
+        assert!(queried.is_selected(0));
+    }
+
+    #[test]
+    fn the_zoomed_scene_is_zoomed_in_and_scrolled() {
+        let (dir, project) = project();
+        let normal = Scene::Normal.open(project);
+        let project = elec_kicad::project::open(&dir.join("robot.kicad_pro")).unwrap();
+        let zoomed = Scene::Zoomed.open(project);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(zoomed.mode(), Mode::Normal);
+        assert!(
+            zoomed.viewport().scale() > normal.viewport().scale() * 1.9,
+            "{} against {}",
+            zoomed.viewport().scale(),
+            normal.viewport().scale()
+        );
+        assert!(zoomed.viewport().centre().x.0 > normal.viewport().centre().x.0);
+        assert_eq!(
+            zoomed.viewport().centre().y.0,
+            normal.viewport().centre().y.0
+        );
+    }
+
+    #[test]
+    fn the_help_scene_shows_the_schematic_keys() {
+        let (dir, project) = project();
+        let shell = Scene::Help.open(project);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(shell.mode(), Mode::Help);
+        let keys: Vec<_> = shell
+            .help()
+            .into_iter()
+            .map(|entry| entry.description)
+            .collect();
+        assert!(keys.contains(&"list the project's boards"), "{keys:?}");
+    }
+}

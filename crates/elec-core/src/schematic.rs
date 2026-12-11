@@ -134,6 +134,9 @@ pub struct SheetPin {
     pub uuid: Uuid,
     pub name: String,
     pub at: Point,
+    /// Orientation of the pin's text, which also says which sheet edge KiCad
+    /// keeps the pin on: 0 right, 90 top, 180 left, 270 bottom.
+    pub rotation: Degrees,
     pub direction: SheetPinDirection,
 }
 
@@ -192,6 +195,17 @@ impl Schematic {
         }
     }
 
+    /// The document without its items: identity, format version and a count
+    /// of the items of each kind.
+    pub fn summary(&self) -> DocumentSummary {
+        DocumentSummary {
+            uuid: self.uuid,
+            version: self.version,
+            generator: self.generator.clone(),
+            items: ItemCounts::count(&self.items),
+        }
+    }
+
     /// The item or sheet pin with this UUID.
     pub fn find(&self, uuid: Uuid) -> Option<ItemRef<'_>> {
         let item = self.items.iter().find(|item| {
@@ -207,6 +221,75 @@ impl Schematic {
             _ => ItemRef::Item(item),
         }
         .into()
+    }
+}
+
+/// What a document holds, without the items themselves: what `elec apply`
+/// and the status line report after an edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DocumentSummary {
+    pub uuid: Uuid,
+    /// File format version the document was read from or will be written as.
+    pub version: u32,
+    pub generator: String,
+    /// How many items of each kind the document holds.
+    pub items: ItemCounts,
+}
+
+/// The number of items of each kind; every kind is listed, zero included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ItemCounts {
+    pub symbol: usize,
+    pub wire: usize,
+    pub junction: usize,
+    pub label: usize,
+    pub sheet: usize,
+    pub bus: usize,
+    pub bus_entry: usize,
+    pub no_connect: usize,
+    pub text: usize,
+}
+
+impl ItemCounts {
+    /// The number of items altogether.
+    pub fn total(&self) -> usize {
+        self.symbol
+            + self.wire
+            + self.junction
+            + self.label
+            + self.sheet
+            + self.bus
+            + self.bus_entry
+            + self.no_connect
+            + self.text
+    }
+
+    fn count(items: &[Item]) -> Self {
+        let mut counts = Self {
+            symbol: 0,
+            wire: 0,
+            junction: 0,
+            label: 0,
+            sheet: 0,
+            bus: 0,
+            bus_entry: 0,
+            no_connect: 0,
+            text: 0,
+        };
+        for item in items {
+            match item {
+                Item::Symbol(_) => counts.symbol += 1,
+                Item::Wire(_) => counts.wire += 1,
+                Item::Junction(_) => counts.junction += 1,
+                Item::Label(_) => counts.label += 1,
+                Item::Sheet(_) => counts.sheet += 1,
+                Item::Bus(_) => counts.bus += 1,
+                Item::BusEntry(_) => counts.bus_entry += 1,
+                Item::NoConnect(_) => counts.no_connect += 1,
+                Item::Text(_) => counts.text += 1,
+            }
+        }
+        counts
     }
 }
 
@@ -317,10 +400,16 @@ impl Sheet {
 
 impl SheetPin {
     pub fn new(name: &str, at: Point, direction: SheetPinDirection) -> Self {
+        Self::rotated(name, at, Degrees(0.0), direction)
+    }
+
+    /// A pin whose text is oriented `rotation`, see [`SheetPin::rotation`].
+    pub fn rotated(name: &str, at: Point, rotation: Degrees, direction: SheetPinDirection) -> Self {
         Self {
             uuid: Uuid::new_v4(),
             name: name.to_string(),
             at,
+            rotation,
             direction,
         }
     }
@@ -351,6 +440,7 @@ impl Text {
 mod tests {
     use super::*;
     use crate::geometry::{Millimetres, Mirror};
+    use serde_json::json;
 
     fn at(x: f64, y: f64) -> Point {
         Point {
@@ -426,6 +516,41 @@ mod tests {
         document.version = 20250114;
         document.items = sample_items();
         document
+    }
+
+    #[test]
+    fn the_summary_counts_one_item_of_every_kind() {
+        let mut document = Schematic::new("elecagent");
+        document.version = 20260306;
+        document.items = sample_items();
+        document
+            .items
+            .push(Item::Wire(Wire::new(vec![at(0.0, 0.0), at(1.0, 0.0)])));
+
+        let summary = document.summary();
+
+        assert_eq!(summary.uuid, document.uuid);
+        assert_eq!(summary.version, 20260306);
+        assert_eq!(summary.generator, "elecagent");
+        assert_eq!(summary.items.total(), sample_items().len() + 1);
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["items"]["wire"], json!(2));
+        for kind in ["symbol", "junction", "label", "sheet", "bus"] {
+            assert_eq!(json["items"][kind], json!(1), "{kind}");
+        }
+    }
+
+    #[test]
+    fn an_empty_document_summarises_with_zero_items() {
+        let counts = ItemCounts::count(&[]);
+        assert_eq!(counts.total(), 0);
+        assert_eq!(
+            serde_json::to_value(&counts).unwrap(),
+            json!( {
+                "symbol": 0, "wire": 0, "junction": 0, "label": 0, "sheet": 0,
+                "bus": 0, "bus_entry": 0, "no_connect": 0, "text": 0
+            })
+        );
     }
 
     #[test]

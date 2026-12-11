@@ -3,6 +3,22 @@ name = "elec-app"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+elec-core = { path = "../elec-core" }
+elec-kicad = { path = "../elec-kicad" }
+toml = "0.9"
+uuid = "1"
+eframe = { version = "0.32", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+png = "0.17"
+
 [[bin]]
 name = "elec-agent"
 path = "src/main.rs"
+
+[dev-dependencies]
+png = "0.17"

@@ -5,4 +5,6 @@ edition.workspace = true
 
 [dependencies]
 elec-core = { path = "../elec-core" }
+serde_json = "1"
+toml = "0.9"
 uuid = "1"

@@ -21,7 +21,67 @@ pub struct LibSymbol {
     pub lib_id: String,
     /// `Some` when this is a power symbol, with the scope of the net it names.
     pub power: Option<PowerScope>,
+    /// The drawing of its body: every graphic of every unit, in file order.
+    pub graphics: Vec<Graphic>,
     pub pins: Vec<LibPin>,
+    /// Whether the pins' numbers are drawn beside them.
+    pub pin_numbers: bool,
+    /// Whether the pins' names are drawn inside the body.
+    pub pin_names: bool,
+    /// How far in from the body's edge a pin name starts.
+    pub pin_name_offset: Millimetres,
+}
+
+/// One graphic of a library symbol's body, in library coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Graphic {
+    pub shape: Shape,
+    pub fill: Fill,
+    /// Unit the graphic belongs to; 0 for those shared by every unit.
+    pub unit: u32,
+    /// Body style the graphic belongs to; 0 for those of every style.
+    pub body_style: u32,
+}
+
+/// The outline of a library symbol's body, in library coordinates, where
+/// `y` grows upwards: a placed symbol draws it with `y` negated.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    /// A rectangle from one corner to its opposite.
+    Rectangle {
+        start: Point,
+        end: Point,
+    },
+    /// A line through the points: two make a segment, one a dot.
+    Polyline(Vec<Point>),
+    Circle {
+        centre: Point,
+        radius: Millimetres,
+    },
+    /// An arc through its start, a point on it and its end.
+    Arc {
+        start: Point,
+        mid: Point,
+        end: Point,
+    },
+    /// A cubic Bézier from `start` to `end`, bending towards `control_a`
+    /// and `control_b`.
+    Bezier {
+        start: Point,
+        control_a: Point,
+        control_b: Point,
+        end: Point,
+    },
+}
+
+/// Whether, and how, a closed graphic is painted inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fill {
+    None,
+    /// With the outline's colour.
+    Outline,
+    /// With the body's background colour.
+    Background,
 }
 
 /// The scope of the net a power symbol names.
@@ -33,11 +93,68 @@ pub enum PowerScope {
     Local,
 }
 
+/// The electrical type of a library pin, as KiCad writes it after `pin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinType {
+    Input,
+    Output,
+    Bidirectional,
+    TriState,
+    Passive,
+    Free,
+    Unspecified,
+    PowerIn,
+    PowerOut,
+    OpenCollector,
+    OpenEmitter,
+    NoConnect,
+}
+
+impl PinType {
+    /// The word KiCad writes for the type.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Output => "output",
+            Self::Bidirectional => "bidirectional",
+            Self::TriState => "tri_state",
+            Self::Passive => "passive",
+            Self::Free => "free",
+            Self::Unspecified => "unspecified",
+            Self::PowerIn => "power_in",
+            Self::PowerOut => "power_out",
+            Self::OpenCollector => "open_collector",
+            Self::OpenEmitter => "open_emitter",
+            Self::NoConnect => "no_connect",
+        }
+    }
+
+    /// The type a written word names; `None` for any other word.
+    pub fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "input" => Self::Input,
+            "output" => Self::Output,
+            "bidirectional" => Self::Bidirectional,
+            "tri_state" => Self::TriState,
+            "passive" => Self::Passive,
+            "free" => Self::Free,
+            "unspecified" => Self::Unspecified,
+            "power_in" => Self::PowerIn,
+            "power_out" => Self::PowerOut,
+            "open_collector" => Self::OpenCollector,
+            "open_emitter" => Self::OpenEmitter,
+            "no_connect" => Self::NoConnect,
+            _ => return None,
+        })
+    }
+}
+
 /// A pin of a library symbol, in library coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibPin {
     pub number: String,
     pub name: String,
+    pub pin_type: PinType,
     pub at: Placement,
     pub length: Millimetres,
     /// Unit the pin belongs to; 0 for pins shared by every unit.
@@ -50,6 +167,18 @@ pub struct LibPin {
 pub struct SchematicFile {
     pub document: Schematic,
     pub lib_symbols: Vec<LibSymbol>,
+    /// For each power label, the references its power symbol carries under
+    /// every sheet path that instantiates this file, in file order.
+    pub power_references: Vec<PowerReferences>,
+}
+
+/// The references of one power symbol, which a file placed more than once
+/// carries once per sheet path; KiCad reports annotation errors without them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PowerReferences {
+    /// The UUID of the label the power symbol was read as.
+    pub label: Uuid,
+    pub instances: Vec<SymbolInstanceRef>,
 }
 
 /// Why a schematic could not be read.
@@ -99,9 +228,9 @@ impl From<ParseError> for ReadError {
 /// The items of a further sheet, such as the file a [`Sheet`] names, are read
 /// with a call of their own. A placed power symbol is read as a label of kind
 /// [`LabelKind::Power`] whose text is the symbol's `Value`, the way KiCad
-/// names the net; its `#PWR` reference is not kept. Constructs the model has
-/// no item for, such as netclass flags, title blocks and the page numbers in
-/// `sheet_instances`, are skipped.
+/// names the net; its `#PWR` references are kept in [`SchematicFile::power_references`].
+/// Constructs the model has no item for, such as netclass flags, title blocks
+/// and the page numbers in `sheet_instances`, are skipped.
 pub fn read_schematic(input: &str) -> Result<SchematicFile, ReadError> {
     let exprs = crate::sexpr::parse(input)?;
     let root = exprs
@@ -125,6 +254,7 @@ pub fn read_schematic(input: &str) -> Result<SchematicFile, ReadError> {
     let mut file = SchematicFile {
         document,
         lib_symbols: Vec::new(),
+        power_references: Vec::new(),
     };
 
     // Library symbols first: they decide which placed symbols are power
@@ -136,7 +266,16 @@ pub fn read_schematic(input: &str) -> Result<SchematicFile, ReadError> {
     for node in root {
         let list = items(node);
         let item = match head(node) {
-            Some("symbol") => placed_symbol(&file.lib_symbols, symbol(list)?)?,
+            Some("symbol") => {
+                let instance = symbol(list)?;
+                if is_power_symbol(&file.lib_symbols, &instance.lib_id) {
+                    file.power_references.push(PowerReferences {
+                        label: instance.uuid,
+                        instances: instance.instances.clone(),
+                    });
+                }
+                placed_symbol(&file.lib_symbols, instance)?
+            }
             Some("wire") => Item::Wire(wire(list)?),
             Some("bus") => Item::Bus(bus(list)?),
             Some("bus_entry") => Item::BusEntry(bus_entry(list)?),
@@ -159,12 +298,13 @@ pub fn read_schematic(input: &str) -> Result<SchematicFile, ReadError> {
 /// The `(version)` and `(generator)` fields are the document's own, so a new
 /// document must carry [`KICAD10_VERSION`] to be a KiCad 10 file. Items are
 /// written in document order, each with the syntax kicad-cli 10.0.8 writes.
-/// What the model does not keep is written in a fixed form: field positions
-/// and font effects, label shapes (`passive`), and sheet-pin rotations. A
-/// label of kind [`LabelKind::Power`] is written as the power symbol KiCad
-/// expects: library symbol `power:<text>`, reference `#PWR0n` numbered in
-/// document order, one pin `1` whose UUID is the label's with its top bit
-/// flipped, and an instance under the sheet's own path. When the file's
+/// What the model does not keep is written in a fixed form: field positions,
+/// font effects and label shapes (`passive`). A label of kind
+/// [`LabelKind::Power`] is written as the power symbol KiCad expects: library
+/// symbol `power:<text>`, one pin `1` whose UUID is the label's with its top
+/// bit flipped, and the references in [`SchematicFile::power_references`] or,
+/// for a label without any, reference `#PWR0n` numbered in document order
+/// under the sheet's own path. When the file's
 /// library has no such power symbol, a minimal global one is written too.
 pub fn write_schematic(file: &SchematicFile) -> String {
     let doc = &file.document;
@@ -172,7 +312,9 @@ pub fn write_schematic(file: &SchematicFile) -> String {
     for item in &doc.items {
         if let Item::Label(label) = item
             && label.kind == LabelKind::Power
-            && !libs.iter().any(|lib| lib.lib_id == power_lib_id(&label.text))
+            && !libs
+                .iter()
+                .any(|lib| lib.lib_id == power_lib_id(&label.text))
         {
             libs.push(power_lib_symbol(&label.text));
         }
@@ -191,9 +333,12 @@ pub fn write_schematic(file: &SchematicFile) -> String {
     ];
     let mut power = 0;
     for item in &doc.items {
-        root.push(item_node(item, doc, &mut power));
+        root.push(item_node(item, file, &mut power));
     }
-    root.push(list([sym("sheet_instances"), list([sym("path"), string("/")])]));
+    root.push(list([
+        sym("sheet_instances"),
+        list([sym("path"), string("/"), list([sym("page"), string("1")])]),
+    ]));
     crate::sexpr::write(&[Sexp::List(root)])
 }
 
@@ -207,9 +352,12 @@ fn power_lib_symbol(net: &str) -> LibSymbol {
     LibSymbol {
         lib_id: power_lib_id(net),
         power: Some(PowerScope::Global),
+        graphics: Vec::new(),
         pins: vec![LibPin {
             number: "1".into(),
             name: String::new(),
+            // only a power-in pin lets KiCad name the net after the symbol
+            pin_type: PinType::PowerIn,
             at: Placement {
                 position: Point {
                     x: Millimetres(0.0),
@@ -222,12 +370,30 @@ fn power_lib_symbol(net: &str) -> LibSymbol {
             unit: 1,
             body_style: 1,
         }],
+        pin_numbers: false,
+        pin_names: false,
+        pin_name_offset: Millimetres(0.0),
     }
 }
 
 /// A power label as the symbol KiCad saves it as.
-fn power_symbol_node(label: &Label, doc: &Schematic, number: usize) -> Sexp {
-    let reference = format!("#PWR{number:02}");
+fn power_symbol_node(file: &SchematicFile, label: &Label, number: usize) -> Sexp {
+    let instances = file
+        .power_references
+        .iter()
+        .find(|refs| refs.label == label.uuid)
+        .map(|refs| refs.instances.clone())
+        .filter(|instances| !instances.is_empty())
+        .unwrap_or_else(|| {
+            vec![SymbolInstanceRef {
+                project: String::new(),
+                path: format!("/{}", file.document.uuid),
+                reference: format!("#PWR{number:02}"),
+                unit: 1,
+            }]
+        });
+    // the reference under the first path is the one the symbol's field shows
+    let reference = instances[0].reference.clone();
     let mut node = vec![
         sym("symbol"),
         list([sym("lib_id"), string(&power_lib_id(&label.text))]),
@@ -237,13 +403,12 @@ fn power_symbol_node(label: &Label, doc: &Schematic, number: usize) -> Sexp {
     node.push(uuid(label.uuid));
     node.push(named_property("Reference", &reference, true));
     node.push(named_property("Value", &label.text, false));
-    node.push(list([sym("pin"), string("1"), uuid(power_pin_uuid(label.uuid))]));
-    node.push(instances_node(&[SymbolInstanceRef {
-        project: String::new(),
-        path: format!("/{}", doc.uuid),
-        reference,
-        unit: 1,
-    }]));
+    node.push(list([
+        sym("pin"),
+        string("1"),
+        uuid(power_pin_uuid(label.uuid)),
+    ]));
+    node.push(instances_node(&instances));
     list(node)
 }
 
@@ -265,10 +430,13 @@ fn symbol_node(symbol: &SymbolInstance) -> Sexp {
         ),
     ];
     if let Some(mirror) = symbol.at.mirror {
-        node.push(list([sym("mirror"), sym(match mirror {
-            Mirror::X => "x",
-            Mirror::Y => "y",
-        })]));
+        node.push(list([
+            sym("mirror"),
+            sym(match mirror {
+                Mirror::X => "x",
+                Mirror::Y => "y",
+            }),
+        ]));
     }
     node.extend(symbol_flags(
         symbol.unit,
@@ -297,13 +465,7 @@ fn yes_no(name: &str, value: bool) -> Sexp {
 
 /// `(unit n) (body_style n)` and the flags every symbol in a KiCad 10 file
 /// carries, `exclude_from_sim` being the one the model does not keep.
-fn symbol_flags(
-    unit: u32,
-    body_style: u32,
-    in_bom: bool,
-    on_board: bool,
-    dnp: bool,
-) -> [Sexp; 6] {
+fn symbol_flags(unit: u32, body_style: u32, in_bom: bool, on_board: bool, dnp: bool) -> [Sexp; 6] {
     [
         list([sym("unit"), whole(unit)]),
         list([sym("body_style"), whole(body_style)]),
@@ -323,7 +485,7 @@ fn instances_node(instances: &[SymbolInstanceRef]) -> Sexp {
             sym("path"),
             string(&instance.path),
             list([sym("reference"), string(&instance.reference)]),
-            whole(instance.unit),
+            list([sym("unit"), whole(instance.unit)]),
         ]);
         match projects.last_mut() {
             Some(Sexp::List(project))
@@ -360,7 +522,12 @@ fn named_property(name: &str, value: &str, hidden: bool) -> Sexp {
 
 fn lib_symbol_node(lib: &LibSymbol) -> Sexp {
     // `Device:R` is the symbol `R`; its pins for unit 1, style 1 are in `R_1_1`.
-    let name = lib.lib_id.rsplit(':').next().unwrap_or(&lib.lib_id).to_owned();
+    let name = lib
+        .lib_id
+        .rsplit(':')
+        .next()
+        .unwrap_or(&lib.lib_id)
+        .to_owned();
     let mut node = vec![sym("symbol"), string(&lib.lib_id)];
     if lib.power.is_some() {
         node.push(list([
@@ -371,52 +538,129 @@ fn lib_symbol_node(lib: &LibSymbol) -> Sexp {
             }),
         ]));
     }
-    node.push(list([sym("pin_names"), list([sym("offset"), whole(0)])]));
+    if !lib.pin_numbers {
+        node.push(list([sym("pin_numbers"), list([sym("hide"), sym("yes")])]));
+    }
+    let mut names = vec![
+        sym("pin_names"),
+        list([sym("offset"), num(lib.pin_name_offset.0)]),
+    ];
+    if !lib.pin_names {
+        names.push(list([sym("hide"), sym("yes")]));
+    }
+    node.push(list(names));
     node.push(list([sym("exclude_from_sim"), sym("no")]));
     node.push(list([sym("in_bom"), sym("yes")]));
     node.push(list([sym("on_board"), sym("yes")]));
-    // the pins of one unit and body style go in one sub-symbol, in the order
-    // the pairs first appear
+    // the graphics and the pins of one unit and body style go in one
+    // sub-symbol, graphics first, in the order the pairs first appear
     let mut groups: Vec<(u32, u32, Vec<Sexp>)> = Vec::new();
+    for graphic in &lib.graphics {
+        sub_symbol(
+            &mut groups,
+            graphic.unit,
+            graphic.body_style,
+            graphic_node(graphic),
+        );
+    }
     for pin in &lib.pins {
         let node = list([
             sym("pin"),
-            sym("passive"),
+            sym(pin.pin_type.as_str()),
             sym("line"),
             at_node(pin.at.position.x, pin.at.position.y, pin.at.rotation),
             list([sym("length"), num(pin.length.0)]),
             list([sym("name"), string(&pin.name), effects()]),
             list([sym("number"), string(&pin.number), effects()]),
         ]);
-        match groups
-            .iter_mut()
-            .find(|(unit, style, _)| *unit == pin.unit && *style == pin.body_style)
-        {
-            Some((_, _, pins)) => pins.push(node),
-            None => groups.push((pin.unit, pin.body_style, vec![node])),
-        }
+        sub_symbol(&mut groups, pin.unit, pin.body_style, node);
     }
-    for (unit, style, pins) in groups {
+    for (unit, style, children) in groups {
         if unit == 0 && style == 0 {
-            node.extend(pins);
+            node.extend(children);
         } else {
             node.push(list(
-                [sym("symbol"), string(&format!("{name}_{unit}_{style}"))].into_iter().chain(pins),
+                [sym("symbol"), string(&format!("{name}_{unit}_{style}"))]
+                    .into_iter()
+                    .chain(children),
             ));
         }
     }
     list(node)
 }
 
+/// Adds `node` to the children of the sub-symbol of `(unit, style)`, the
+/// sub-symbols in the order the pairs first appear.
+fn sub_symbol(groups: &mut Vec<(u32, u32, Vec<Sexp>)>, unit: u32, style: u32, node: Sexp) {
+    match groups
+        .iter_mut()
+        .find(|(u, s, _)| *u == unit && *s == style)
+    {
+        Some((_, _, nodes)) => nodes.push(node),
+        None => groups.push((unit, style, vec![node])),
+    }
+}
+
+/// A graphic of a library symbol's body, as KiCad 10 writes it, with the
+/// default stroke.
+fn graphic_node(graphic: &Graphic) -> Sexp {
+    let (head, geometry) = match &graphic.shape {
+        Shape::Rectangle { start, end } => {
+            ("rectangle", vec![xy("start", *start), xy("end", *end)])
+        }
+        Shape::Polyline(points) => ("polyline", vec![pts(points)]),
+        Shape::Circle { centre, radius } => (
+            "circle",
+            vec![xy("center", *centre), list([sym("radius"), num(radius.0)])],
+        ),
+        Shape::Arc { start, mid, end } => (
+            "arc",
+            vec![xy("start", *start), xy("mid", *mid), xy("end", *end)],
+        ),
+        Shape::Bezier {
+            start,
+            control_a,
+            control_b,
+            end,
+        } => ("bezier", vec![pts(&[*start, *control_a, *control_b, *end])]),
+    };
+    list(
+        [sym(head)]
+            .into_iter()
+            .chain(geometry)
+            .chain([stroke(), fill(&graphic.fill)]),
+    )
+}
+
+/// `(name x y)`, a named point of a graphic.
+fn xy(name: &str, point: Point) -> Sexp {
+    list([sym(name), num(point.x.0), num(point.y.0)])
+}
+
+/// The `(fill ...)` of a graphic.
+fn fill(fill: &Fill) -> Sexp {
+    list([
+        sym("fill"),
+        list([
+            sym("type"),
+            sym(match fill {
+                Fill::None => "none",
+                Fill::Outline => "outline",
+                Fill::Background => "background",
+            }),
+        ]),
+    ])
+}
+
 /// One item as a node. `power` counts the power labels written so far, for
 /// their `#PWR0n` references.
-fn item_node(item: &Item, doc: &Schematic, power: &mut usize) -> Sexp {
+fn item_node(item: &Item, file: &SchematicFile, power: &mut usize) -> Sexp {
     match item {
         Item::Symbol(symbol) => symbol_node(symbol),
         Item::Label(label) => match label.kind {
             LabelKind::Power => {
                 *power += 1;
-                power_symbol_node(label, doc, *power)
+                power_symbol_node(file, label, *power)
             }
             LabelKind::Local => label_node(label, "label"),
             LabelKind::Global => label_node(label, "global_label"),
@@ -456,7 +700,7 @@ fn item_node(item: &Item, doc: &Schematic, power: &mut usize) -> Sexp {
         ),
         Item::BusEntry(entry) => list([
             sym("bus_entry"),
-            at_node(entry.at.x, entry.at.y, Degrees(0.0)),
+            at_point(entry.at),
             size(entry.size),
             stroke(),
             uuid(entry.uuid),
@@ -481,7 +725,7 @@ fn label_node(label: &Label, head: &str) -> Sexp {
 fn sheet_node(sheet: &Sheet) -> Sexp {
     let mut node = vec![
         sym("sheet"),
-        at_node(sheet.at.x, sheet.at.y, Degrees(0.0)),
+        at_point(sheet.at),
         size(sheet.size),
         list([sym("exclude_from_sim"), sym("no")]),
         list([sym("in_bom"), sym("yes")]),
@@ -525,36 +769,39 @@ fn sheet_node(sheet: &Sheet) -> Sexp {
                 // not written by KiCad 10 and refused when read back
                 SheetPinDirection::Free | SheetPinDirection::Unspecified => "passive",
             }),
-            at_node(pin.at.x, pin.at.y, Degrees(0.0)),
+            at_node(pin.at.x, pin.at.y, pin.rotation),
             uuid(pin.uuid),
             effects(),
         ]));
-   }
-        list(node)
+    }
+    list(node)
 }
 
-/// `(pts (xy x y) ...)` of a wire or bus.
+/// `(pts (xy x y) ...)` of a wire or bus, as its only child of that name.
 fn pts_node(points: &[Point]) -> Vec<Sexp> {
-    vec![list(
-        [sym("pts")]
-            .into_iter()
-            .chain(points.iter().map(|point| list([sym("xy"), num(point.x.0), num(point.y.0)]))),
-    )]
+    vec![pts(points)]
 }
 
-/// `(at x y)`, the position of the items that have no rotation: junctions
-/// and no-connects. KiCad refuses a third value on these.
+/// The `(pts ...)` node itself.
+fn pts(points: &[Point]) -> Sexp {
+    list(
+        [sym("pts")].into_iter().chain(
+            points
+                .iter()
+                .map(|point| list([sym("xy"), num(point.x.0), num(point.y.0)])),
+        ),
+    )
+}
+
+/// `(at x y)`, the position of the items that have no rotation: junctions,
+/// no-connects, bus entries and sheets. KiCad refuses to load a file where
+/// these carry a third value.
 fn at_point(point: Point) -> Sexp {
     list([sym("at"), num(point.x.0), num(point.y.0)])
 }
 
 fn at_node(x: Millimetres, y: Millimetres, rotation: Degrees) -> Sexp {
-    list([
-        sym("at"),
-        num(x.0),
-        num(y.0),
-        num(rotation.0),
-    ])
+    list([sym("at"), num(x.0), num(y.0), num(rotation.0)])
 }
 
 fn size(size: Size) -> Sexp {
@@ -604,7 +851,11 @@ fn whole(value: u32) -> Sexp {
 fn num(value: f64) -> Sexp {
     let text = format!("{value:.6}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
-    let text = if text.is_empty() || text == "-0" { "0" } else { text };
+    let text = if text.is_empty() || text == "-0" {
+        "0"
+    } else {
+        text
+    };
     Sexp::Number(Number {
         value: text.parse().unwrap_or(value),
         unit: None,
@@ -613,7 +864,7 @@ fn num(value: f64) -> Sexp {
 }
 
 /// The children of a list node; an atom has none.
-fn items(node: &Sexp) -> &[Sexp] {
+pub(crate) fn items(node: &Sexp) -> &[Sexp] {
     match node {
         Sexp::List(items) => items,
         _ => &[],
@@ -621,7 +872,7 @@ fn items(node: &Sexp) -> &[Sexp] {
 }
 
 /// The head symbol of a list node, such as `wire` in `(wire ...)`.
-fn head(node: &Sexp) -> Option<&str> {
+pub(crate) fn head(node: &Sexp) -> Option<&str> {
     items(node).first().and_then(atom)
 }
 
@@ -642,7 +893,7 @@ fn child<'a>(node: &'a [Sexp], name: &'static str) -> Result<&'a [Sexp], ReadErr
 }
 
 /// The text of `list[index]`.
-fn text(list: &[Sexp], index: usize) -> Result<&str, ReadError> {
+pub(crate) fn text(list: &[Sexp], index: usize) -> Result<&str, ReadError> {
     list.get(index)
         .and_then(atom)
         .ok_or_else(|| ReadError::Invalid {
@@ -654,7 +905,7 @@ fn text(list: &[Sexp], index: usize) -> Result<&str, ReadError> {
 }
 
 /// The number `list[index]`.
-fn number(list: &[Sexp], index: usize) -> Result<f64, ReadError> {
+pub(crate) fn number(list: &[Sexp], index: usize) -> Result<f64, ReadError> {
     match list.get(index) {
         Some(Sexp::Number(Number { value, .. })) => Ok(*value),
         other => Err(ReadError::Invalid {
@@ -737,6 +988,15 @@ fn point(at: &[Sexp]) -> Result<Point, ReadError> {
     })
 }
 
+/// The optional `(name n)` child as a number, `default` when absent.
+fn optional_number(node: &[Sexp], name: &'static str, default: f64) -> Result<f64, ReadError> {
+    match child(node, name) {
+        Ok(found) => number(found, 1),
+        Err(ReadError::Missing(_)) => Ok(default),
+        Err(error) => Err(error),
+    }
+}
+
 /// The optional `(name n)` child as a whole number, `default` when absent.
 fn optional_count(node: &[Sexp], name: &'static str, default: u32) -> Result<u32, ReadError> {
     match child(node, name) {
@@ -763,6 +1023,7 @@ fn lib_symbol(node: &[Sexp], unit: u32, body_style: u32) -> Result<LibSymbol, Re
         .map(|flag| power_scope(items(flag)))
         .transpose()?;
     let mut pins = Vec::new();
+    let mut graphics = Vec::new();
     for child_node in node {
         match head(child_node) {
             Some("pin") => pins.push(lib_pin(items(child_node), unit, body_style)?),
@@ -770,15 +1031,99 @@ fn lib_symbol(node: &[Sexp], unit: u32, body_style: u32) -> Result<LibSymbol, Re
                 let sub = items(child_node);
                 let (unit, body_style) = sub_symbol_suffix(text(sub, 1)?);
                 let sub = lib_symbol(sub, unit, body_style)?;
+                graphics.extend(sub.graphics);
                 pins.extend(sub.pins);
+            }
+            Some("rectangle" | "polyline" | "circle" | "arc" | "bezier") => {
+                graphics.push(read_graphic(child_node, unit, body_style)?);
             }
             _ => {}
         }
     }
+    // `(pin_numbers (hide yes))` and `(pin_names (offset n) [(hide yes)])`
+    // are optional; a symbol without them draws both
+    let hidden = |name: &'static str| -> Result<bool, ReadError> {
+        match child(node, name) {
+            Ok(found) => Ok(flag(found, "hide") == Some(true)),
+            Err(ReadError::Missing(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    };
+    let pin_name_offset = match child(node, "pin_names") {
+        Ok(names) => optional_number(names, "offset", 0.0)?,
+        Err(ReadError::Missing(_)) => 0.0,
+        Err(error) => return Err(error),
+    };
     Ok(LibSymbol {
         lib_id: name.to_owned(),
         power,
+        graphics,
         pins,
+        pin_numbers: !hidden("pin_numbers")?,
+        pin_names: !hidden("pin_names")?,
+        pin_name_offset: Millimetres(pin_name_offset),
+    })
+}
+
+/// A `(rectangle ...)`, `(polyline ...)`, `(circle ...)`, `(arc ...)` or
+/// `(bezier ...)` of a library symbol's body, in the unit and body style of
+/// the sub-symbol holding it.
+fn read_graphic(whole: &Sexp, unit: u32, body_style: u32) -> Result<Graphic, ReadError> {
+    let node = items(whole);
+    let point_at = |name: &'static str| child(node, name).and_then(point);
+    let shape = match head(whole) {
+        Some("rectangle") => Shape::Rectangle {
+            start: point_at("start")?,
+            end: point_at("end")?,
+        },
+        Some("polyline") => Shape::Polyline(polyline(node)?),
+        Some("circle") => Shape::Circle {
+            centre: point_at("center")?,
+            radius: Millimetres(number(child(node, "radius")?, 1)?),
+        },
+        Some("arc") => Shape::Arc {
+            start: point_at("start")?,
+            mid: point_at("mid")?,
+            end: point_at("end")?,
+        },
+        Some("bezier") => {
+            let points = polyline(node)?;
+            let [start, control_a, control_b, end] = points[..] else {
+                return Err(ReadError::Invalid {
+                    what: "bezier points",
+                    value: format!("{} points", points.len()),
+                });
+            };
+            Shape::Bezier {
+                start,
+                control_a,
+                control_b,
+                end,
+            }
+        }
+        _ => unreachable!("only called for the five graphic heads"),
+    };
+    let fill = match child(node, "fill").map(|fill| child(fill, "type")) {
+        Ok(kind) => match text(kind?, 1)? {
+            "none" => Fill::None,
+            "outline" => Fill::Outline,
+            // KiCad 10 also fills with a set colour; the model keeps one fill
+            "background" | "color" => Fill::Background,
+            other => {
+                return Err(ReadError::Invalid {
+                    what: "fill type",
+                    value: other.to_owned(),
+                });
+            }
+        },
+        Err(ReadError::Missing(_)) => Fill::None,
+        Err(error) => return Err(error),
+    };
+    Ok(Graphic {
+        shape,
+        fill,
+        unit,
+        body_style,
     })
 }
 
@@ -799,7 +1144,7 @@ fn power_scope(flag: &[Sexp]) -> Result<PowerScope, ReadError> {
 }
 
 /// The `_unit_style` suffix of a unit sub-symbol name; `(0, 0)` when absent.
-fn sub_symbol_suffix(name: &str) -> (u32, u32) {
+pub(crate) fn sub_symbol_suffix(name: &str) -> (u32, u32) {
     let parts: Vec<&str> = name.rsplitn(3, '_').collect();
     match parts.as_slice() {
         [style, unit, _] => (unit.parse().unwrap_or(0), style.parse().unwrap_or(0)),
@@ -819,9 +1164,14 @@ fn lib_pin(node: &[Sexp], unit: u32, body_style: u32) -> Result<LibPin, ReadErro
         Err(ReadError::Missing(_)) => Millimetres(0.0),
         Err(error) => return Err(error),
     };
+    let pin_type = PinType::parse(text(node, 1)?).ok_or_else(|| ReadError::Invalid {
+        what: "pin type",
+        value: text(node, 1).unwrap_or("").to_owned(),
+    })?;
     Ok(LibPin {
         number: number_text,
         name: name.to_owned(),
+        pin_type,
         at: placement(node)?,
         length,
         unit,
@@ -896,13 +1246,17 @@ fn symbol(node: &[Sexp]) -> Result<SymbolInstance, ReadError> {
     })
 }
 
+/// Whether the library symbol `lib_id` names is a power symbol.
+fn is_power_symbol(lib_symbols: &[LibSymbol], lib_id: &str) -> bool {
+    lib_symbols
+        .iter()
+        .any(|lib| lib.lib_id == lib_id && lib.power.is_some())
+}
+
 /// A placed symbol as a document item. A power symbol is a label naming its
 /// net, placed where the symbol's pin is; any other symbol stays a symbol.
 fn placed_symbol(lib_symbols: &[LibSymbol], instance: SymbolInstance) -> Result<Item, ReadError> {
-    let is_power = lib_symbols
-        .iter()
-        .any(|lib| lib.lib_id == instance.lib_id && lib.power.is_some());
-    if !is_power {
+    if !is_power_symbol(lib_symbols, &instance.lib_id) {
         return Ok(Item::Symbol(instance));
     }
     let value = instance
@@ -920,7 +1274,8 @@ fn placed_symbol(lib_symbols: &[LibSymbol], instance: SymbolInstance) -> Result<
     }))
 }
 
-/// The points of a `(pts (xy x y) ...)` child; wires and buses share the form.
+/// The points of the `(pts (xy x y) ...)` child of `node`; wires, buses and
+/// the polylines of library symbols share the form.
 fn polyline(node: &[Sexp]) -> Result<Vec<Point>, ReadError> {
     let mut points = Vec::new();
     for xy in child(node, "pts")? {
@@ -1002,10 +1357,12 @@ fn sheet_property<'a>(node: &'a [Sexp], name: &'static str) -> Result<&'a str, R
 
 /// A `(pin "NAME" direction (at x y rotation) ...)` child of a sheet.
 fn sheet_pin(node: &[Sexp]) -> Result<SheetPin, ReadError> {
+    let at = child(node, "at")?;
     Ok(SheetPin {
         uuid: uuid_of(node)?,
         name: text(node, 1)?.to_owned(),
-        at: point(child(node, "at")?)?,
+        at: point(at)?,
+        rotation: Degrees(rotation(at)?),
         direction: match text(node, 2)? {
             "input" => SheetPinDirection::Input,
             "output" => SheetPinDirection::Output,
@@ -2066,19 +2423,16 @@ mod tests {
     #[test]
     fn a_written_file_keeps_the_version_and_the_generator() {
         let file = read_schematic(&kicad10()).unwrap();
-        assert!(
-            write_schematic(&file).starts_with(
-                "(kicad_sch\n\t(version 20260306)\n\t(generator \"eeschema\")\n\
+        assert!(write_schematic(&file).starts_with(
+            "(kicad_sch\n\t(version 20260306)\n\t(generator \"eeschema\")\n\
                  \t(uuid \"0f6a5b1e-0000-4000-8000-000000000010\")\n"
-            )
-        );
+        ));
         let mut other = read_schematic(&kicad10()).unwrap();
         other.document.generator = "elecagent".into();
         other.document.version = 7;
         assert!(
-            write_schematic(&other).starts_with(
-                "(kicad_sch\n\t(version 7)\n\t(generator \"elecagent\")\n"
-            )
+            write_schematic(&other)
+                .starts_with("(kicad_sch\n\t(version 7)\n\t(generator \"elecagent\")\n")
         );
     }
 
@@ -2111,7 +2465,10 @@ mod tests {
             (number(at, 1), number(at, 2), number(at, 3)),
             (Ok(50.8), Ok(81.28), Ok(0.0))
         );
-        assert_eq!(text(child(gnd, "uuid").unwrap(), 1).unwrap(), id("000000000242").to_string());
+        assert_eq!(
+            text(child(gnd, "uuid").unwrap(), 1).unwrap(),
+            id("000000000242").to_string()
+        );
         let fields = |node: &[Sexp]| -> Vec<(String, String, Option<bool>)> {
             lists(node, "property")
                 .into_iter()
@@ -2135,7 +2492,10 @@ mod tests {
         assert_eq!(pins.len(), 1);
         assert_eq!(text(pins[0], 1), Ok("1"));
         let pin_uuid = text(child(pins[0], "uuid").unwrap(), 1).unwrap();
-        assert_eq!(pin_uuid.parse::<Uuid>().unwrap(), power_pin_uuid(id("000000000242")));
+        assert_eq!(
+            pin_uuid.parse::<Uuid>().unwrap(),
+            power_pin_uuid(id("000000000242"))
+        );
         assert_ne!(pin_uuid, id("000000000242").to_string());
         let instances = child(gnd, "instances").unwrap();
         let project = &lists(instances, "project")[0];
@@ -2145,9 +2505,12 @@ mod tests {
         assert_eq!(text(child(path, "reference").unwrap(), 1), Ok("#PWR02"));
 
         // +5V is the first power label in the document, so it is #PWR01
-        assert_eq!(fields(&symbols[0])[0].0, "#PWR01");
+        assert_eq!(fields(symbols[0])[0].1, "#PWR01");
         // the resistors keep their fields
-        assert_eq!(fields(&symbols[3])[0], ("Reference".to_owned(), "R2".to_owned(), None));
+        assert_eq!(
+            fields(symbols[3])[0],
+            ("Reference".to_owned(), "R2".to_owned(), None)
+        );
     }
 
     #[test]
@@ -2159,6 +2522,7 @@ mod tests {
         let file = SchematicFile {
             document: doc,
             lib_symbols: Vec::new(),
+            power_references: Vec::new(),
         };
         let written = write_schematic(&file);
         let reread = read_schematic(&written).unwrap();
@@ -2185,19 +2549,176 @@ mod tests {
         let root = roots(&write_schematic(&SchematicFile {
             document: doc,
             lib_symbols: Vec::new(),
+            power_references: Vec::new(),
         }));
-        assert!(lists(&lists(&root, "lib_symbols")[0], "symbol").is_empty());
+        assert!(lists(lists(&root, "lib_symbols")[0], "symbol").is_empty());
+    }
+
+    #[test]
+    fn the_fixtures_library_symbols_carry_their_graphics() {
+        let file = read_schematic(&kicad10()).unwrap();
+        let lib = &file.lib_symbols[0];
+        assert_eq!(
+            lib.graphics,
+            [Graphic {
+                shape: Shape::Rectangle {
+                    start: point(-1.016, -2.54),
+                    end: point(1.016, 2.54),
+                },
+                fill: Fill::None,
+                unit: 0,
+                body_style: 1,
+            }]
+        );
+        // `Device:R` hides its pin numbers; its pin names are empty anyway
+        assert!(!lib.pin_numbers);
+        assert!(lib.pin_names);
+        assert_eq!(lib.pin_name_offset, Millimetres(0.0));
+
+        // A power symbol hides both, and draws its sign with polylines
+        let file = read_schematic(&labels_fixture()).unwrap();
+        let gnd = file
+            .lib_symbols
+            .iter()
+            .find(|lib| lib.lib_id == "power:GND")
+            .unwrap();
+        assert!(!gnd.pin_numbers);
+        assert!(!gnd.pin_names);
+        let Shape::Polyline(points) = &gnd.graphics[0].shape else {
+            panic!("the earth symbol is a polyline: {:?}", gnd.graphics);
+        };
+        assert_eq!(points[0], point(0.0, 0.0));
+        assert_eq!(points[3], point(0.0, -2.54));
+        assert_eq!((gnd.graphics[0].unit, gnd.graphics[0].body_style), (0, 1));
+    }
+
+    #[test]
+    fn every_graphic_kind_is_read_in_its_unit_and_written_back() {
+        let library = r#"(lib_symbols
+            (symbol "Demo:U"
+              (pin_names (offset 1.016) (hide yes))
+              (symbol "U_0_1"
+                (circle (center 1 2) (radius 3) (stroke (width 0) (type default)) (fill (type background)))
+                (arc (start 0 0) (mid 1 1) (end 2 0) (stroke (width 0) (type default)) (fill (type outline)))
+                (bezier (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (stroke (width 0) (type default)) (fill (type none)))
+              )
+              (symbol "U_2_1"
+                (polyline (pts (xy 5 5) (xy 6 6)) (stroke (width 0) (type default)) (fill (type none)))
+                (pin input line (at 0 0 0) (length 1) (name "A") (number "1")))
+              )
+            )"#;
+        let file = read_schematic(&header(library)).unwrap();
+        let lib = &file.lib_symbols[0];
+        let graphics: Vec<(&Shape, Fill, u32, u32)> = lib
+            .graphics
+            .iter()
+            .map(|g| (&g.shape, g.fill, g.unit, g.body_style))
+            .collect();
+        assert_eq!(
+            graphics,
+            [
+                (
+                    &Shape::Circle {
+                        centre: point(1.0, 2.0),
+                        radius: Millimetres(3.0),
+                    },
+                    Fill::Background,
+                    0,
+                    1
+                ),
+                (
+                    &Shape::Arc {
+                        start: point(0.0, 0.0),
+                        mid: point(1.0, 1.0),
+                        end: point(2.0, 0.0),
+                    },
+                    Fill::Outline,
+                    0,
+                    1
+                ),
+                (
+                    &Shape::Bezier {
+                        start: point(0.0, 0.0),
+                        control_a: point(1.0, 1.0),
+                        control_b: point(2.0, 1.0),
+                        end: point(3.0, 0.0),
+                    },
+                    Fill::None,
+                    0,
+                    1
+                ),
+                (
+                    &Shape::Polyline(vec![point(5.0, 5.0), point(6.0, 6.0)]),
+                    Fill::None,
+                    2,
+                    1
+                ),
+            ]
+        );
+        assert!(!lib.pin_names);
+        assert_eq!(lib.pin_name_offset, Millimetres(1.016));
+        assert!(lib.pin_numbers);
+        assert_eq!((lib.pins[0].unit, lib.pins[0].body_style), (2, 1));
+
+        // written back: the graphics sit in their unit's sub-symbol, and the
+        // file reads the same again
+        let written = write_schematic(&file);
+        let root = roots(&written);
+        let subs = lists(lists(&root, "lib_symbols")[0], "symbol");
+        assert_eq!(subs.len(), 1, "{written}");
+        let top = subs[0];
+        let subs = lists(top, "symbol");
+        assert_eq!(subs.len(), 2, "{written}");
+        assert_eq!(text(subs[0], 1), Ok("U_0_1"));
+        let common = lists(subs[0], "circle").len() + lists(subs[0], "arc").len();
+        assert_eq!(common, 2);
+        let unit = subs[1];
+        assert_eq!(text(unit, 1), Ok("U_2_1"));
+        assert_eq!(lists(unit, "polyline").len(), 1);
+        assert_eq!(lists(unit, "pin").len(), 1);
+        let names = child(top, "pin_names").unwrap();
+        assert_eq!(flag(names, "hide"), Some(true));
+        assert_eq!(number(child(names, "offset").unwrap(), 1), Ok(1.016));
+        assert_eq!(read_schematic(&written).unwrap(), file);
+    }
+
+    #[test]
+    fn a_bad_graphic_is_an_error_naming_what_is_wrong() {
+        for (graphic, error) in [
+            (
+                "(polyline (pts (xy nope 1)))",
+                ReadError::Invalid {
+                    what: "number",
+                    value: "Symbol(\"nope\")".to_owned(),
+                },
+            ),
+            (
+                "(arc (start 0 0) (mid 1 1) (end 2 0) (fill (type spray)))",
+                ReadError::Invalid {
+                    what: "fill type",
+                    value: "spray".to_owned(),
+                },
+            ),
+            (
+                "(bezier (pts (xy 0 0) (xy 1 1)) (fill (type none)))",
+                ReadError::Invalid {
+                    what: "bezier points",
+                    value: "2 points".to_owned(),
+                },
+            ),
+        ] {
+            let text = header(&format!(
+                "(lib_symbols (symbol \"Demo:X\" (symbol \"X_0_1\" {graphic})))"
+            ));
+            assert_eq!(read_schematic(&text).unwrap_err(), error, "{graphic}");
+        }
     }
 
     #[test]
     fn every_label_kind_is_written_under_its_own_node_name() {
         let mut doc = Schematic::new("elecagent");
         doc.version = KICAD10_VERSION;
-        for kind in [
-            LabelKind::Local,
-            LabelKind::Global,
-            LabelKind::Hierarchical,
-        ] {
+        for kind in [LabelKind::Local, LabelKind::Global, LabelKind::Hierarchical] {
             doc.items.push(Item::Label(Label::new(
                 kind,
                 "V{r \\ out}",
@@ -2208,15 +2729,19 @@ mod tests {
         let root = roots(&write_schematic(&SchematicFile {
             document: doc,
             lib_symbols: Vec::new(),
+            power_references: Vec::new(),
         }));
         let names = ["label", "global_label", "hierarchical_label"];
-        for (name, node) in names.iter().zip(&root[5..8]) {
+        for (name, node) in names.iter().zip(&root[6..9]) {
             assert_eq!(head(node), Some(*name), "{node:?}");
             assert_eq!(text(items(node), 1), Ok("V{r \\ out}"));
             let shape = lists(items(node), "shape");
             assert_eq!(shape.len(), usize::from(*name != "label"), "{name}");
             let at = child(items(node), "at").unwrap();
-            assert_eq!((number(at, 1), number(at, 2), number(at, 3)), (Ok(1.0), Ok(2.0), Ok(270.0)));
+            assert_eq!(
+                (number(at, 1), number(at, 2), number(at, 3)),
+                (Ok(1.0), Ok(2.0), Ok(270.0))
+            );
         }
     }
 
@@ -2237,32 +2762,45 @@ mod tests {
         let root = roots(&write_schematic(&SchematicFile {
             document: doc,
             lib_symbols: file.lib_symbols.clone(),
+            power_references: Vec::new(),
         }));
         let node = &lists(&root, "symbol")[1];
         let mut children = node.iter().map(head).collect::<Vec<_>>();
         children.dedup();
         assert_eq!(
             children[2..7],
-            [Some("at"), Some("mirror"), Some("unit"), Some("body_style"), Some("exclude_from_sim")]
+            [
+                Some("at"),
+                Some("mirror"),
+                Some("unit"),
+                Some("body_style"),
+                Some("exclude_from_sim")
+            ]
         );
         assert_eq!(text(child(node, "mirror").unwrap(), 1), Ok("y"));
         assert_eq!(text(child(node, "in_bom").unwrap(), 1), Ok("no"));
         assert_eq!(text(child(node, "dnp").unwrap(), 1), Ok("yes"));
         assert_eq!(count(child(node, "unit").unwrap(), "unit"), Ok(2));
-        assert_eq!(count(child(node, "body_style").unwrap(), "body_style"), Ok(3));
+        assert_eq!(
+            count(child(node, "body_style").unwrap(), "body_style"),
+            Ok(3)
+        );
         // the unmirrored R1 has no mirror node at all
-        assert!(child(&lists(&root, "symbol")[0], "mirror").is_err());
+        assert!(child(lists(&root, "symbol")[0], "mirror").is_err());
     }
 
     #[test]
     fn the_references_of_one_project_share_a_project_node() {
         let mut doc = Schematic::new("elecagent");
         doc.version = KICAD10_VERSION;
-        let mut symbol = SymbolInstance::new("Device:R", Placement {
-            position: point(0.0, 0.0),
-            rotation: Degrees(0.0),
-            mirror: None,
-        });
+        let mut symbol = SymbolInstance::new(
+            "Device:R",
+            Placement {
+                position: point(0.0, 0.0),
+                rotation: Degrees(0.0),
+                mirror: None,
+            },
+        );
         for (project, path, reference) in [
             ("a", "/1", "R1"),
             ("a", "/2", "R2"),
@@ -2283,11 +2821,14 @@ mod tests {
             hidden: false,
         });
         doc.items.push(Item::Symbol(symbol));
-        let mut bare = SymbolInstance::new("Device:R", Placement {
-            position: point(0.0, 0.0),
-            rotation: Degrees(0.0),
-            mirror: None,
-        });
+        let mut bare = SymbolInstance::new(
+            "Device:R",
+            Placement {
+                position: point(0.0, 0.0),
+                rotation: Degrees(0.0),
+                mirror: None,
+            },
+        );
         bare.properties.push(Property {
             name: "Reference".into(),
             value: "R2".into(),
@@ -2297,6 +2838,7 @@ mod tests {
         let root = roots(&write_schematic(&SchematicFile {
             document: doc,
             lib_symbols: Vec::new(),
+            power_references: Vec::new(),
         }));
         let symbols = lists(&root, "symbol");
         let projects = lists(child(symbols[0], "instances").unwrap(), "project");
@@ -2308,16 +2850,27 @@ mod tests {
                     .map(|path| {
                         (
                             text(path, 1).unwrap().to_owned(),
-                            text(child(path, "reference").unwrap(), 1).unwrap().to_owned(),
+                            text(child(path, "reference").unwrap(), 1)
+                                .unwrap()
+                                .to_owned(),
                         )
                     })
                     .collect::<Vec<_>>(),
             )
         };
         assert_eq!(
-            projects.iter().map(|project| summary(project)).collect::<Vec<_>>(),
+            projects
+                .iter()
+                .map(|project| summary(project))
+                .collect::<Vec<_>>(),
             [
-                ("a".to_owned(), vec![("/1".to_owned(), "R1".to_owned()), ("/2".to_owned(), "R2".to_owned())]),
+                (
+                    "a".to_owned(),
+                    vec![
+                        ("/1".to_owned(), "R1".to_owned()),
+                        ("/2".to_owned(), "R2".to_owned())
+                    ]
+                ),
                 ("b".to_owned(), vec![("/1".to_owned(), "R9".to_owned())]),
                 ("a".to_owned(), vec![("/3".to_owned(), "R3".to_owned())]),
             ]
@@ -2342,6 +2895,7 @@ mod tests {
         let written = write_schematic(&SchematicFile {
             document: doc,
             lib_symbols: Vec::new(),
+            power_references: Vec::new(),
         });
         assert!(
             written.contains("\t\t\t(xy 0.3 0.333333)\n\t\t\t(xy 50.8 -2)\n"),
@@ -2364,8 +2918,7 @@ mod tests {
         assert_eq!(text(properties[1], 2), Ok("child.kicad_sch"));
         let pins = lists(sheet, "pin");
         assert_eq!(
-            pins
-                .iter()
+            pins.iter()
                 .map(|pin| (text(pin, 1).unwrap(), text(pin, 2).unwrap()))
                 .collect::<Vec<_>>(),
             [("VIN", "input"), ("VOUT", "output")]
@@ -2379,27 +2932,31 @@ mod tests {
         assert_eq!(names[names.len() - 1], "sheet_instances");
     }
 
-    /// The nets of a kicad-cli netlist: name and sorted `(ref, pin)` nodes,
-    /// sorted by name.
-    fn nets(netlist: &str) -> Vec<(String, Vec<(String, String)>)> {
+    /// A net of a kicad-cli netlist: its name and its sorted `(ref, pin)` nodes.
+    type Net = (String, Vec<(String, String)>);
+
+    /// The nets of a kicad-cli netlist, sorted by name.
+    fn nets(netlist: &str) -> Vec<Net> {
         let root = roots(netlist);
-        let mut nets: Vec<(String, Vec<(String, String)>)> =
-            lists(&lists(&root, "nets")[0], "net")
-                .into_iter()
-                .map(|net| {
-                    let mut nodes: Vec<(String, String)> = lists(net, "node")
-                        .into_iter()
-                        .map(|node| {
-                            (
-                                text(child(node, "ref").unwrap(), 1).unwrap().to_owned(),
-                                text(child(node, "pin").unwrap(), 1).unwrap().to_owned(),
-                            )
-                        })
-                        .collect();
-                    nodes.sort();
-                    (text(child(net, "name").unwrap(), 1).unwrap().to_owned(), nodes)
-                })
-                .collect();
+        let mut nets: Vec<Net> = lists(lists(&root, "nets")[0], "net")
+            .into_iter()
+            .map(|net| {
+                let mut nodes: Vec<(String, String)> = lists(net, "node")
+                    .into_iter()
+                    .map(|node| {
+                        (
+                            text(child(node, "ref").unwrap(), 1).unwrap().to_owned(),
+                            text(child(node, "pin").unwrap(), 1).unwrap().to_owned(),
+                        )
+                    })
+                    .collect();
+                nodes.sort();
+                (
+                    text(child(net, "name").unwrap(), 1).unwrap().to_owned(),
+                    nodes,
+                )
+            })
+            .collect();
         nets.sort();
         nets
     }
@@ -2407,10 +2964,7 @@ mod tests {
     /// The nets of the file `base/rel` as `kicad-cli sch export netlist`
     /// reports them: `Err` with kicad-cli's complaint when it rejects the
     /// file, `None` where kicad-cli is not installed.
-    fn kicad_cli_nets(
-        base: &std::path::Path,
-        rel: &str,
-    ) -> Option<Result<Vec<(String, Vec<(String, String)>)>, String>> {
+    fn kicad_cli_nets(base: &std::path::Path, rel: &str) -> Option<Result<Vec<Net>, String>> {
         let out = base.join("out.net");
         let output = std::process::Command::new("kicad-cli")
             .args(["sch", "export", "netlist", "--format", "kicadsexpr", "-o"])
@@ -2434,8 +2988,11 @@ mod tests {
         for path in KICAD10_FIXTURES {
             let text = fixture(&format!("fixtures/{path}"));
             std::fs::write(original.join(path), &text).unwrap();
-            std::fs::write(written.join(path), write_schematic(&read_schematic(&text).unwrap()))
-                .unwrap();
+            std::fs::write(
+                written.join(path),
+                write_schematic(&read_schematic(&text).unwrap()),
+            )
+            .unwrap();
         }
         for path in KICAD10_FIXTURES {
             // the installed kicad-cli is the ground truth; where it is

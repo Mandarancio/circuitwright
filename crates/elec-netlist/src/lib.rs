@@ -1,7 +1,511 @@
-//! Connectivity resolution and hierarchical flattening.
+//! Connectivity resolution: wires, junctions and symbol pins joined into
+//! nets.
+//!
+//! [`resolve`] walks a document with its library symbols and unions every
+//! point two items share. The result is a [`Netlist`]: each net holds the
+//! items and pins that form it, and the pins a net does not reach are
+//! reported as unconnected.
 
-// The crate is populated by later stories; this only pins its name.
-#[test]
-fn crate_name_is_stable() {
-    assert_eq!(env!("CARGO_PKG_NAME"), "elec-netlist");
+use std::collections::BTreeMap;
+
+use elec_core::geometry::{Millimetres, Mirror, Point};
+use elec_core::schematic::{Item, Schematic, SymbolInstance, Wire};
+use elec_kicad::sch::{LibPin, LibSymbol};
+use uuid::Uuid;
+
+/// A resolution tolerance in millimetres: points closer than this count as
+/// the same point, which absorbs the float noise of rotations and mirrors.
+const TOLERANCE: f64 = 1e-6;
+
+/// The result of resolving a document: the nets it forms and what it does
+/// not connect.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Netlist {
+    /// The nets, in the order their first item appears in the document.
+    pub nets: Vec<Net>,
+    /// Pins no net reaches, as `(symbol, pin number)` pairs in document
+    /// order.
+    pub unconnected: Vec<UnconnectedPin>,
+}
+
+/// One connected group of items and pins.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Net {
+    /// The items whose endpoints lie in the net: wire UUIDs and junction
+    /// UUIDs, in document order.
+    pub items: Vec<Uuid>,
+    /// The symbol pins in the net, as `(symbol, pin number)` pairs in
+    /// document order.
+    pub pins: Vec<PinRef>,
+}
+
+/// A symbol pin, identified by its symbol and number.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PinRef {
+    pub symbol: Uuid,
+    pub number: String,
+}
+
+/// A pin the document holds that no net reaches.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnconnectedPin {
+    pub symbol: Uuid,
+    pub number: String,
+}
+
+/// Joins the wires, junctions and symbol pins of `document` into nets.
+///
+/// A pin joins the net when its placed position equals a wire endpoint or a
+/// junction; a wire endpoint joins the net when it equals another wire's
+/// endpoint, a junction, or lies on another wire's segment — a wire ending
+/// on another wire is the same net, and its junction is drawn by the editor.
+/// Wires that only cross stay in different nets.
+pub fn resolve(document: &Schematic, library: &[LibSymbol]) -> Netlist {
+    let mut union = UnionFind::new();
+    let mut nodes: BTreeMap<Key, Uuid> = BTreeMap::new();
+
+    // Every wire and junction point is a node; wire segments are edges
+    // between their own consecutive points, so a polyline stays one net.
+    for item in &document.items {
+        match item {
+            Item::Wire(wire) => {
+                let ids: Vec<Uuid> = wire
+                    .points
+                    .iter()
+                    .map(|p| node(&mut union, &mut nodes, *p))
+                    .collect();
+                for pair in ids.windows(2) {
+                    union.union(pair[0], pair[1]);
+                }
+            }
+            Item::Junction(junction) => {
+                let id = node(&mut union, &mut nodes, junction.at);
+                union.touch(id);
+            }
+            Item::Symbol(symbol) => {
+                for pin in placed_pins(symbol, library) {
+                    let id = node(&mut union, &mut nodes, pin.at);
+                    union.touch(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Endpoint-on-wire: a wire endpoint equal to a point of another wire's
+    // segment joins that wire's net.
+    let wires: Vec<&Wire> = document
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Wire(wire) => Some(wire),
+            _ => None,
+        })
+        .collect();
+    for wire in &wires {
+        let mut endpoints = Vec::new();
+        if let Some(first) = wire.points.first() {
+            endpoints.push(*first);
+        }
+        if let Some(last) = wire.points.last() {
+            endpoints.push(*last);
+        }
+        for other in &wires {
+            if other.uuid == wire.uuid {
+                continue;
+            }
+            for point in &endpoints {
+                for pair in other.points.windows(2) {
+                    if on_segment(*point, pair[0], pair[1]) {
+                        let from = node(&mut union, &mut nodes, *point);
+                        let to = node(&mut union, &mut nodes, pair[0]);
+                        union.union(from, to);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    collect(document, library, &union, &nodes)
+}
+
+/// The nets and unconnected pins of `document`, grouped by the root of each
+/// node, in document order.
+fn collect(
+    document: &Schematic,
+    library: &[LibSymbol],
+    union: &UnionFind,
+    nodes: &BTreeMap<Key, Uuid>,
+) -> Netlist {
+    let mut nets: Vec<Net> = Vec::new();
+    let mut index_of: BTreeMap<Uuid, usize> = BTreeMap::new();
+
+    // Assign every payload to its net, in document order.
+    for item in &document.items {
+        match item {
+            Item::Wire(wire) => {
+                let Some(&first) = wire.points.first().and_then(|p| nodes.get(&key_of(*p))) else {
+                    continue;
+                };
+                let root = union.root_of(first);
+                let index = *index_of.entry(root).or_insert_with(|| {
+                    nets.push(Net {
+                        items: Vec::new(),
+                        pins: Vec::new(),
+                    });
+                    nets.len() - 1
+                });
+                nets[index].items.push(wire.uuid);
+            }
+            Item::Junction(junction) => {
+                let Some(&node) = nodes.get(&key_of(junction.at)) else {
+                    continue;
+                };
+                let root = union.root_of(node);
+                let index = *index_of.entry(root).or_insert_with(|| {
+                    nets.push(Net {
+                        items: Vec::new(),
+                        pins: Vec::new(),
+                    });
+                    nets.len() - 1
+                });
+                nets[index].items.push(junction.uuid);
+            }
+            _ => {}
+        }
+    }
+
+    // Pins: each symbol pin joins the net of its node, but only when the
+    // node's group holds a wire or a junction. A pin with no node, or whose
+    // node is alone, is unconnected.
+    let mut unconnected = Vec::new();
+    for item in &document.items {
+        let Item::Symbol(symbol) = item else {
+            continue;
+        };
+        for pin in placed_pins(symbol, library) {
+            let key = key_of(pin.at);
+            let Some(&id) = nodes.get(&key) else {
+                unconnected.push(UnconnectedPin {
+                    symbol: symbol.uuid,
+                    number: pin.number.clone(),
+                });
+                continue;
+            };
+            let root = union.root_of(id);
+            let Some(&index) = index_of.get(&root) else {
+                unconnected.push(UnconnectedPin {
+                    symbol: symbol.uuid,
+                    number: pin.number.clone(),
+                });
+                continue;
+            };
+            nets[index].pins.push(PinRef {
+                symbol: symbol.uuid,
+                number: pin.number.clone(),
+            });
+        }
+    }
+
+    Netlist { nets, unconnected }
+}
+
+/// A placed pin: the library pin's position carried to the sheet by the
+/// symbol's placement.
+fn placed_pins(symbol: &SymbolInstance, library: &[LibSymbol]) -> Vec<PlacedPin> {
+    let lib = library.iter().find(|lib| lib.lib_id == symbol.lib_id);
+    let Some(lib) = lib else {
+        return Vec::new();
+    };
+    let shows = |member_unit: u32, member_style: u32| {
+        (member_unit == 0 || member_unit == symbol.unit)
+            && (member_style == 0 || member_style == symbol.body_style)
+    };
+    lib.pins
+        .iter()
+        .filter(|pin| shows(pin.unit, pin.body_style))
+        .map(|pin| PlacedPin {
+            number: pin.number.clone(),
+            at: place_pin(pin, symbol.at),
+        })
+        .collect()
+}
+
+/// A pin's library position carried to the sheet: library `y` grows upwards,
+/// the placement turns it counter-clockwise and then mirrors it.
+fn place_pin(pin: &LibPin, placement: elec_core::geometry::Placement) -> Point {
+    let radians = placement.rotation.0.to_radians();
+    let (sin, cos) = radians.sin_cos();
+    let dx = pin.at.position.x.0;
+    let dy = -pin.at.position.y.0;
+    let mut x = dx * cos - dy * sin;
+    let mut y = dx * sin + dy * cos;
+    match placement.mirror {
+        Some(Mirror::X) => y = -y,
+        Some(Mirror::Y) => x = -x,
+        None => {}
+    }
+    Point {
+        x: Millimetres(placement.position.x.0 + x),
+        y: Millimetres(placement.position.y.0 + y),
+    }
+}
+
+/// A pin of a symbol, placed on the sheet.
+struct PlacedPin {
+    number: String,
+    at: Point,
+}
+
+/// Whether `point` lies on the segment from `a` to `b`, within tolerance.
+fn on_segment(point: Point, a: Point, b: Point) -> bool {
+    let cross = (b.x.0 - a.x.0) * (point.y.0 - a.y.0) - (b.y.0 - a.y.0) * (point.x.0 - a.x.0);
+    if cross.abs() > TOLERANCE {
+        return false;
+    }
+    point.x.0 >= a.x.0.min(b.x.0) - TOLERANCE
+        && point.x.0 <= a.x.0.max(b.x.0) + TOLERANCE
+        && point.y.0 >= a.y.0.min(b.y.0) - TOLERANCE
+        && point.y.0 <= a.y.0.max(b.y.0) + TOLERANCE
+}
+
+/// A point key: coordinates rounded to the tolerance grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Key(i64, i64);
+
+fn key_of(point: Point) -> Key {
+    Key(
+        (point.x.0 / TOLERANCE).round() as i64,
+        (point.y.0 / TOLERANCE).round() as i64,
+    )
+}
+
+fn node(union: &mut UnionFind, nodes: &mut BTreeMap<Key, Uuid>, point: Point) -> Uuid {
+    let key = key_of(point);
+    if let Some(&id) = nodes.get(&key) {
+        return id;
+    }
+    let id = Uuid::new_v4();
+    nodes.insert(key, id);
+    union.make(id);
+    id
+}
+
+/// Union-find: the roots group the items and pins of a net.
+struct UnionFind {
+    parent: BTreeMap<Uuid, Uuid>,
+    touched: Vec<Uuid>,
+}
+
+impl UnionFind {
+    fn new() -> Self {
+        Self {
+            parent: BTreeMap::new(),
+            touched: Vec::new(),
+        }
+    }
+
+    fn make(&mut self, id: Uuid) {
+        self.parent.insert(id, id);
+    }
+
+    /// Marks a node as holding something of its own.
+    fn touch(&mut self, id: Uuid) {
+        if !self.touched.contains(&id) {
+            self.touched.push(id);
+        }
+    }
+
+    fn union(&mut self, a: Uuid, b: Uuid) {
+        let ra = self.root(a);
+        let rb = self.root(b);
+        if ra != rb {
+            self.parent.insert(ra, rb);
+        }
+    }
+
+    fn root(&self, id: Uuid) -> Uuid {
+        let mut current = id;
+        while self.parent.get(&current) != Some(&current) {
+            current = *self.parent.get(&current).expect("union-find parent");
+        }
+        current
+    }
+
+    fn root_of(&self, id: Uuid) -> Uuid {
+        self.root(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use elec_core::geometry::{Degrees, Placement};
+    use elec_core::schematic::{Junction, SymbolInstance};
+    use elec_kicad::sch::PinType;
+
+    fn at(x: f64, y: f64) -> Point {
+        Point {
+            x: Millimetres(x),
+            y: Millimetres(y),
+        }
+    }
+
+    fn resistor() -> LibSymbol {
+        LibSymbol {
+            lib_id: "Device:R".to_string(),
+            power: None,
+            graphics: Vec::new(),
+            pins: vec![
+                LibPin {
+                    number: "1".to_string(),
+                    name: "1".to_string(),
+                    pin_type: PinType::Passive,
+                    at: Placement {
+                        position: at(0.0, 0.0),
+                        rotation: Degrees(0.0),
+                        mirror: None,
+                    },
+                    length: Millimetres(2.54),
+                    unit: 1,
+                    body_style: 0,
+                },
+                LibPin {
+                    number: "2".to_string(),
+                    name: "2".to_string(),
+                    pin_type: PinType::Passive,
+                    at: Placement {
+                        position: at(5.08, 0.0),
+                        rotation: Degrees(0.0),
+                        mirror: None,
+                    },
+                    length: Millimetres(2.54),
+                    unit: 1,
+                    body_style: 0,
+                },
+            ],
+            pin_numbers: false,
+            pin_names: false,
+            pin_name_offset: Millimetres(0.0),
+        }
+    }
+
+    fn symbol_at(position: Point) -> SymbolInstance {
+        SymbolInstance::new(
+            "Device:R",
+            Placement {
+                position,
+                rotation: Degrees(0.0),
+                mirror: None,
+            },
+        )
+    }
+
+    fn wire(points: Vec<Point>) -> Item {
+        Item::Wire(Wire::new(points))
+    }
+
+    #[test]
+    fn a_wire_and_the_pins_at_its_ends_form_one_net() {
+        let mut document = Schematic::new("test");
+        let symbol = symbol_at(at(0.0, 0.0));
+        document.items.push(Item::Symbol(symbol.clone()));
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        let list = resolve(&document, &[resistor()]);
+        assert_eq!(list.nets.len(), 1);
+        assert_eq!(list.nets[0].items.len(), 1);
+        assert_eq!(list.nets[0].pins.len(), 2);
+        assert!(list.unconnected.is_empty());
+    }
+
+    #[test]
+    fn a_junction_joins_two_wires_into_one_net() {
+        let mut document = Schematic::new("test");
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        document
+            .items
+            .push(Item::Junction(Junction::new(at(5.08, 0.0))));
+        document
+            .items
+            .push(wire(vec![at(5.08, 0.0), at(10.16, 0.0)]));
+        let list = resolve(&document, &[]);
+        assert_eq!(list.nets.len(), 1);
+        assert_eq!(list.nets[0].items.len(), 3);
+    }
+
+    #[test]
+    fn a_wire_ending_on_another_wire_is_the_same_net() {
+        let mut document = Schematic::new("test");
+        document
+            .items
+            .push(wire(vec![at(0.0, 0.0), at(10.16, 0.0)]));
+        document
+            .items
+            .push(wire(vec![at(5.08, 0.0), at(5.08, 5.08)]));
+        let list = resolve(&document, &[]);
+        assert_eq!(list.nets.len(), 1);
+        assert_eq!(list.nets[0].items.len(), 2);
+    }
+
+    #[test]
+    fn wires_that_cross_without_a_junction_stay_separate() {
+        let mut document = Schematic::new("test");
+        document
+            .items
+            .push(wire(vec![at(0.0, 0.0), at(10.16, 0.0)]));
+        document
+            .items
+            .push(wire(vec![at(5.08, -5.08), at(5.08, 5.08)]));
+        let list = resolve(&document, &[]);
+        assert_eq!(list.nets.len(), 2);
+    }
+
+    #[test]
+    fn a_pin_no_wire_reaches_is_unconnected() {
+        let mut document = Schematic::new("test");
+        let symbol = symbol_at(at(20.0, 20.0));
+        document.items.push(Item::Symbol(symbol));
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        let list = resolve(&document, &[resistor()]);
+        assert_eq!(list.nets.len(), 1);
+        assert_eq!(list.unconnected.len(), 2);
+        assert_eq!(list.unconnected[0].number, "1");
+        assert_eq!(list.unconnected[1].number, "2");
+    }
+
+    #[test]
+    fn a_symbol_the_library_lacks_contributes_no_pins() {
+        let mut document = Schematic::new("test");
+        let symbol = SymbolInstance::new(
+            "Device:Unknown",
+            Placement {
+                position: at(0.0, 0.0),
+                rotation: Degrees(0.0),
+                mirror: None,
+            },
+        );
+        document.items.push(Item::Symbol(symbol));
+        let list = resolve(&document, &[]);
+        assert!(list.nets.is_empty());
+        assert!(list.unconnected.is_empty());
+    }
+
+    #[test]
+    fn a_rotated_symbol_keeps_its_pins_on_the_wire() {
+        let mut document = Schematic::new("test");
+        let symbol = SymbolInstance::new(
+            "Device:R",
+            Placement {
+                position: at(0.0, 0.0),
+                rotation: Degrees(90.0),
+                mirror: None,
+            },
+        );
+        document.items.push(Item::Symbol(symbol));
+        document.items.push(wire(vec![at(0.0, 0.0), at(0.0, 5.08)]));
+        let list = resolve(&document, &[resistor()]);
+        assert_eq!(list.nets.len(), 1);
+        assert_eq!(list.nets[0].pins.len(), 2);
+    }
 }

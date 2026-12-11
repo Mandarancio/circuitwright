@@ -711,6 +711,7 @@ mod tests {
                             uuid: self.uuid(),
                             name: format!("p{}", self.below(10)),
                             at: self.point(),
+                            rotation: self.degrees(),
                             direction,
                         });
                     }

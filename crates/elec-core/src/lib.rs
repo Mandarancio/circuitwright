@@ -1,7 +1,11 @@
 //! Project model, change sets and the command bus.
 
 pub mod change;
+pub mod command;
 pub mod geometry;
+pub mod history;
+pub mod placement;
+pub mod project;
 pub mod schematic;
 
 #[test]

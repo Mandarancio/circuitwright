@@ -153,11 +153,12 @@
         "cargo xtask test passes"
       ],
       "priority": 8,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-007"
-      ]
+      ],
+      "completionNotes": "Completed by agent"
     },
     {
       "id": "US-009",
@@ -172,11 +173,12 @@
         "cargo xtask test passes"
       ],
       "priority": 9,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-004"
-      ]
+      ],
+      "completionNotes": "Completed by agent"
     },
     {
       "id": "US-010",
@@ -191,11 +193,12 @@
         "cargo xtask test passes"
       ],
       "priority": 10,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-009"
-      ]
+      ],
+      "completionNotes": "Completed by agent"
     },
     {
       "id": "US-011",
@@ -210,12 +213,13 @@
         "cargo xtask test passes"
       ],
       "priority": 11,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-010",
         "US-005"
-      ]
+      ],
+      "completionNotes": "Completed by agent"
     },
     {
       "id": "US-012",
@@ -231,11 +235,12 @@
         "Command-layer integration test covers the action each keybinding dispatches to"
       ],
       "priority": 12,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-001"
-      ]
+      ],
+      "completionNotes": "Completed by agent"
     },
     {
       "id": "US-013",
@@ -252,11 +257,12 @@
         "Command-layer integration test covers the action each keybinding dispatches to"
       ],
       "priority": 13,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-012"
-      ]
+      ],
+      "completionNotes": "Completed by agent"
     },
     {
       "id": "US-014",
@@ -272,11 +278,12 @@
         "Command-layer integration test covers the action each keybinding dispatches to"
       ],
       "priority": 14,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-012"
-      ]
+      ],
+      "completionNotes": "Completed by agent"
     },
     {
       "id": "US-015",
@@ -291,11 +298,12 @@
         "cargo xtask test passes"
       ],
       "priority": 15,
-      "passes": false,
+      "passes": true,
       "notes": "",
       "dependsOn": [
         "US-003"
-      ]
+      ],
+      "completionNotes": "Completed by agent"
     },
     {
       "id": "US-016",
@@ -312,8 +320,8 @@
         "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 16,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Rendering fixed: text galley size is points, drawing extent mm - divide by scale before corner(). Empty fields skipped (drawing.rs filter). Overlap-aware bareness check in view test. Full workspace green.",
       "dependsOn": [
         "US-006",
         "US-014"
@@ -332,8 +340,8 @@
         "cargo xtask test passes"
       ],
       "priority": 17,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "elec-core/src/placement.rs: place/move_item/rotate/mirror/delete builders, one change set each; Grid::snap (2.54mm default) in geometry.rs; quarter turns exact; mirror toggles the symbol flag per axis. 70 lib tests green, clippy/fmt/test all pass.",
       "dependsOn": [
         "US-005",
         "US-006"
@@ -398,8 +406,8 @@
         "cargo xtask test passes"
       ],
       "priority": 20,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "elec-netlist/src/lib.rs resolve(): union-find over quantized points; wire polylines, junctions and placed library pins (rotated/mirrored via placement transform) join; endpoint-on-wire merges nets; crossing wires stay separate; lone pins reported unconnected. 7 tests green.",
       "dependsOn": [
         "US-007"
       ]
@@ -698,8 +706,8 @@
         "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 35,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "elec-core/src/history.rs: History{undo,redo} with apply/undo/redo and proptest that 100 random change sets undo to the original; elec-app shell holds history, apply_change() records+redraws; keys u/U in the default schematic keymap; Scene::Edited renders a moved symbol; command-layer integration test (tests/shell.rs) covers apply/undo/redo through the keys. cargo xtask fmt/clippy/test green.",
       "dependsOn": [
         "US-018"
       ]
@@ -1992,6 +2000,6 @@
     }
   ],
   "metadata": {
-    "updatedAt": "2026-11-28T18:26:52.503Z"
+    "updatedAt": "2026-12-09T21:54:51.014Z"
   }
 }
