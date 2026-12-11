@@ -32,6 +32,9 @@ const TEXT_FLOOR: f32 = 2.0;
 /// shows.
 const LINE_FLOOR: f32 = 1.0;
 
+/// The colour of a selected element's outline.
+const SELECT: Color32 = Color32::from_rgb(255, 176, 0);
+
 /// Draws one frame of `shell`: the status line, the canvas and, over them,
 /// the palette or the help overlay.
 ///
@@ -90,8 +93,54 @@ fn canvas(shell: &mut Shell, ctx: &egui::Context) {
                 let delta = response.drag_delta();
                 shell.pan([delta.x, delta.y]);
             }
+            select(shell, ui, &response, rect);
             paint(shell, ui, rect);
         });
+}
+
+/// Selects with the left mouse over the canvas: a click picks the topmost
+/// item under the pointer, `Shift` adds to what is already selected, and a
+/// drag with `Shift` held selects what its box covers. A click that hits
+/// nothing clears the selection.
+fn select(shell: &mut Shell, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
+    if !response.hovered() || shell.mode() != Mode::Normal {
+        return;
+    }
+    let shift = ui.input(|input| input.modifiers.shift);
+    if response.clicked() {
+        let local = ui.input(|input| {
+            input
+                .pointer
+                .latest_pos()
+                .map(|pos| [pos.x - rect.left(), pos.y - rect.top()])
+        });
+        if let Some(local) = local {
+            match shell.hit(local) {
+                Some(hit) => shell.select(hit.item, shift),
+                None => shell.clear_selection(),
+            }
+        }
+    } else if shift && response.dragged() {
+        // A drag with `Shift` is a box selection: the two corners, through
+        // the viewport as a document box.
+        let corners =
+            ui.input(
+                |input| match (input.pointer.press_origin(), input.pointer.latest_pos()) {
+                    (Some(from), Some(to)) => {
+                        Some((from - rect.min.to_vec2(), to - rect.min.to_vec2()))
+                    }
+                    _ => None,
+                },
+            );
+        if let Some((from, to)) = corners {
+            let view = shell.viewport();
+            let canvas = shell.canvas();
+            let a = view.to_document([from.x, from.y], canvas);
+            let b = view.to_document([to.x, to.y], canvas);
+            let bounds = crate::viewport::Bounds::spanning(a, b);
+            shell.box_select(bounds, true);
+        }
+    }
 }
 
 /// Zooms by the wheel's turns over the canvas, about the pointer.
@@ -131,8 +180,9 @@ fn paint(shell: &Shell, ui: &egui::Ui, rect: egui::Rect) {
         let [x, y] = view.to_canvas(point, canvas);
         egui::pos2(rect.left() + x, rect.top() + y)
     };
+    let selection = shell.selection();
     for element in shell.visible() {
-        let ink = colour(element.ink);
+        let ink = colour(element.ink, selection.contains(&element.item));
         for primitive in &element.primitives {
             match primitive {
                 Primitive::Path {
@@ -234,8 +284,12 @@ fn fill_colour(fill: Option<Fill>) -> Color32 {
     }
 }
 
-/// The colour of an element's ink, as KiCad's dark sheet has them.
-fn colour(ink: Ink) -> Color32 {
+/// The colour of an element's ink, as KiCad's dark sheet has them; a
+/// selected element is drawn in the selection's colour instead.
+fn colour(ink: Ink, selected: bool) -> Color32 {
+    if selected {
+        return SELECT;
+    }
     match ink {
         Ink::Wire | Ink::Junction => Color32::from_rgb(0, 200, 0),
         Ink::Bus => Color32::from_rgb(72, 128, 255),
@@ -822,9 +876,9 @@ mod tests {
             Ink::Text,
         ];
         for ink in inks {
-            let [r, g, b, _] = colour(ink).to_array().map(i32::from);
+            let [r, g, b, _] = colour(ink, false).to_array().map(i32::from);
             assert!(r + g + b > 150, "{ink:?} is too dark to see");
-            assert_ne!(colour(ink), SHEET, "{ink:?}");
+            assert_ne!(colour(ink, false), SHEET, "{ink:?}");
         }
         // The kinds of label are told apart by colour.
         let kinds = [
@@ -835,8 +889,15 @@ mod tests {
         ];
         for (i, kind) in kinds.iter().enumerate() {
             for other in &kinds[i + 1..] {
-                assert_ne!(colour(Ink::Label(*kind)), colour(Ink::Label(*other)));
+                assert_ne!(
+                    colour(Ink::Label(*kind), false),
+                    colour(Ink::Label(*other), false)
+                );
             }
         }
+        // A selected element is drawn in the selection's colour, not its
+        // ink's: the ink decides nothing while selected.
+        assert_eq!(colour(Ink::Wire, true), SELECT);
+        assert_eq!(colour(Ink::Label(LabelKind::Power), true), SELECT);
     }
 }

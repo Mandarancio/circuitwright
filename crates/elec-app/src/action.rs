@@ -39,6 +39,18 @@ pub enum Action {
     Undo,
     /// Redoes the most recently undone change set.
     Redo,
+    /// Selects every item on the sheet.
+    SelectAll,
+    /// Clears the selection.
+    ClearSelection,
+    /// Starts a box selection at the pointer's sheet position.
+    BoxSelectStart,
+    /// Ends the box selection under the pointer's sheet position.
+    BoxSelectEnd,
+    /// Restores the newest autosave over the sheet in memory.
+    Recover,
+    /// Drops the offered autosave, keeping what is on disk.
+    DiscardRecovery,
     /// Closes the application.
     Quit,
 }
@@ -66,6 +78,12 @@ impl Action {
         Action::ZoomFit,
         Action::Undo,
         Action::Redo,
+        Action::SelectAll,
+        Action::ClearSelection,
+        Action::BoxSelectStart,
+        Action::BoxSelectEnd,
+        Action::Recover,
+        Action::DiscardRecovery,
         Action::Quit,
     ];
 
@@ -90,6 +108,12 @@ impl Action {
             Self::ZoomFit => "canvas.zoom_fit",
             Self::Undo => "edit.undo",
             Self::Redo => "edit.redo",
+            Self::SelectAll => "select.all",
+            Self::ClearSelection => "select.clear",
+            Self::BoxSelectStart => "select.box_start",
+            Self::BoxSelectEnd => "select.box_end",
+            Self::Recover => "autosave.recover",
+            Self::DiscardRecovery => "autosave.discard",
             Self::Quit => "app.quit",
         }
     }
@@ -124,6 +148,12 @@ impl Action {
             Self::ZoomFit => "fit the drawing in the canvas",
             Self::Undo => "undo the last edit",
             Self::Redo => "redo the last undone edit",
+            Self::SelectAll => "select every item",
+            Self::ClearSelection => "clear the selection",
+            Self::BoxSelectStart => "start a box selection",
+            Self::BoxSelectEnd => "end a box selection",
+            Self::Recover => "restore the newest autosave",
+            Self::DiscardRecovery => "drop the offered autosave",
             Self::Quit => "quit",
         }
     }
@@ -139,6 +169,17 @@ impl Action {
             ),
             (Action::Undo, "Undo", "undo the last edit"),
             (Action::Redo, "Redo", "redo the last undone edit"),
+            (Action::SelectAll, "Select all", "select every item"),
+            (
+                Action::Recover,
+                "Recover autosave",
+                "restore the newest autosave",
+            ),
+            (
+                Action::DiscardRecovery,
+                "Discard autosave",
+                "keep the sheet on disk",
+            ),
             (Action::Quit, "Quit", "close the application"),
         ]
     }

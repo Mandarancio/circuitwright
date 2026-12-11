@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use elec_core::geometry::{Millimetres, Mirror, Point};
-use elec_core::schematic::{Item, Schematic, SymbolInstance, Wire};
+use elec_core::schematic::{Item, Label, LabelKind, Schematic, SymbolInstance, Wire};
 use elec_kicad::sch::{LibPin, LibSymbol};
 use uuid::Uuid;
 
@@ -37,6 +37,38 @@ pub struct Net {
     /// The symbol pins in the net, as `(symbol, pin number)` pairs in
     /// document order.
     pub pins: Vec<PinRef>,
+    /// The net's name, after the KiCad naming priority below. Empty when no
+    /// label names the net.
+    pub name: String,
+}
+
+/// The KiCad net-naming priority: a global or power label names the net
+/// outright; a local label names every net on the sheet it is on; otherwise
+/// KiCad auto-generates a name from the first net's items.
+///
+/// Priority within one class follows KiCad: global labels win over power
+/// labels, which win over local labels; the first label in document order
+/// wins within a class.
+fn net_name(labels: &[&Label]) -> String {
+    let best = labels
+        .iter()
+        .filter(|label| label.kind != LabelKind::Hierarchical)
+        .min_by_key(|label| match label.kind {
+            LabelKind::Global => 0,
+            LabelKind::Power => 1,
+            LabelKind::Local => 2,
+            LabelKind::Hierarchical => 3,
+        });
+    best.map(|label| label.text.clone()).unwrap_or_default()
+}
+
+/// A KiCad auto-generated net name for a net no label names: the first item
+/// UUID's first segment, as KiCad derives names from item references.
+fn auto_name(items: &[Uuid]) -> String {
+    items
+        .first()
+        .map(|uuid| uuid.to_string())
+        .unwrap_or_default()
 }
 
 /// A symbol pin, identified by its symbol and number.
@@ -80,6 +112,13 @@ pub fn resolve(document: &Schematic, library: &[LibSymbol]) -> Netlist {
             }
             Item::Junction(junction) => {
                 let id = node(&mut union, &mut nodes, junction.at);
+                union.touch(id);
+            }
+            Item::Label(label) => {
+                // A label's point is a node so the label attaches to the net
+                // it sits on, whether it sits at a wire endpoint or on a
+                // wire segment.
+                let id = node(&mut union, &mut nodes, label.at);
                 union.touch(id);
             }
             Item::Symbol(symbol) => {
@@ -127,6 +166,29 @@ pub fn resolve(document: &Schematic, library: &[LibSymbol]) -> Netlist {
         }
     }
 
+    // A label sitting on a wire's segment, not at an endpoint, joins that
+    // wire's net.
+    let labels: Vec<&Label> = document
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Label(label) => Some(label),
+            _ => None,
+        })
+        .collect();
+    for label in &labels {
+        for wire in &wires {
+            for pair in wire.points.windows(2) {
+                if on_segment(label.at, pair[0], pair[1]) {
+                    let from = node(&mut union, &mut nodes, label.at);
+                    let to = node(&mut union, &mut nodes, pair[0]);
+                    union.union(from, to);
+                    break;
+                }
+            }
+        }
+    }
+
     collect(document, library, &union, &nodes)
 }
 
@@ -139,6 +201,8 @@ fn collect(
     nodes: &BTreeMap<Key, Uuid>,
 ) -> Netlist {
     let mut nets: Vec<Net> = Vec::new();
+    let mut net_roots: Vec<Uuid> = Vec::new();
+    let mut labels_of: BTreeMap<Uuid, Vec<&Label>> = BTreeMap::new();
     let mut index_of: BTreeMap<Uuid, usize> = BTreeMap::new();
 
     // Assign every payload to its net, in document order.
@@ -153,7 +217,9 @@ fn collect(
                     nets.push(Net {
                         items: Vec::new(),
                         pins: Vec::new(),
+                        name: String::new(),
                     });
+                    net_roots.push(root);
                     nets.len() - 1
                 });
                 nets[index].items.push(wire.uuid);
@@ -167,10 +233,21 @@ fn collect(
                     nets.push(Net {
                         items: Vec::new(),
                         pins: Vec::new(),
+                        name: String::new(),
                     });
+                    net_roots.push(root);
                     nets.len() - 1
                 });
                 nets[index].items.push(junction.uuid);
+            }
+            Item::Label(label) => {
+                // A label names the net of the point it sits on, when that
+                // point is a node of some net.
+                let Some(&node) = nodes.get(&key_of(label.at)) else {
+                    continue;
+                };
+                let root = union.root_of(node);
+                labels_of.entry(root).or_default().push(label);
             }
             _ => {}
         }
@@ -206,6 +283,17 @@ fn collect(
                 number: pin.number.clone(),
             });
         }
+    }
+
+    // Name each net: labels first, then a KiCad-style auto-generated name.
+    for (index, net) in nets.iter_mut().enumerate() {
+        let root = net_roots[index];
+        let name = net_name(labels_of.get(&root).map(Vec::as_slice).unwrap_or(&[]));
+        net.name = if name.is_empty() {
+            auto_name(&net.items)
+        } else {
+            name
+        };
     }
 
     Netlist { nets, unconnected }
@@ -507,5 +595,66 @@ mod tests {
         let list = resolve(&document, &[resistor()]);
         assert_eq!(list.nets.len(), 1);
         assert_eq!(list.nets[0].pins.len(), 2);
+    }
+
+    fn label(kind: LabelKind, text: &str, at: Point) -> Item {
+        Item::Label(Label::new(kind, text, at, Degrees(0.0)))
+    }
+
+    #[test]
+    fn a_local_label_names_its_net() {
+        let mut document = Schematic::new("test");
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        document
+            .items
+            .push(label(LabelKind::Local, "VOUT", at(2.54, 0.0)));
+        let list = resolve(&document, &[]);
+        assert_eq!(list.nets.len(), 1);
+        assert_eq!(list.nets[0].name, "VOUT");
+    }
+
+    #[test]
+    fn a_power_label_names_its_net() {
+        let mut document = Schematic::new("test");
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        document
+            .items
+            .push(label(LabelKind::Power, "+3V3", at(2.54, 0.0)));
+        let list = resolve(&document, &[]);
+        assert_eq!(list.nets[0].name, "+3V3");
+    }
+
+    #[test]
+    fn a_global_label_beats_a_local_label_on_the_same_net() {
+        let mut document = Schematic::new("test");
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        document
+            .items
+            .push(label(LabelKind::Local, "VOUT", at(0.0, 0.0)));
+        document
+            .items
+            .push(label(LabelKind::Global, "DATA", at(5.08, 0.0)));
+        let list = resolve(&document, &[]);
+        assert_eq!(list.nets[0].name, "DATA");
+    }
+
+    #[test]
+    fn an_unnamed_net_gets_an_auto_generated_name() {
+        let mut document = Schematic::new("test");
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        let list = resolve(&document, &[]);
+        assert!(!list.nets[0].name.is_empty());
+        assert_ne!(list.nets[0].name, "VOUT");
+    }
+
+    #[test]
+    fn a_label_on_a_point_with_no_wire_is_ignored() {
+        let mut document = Schematic::new("test");
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        document
+            .items
+            .push(label(LabelKind::Local, "GHOST", at(50.0, 50.0)));
+        let list = resolve(&document, &[]);
+        assert_ne!(list.nets[0].name, "GHOST");
     }
 }

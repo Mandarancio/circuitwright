@@ -424,8 +424,8 @@
         "cargo xtask test passes"
       ],
       "priority": 21,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Net naming: KiCad priority (global > power > local), labels touch-only graph nodes, auto names from first UUID. 12 elec-netlist tests.",
       "dependsOn": [
         "US-020"
       ]
@@ -604,8 +604,8 @@
         "cargo xtask test passes"
       ],
       "priority": 30,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Selection: HashSet<Uuid>, click/shift-click/box-select in view, SELECT amber, SelectAll/ClearSelection actions, keymap a/Esc. All elec-app tests green.",
       "dependsOn": [
         "US-016"
       ]
@@ -644,8 +644,8 @@
         "cargo xtask test passes"
       ],
       "priority": 32,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "ERC wrapper: run() shells kicad-cli sch erc --format json --severity-all; parse() testable without kicad-cli. Fixture test builds a bad schematic via SchematicFile.",
       "dependsOn": [
         "US-008"
       ]
@@ -725,8 +725,8 @@
         "cargo xtask test passes"
       ],
       "priority": 36,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Autosave every 60s to .elec/autosave/ (autosave.kicad_sch + saved_at.toml); reopening offers recovery via palette (r/R actions, pending_recovery); recovery restores the document. Shell-level test added.",
       "dependsOn": [
         "US-035"
       ]
@@ -2000,6 +2000,6 @@
     }
   ],
   "metadata": {
-    "updatedAt": "2026-12-09T21:54:51.014Z"
+    "updatedAt": "2026-12-11T00:00:00.000Z"
   }
 }

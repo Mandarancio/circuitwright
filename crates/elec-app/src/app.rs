@@ -19,22 +19,51 @@ pub fn run(title: String, shell: Shell) -> eframe::Result {
             .with_inner_size(INNER_SIZE),
         ..Default::default()
     };
-    eframe::run_native(&title, options, Box::new(|_cc| Ok(Box::new(App { shell }))))
+    eframe::run_native(
+        &title,
+        options,
+        Box::new(|_cc| {
+            Ok(Box::new(App {
+                shell,
+                last_autosave: None,
+            }))
+        }),
+    )
 }
 
 /// The window: a canvas, a status line and, over them, the palette or help.
 struct App {
     shell: Shell,
+    /// Window time of the last autosave, so frames in between do nothing.
+    last_autosave: Option<f64>,
 }
+
+/// How long the window waits between two autosaves, in seconds.
+const AUTOSAVE_PERIOD: f64 = 60.0;
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.autosave(ctx);
         self.keys(ctx);
         ui(&mut self.shell, ctx);
     }
 }
 
 impl App {
+    /// Autosaves the shell every [`AUTOSAVE_PERIOD`] of window time, a
+    /// save at most, the last one remembered so frames in between do
+    /// nothing.
+    fn autosave(&mut self, ctx: &egui::Context) {
+        let time = ctx.input(|i| i.time);
+        if self
+            .last_autosave
+            .is_none_or(|last| time - last >= AUTOSAVE_PERIOD)
+        {
+            self.shell.autosave_tick(elec_app::autosave::now());
+            self.last_autosave = Some(time);
+        }
+    }
+
     /// Feeds every key press of this frame to the shell.
     fn keys(&mut self, ctx: &egui::Context) {
         let events: Vec<Event> = ctx.input(|i| i.events.clone());

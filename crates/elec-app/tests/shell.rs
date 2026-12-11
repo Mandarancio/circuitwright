@@ -25,10 +25,29 @@ impl Scratch {
         &self.0
     }
 
-    /// Creates `robot.kicad_pro` with its root sheet and sidecar inside.
+    /// Creates `robot.kicad_pro` with its root sheet and sidecar inside,
+    /// and one symbol on the sheet so the shell's canvas is not empty.
     fn init_project(&self) -> PathBuf {
-        files::init(&self.0.join("robot.kicad_pro").to_string_lossy()).unwrap();
-        self.0.join("robot.kicad_pro")
+        let pro = files::init(&self.0.join("robot.kicad_pro").to_string_lossy()).unwrap();
+        let sch = self.0.join("robot.kicad_sch");
+        let mut file =
+            elec_kicad::sch::read_schematic(&std::fs::read_to_string(&sch).unwrap()).unwrap();
+        let symbol = elec_core::schematic::SymbolInstance::new(
+            "Device:R",
+            elec_core::geometry::Placement {
+                position: elec_core::geometry::Point {
+                    x: elec_core::geometry::Millimetres(60.0),
+                    y: elec_core::geometry::Millimetres(50.0),
+                },
+                rotation: elec_core::geometry::Degrees(0.0),
+                mirror: None,
+            },
+        );
+        file.document
+            .items
+            .push(elec_core::schematic::Item::Symbol(symbol));
+        std::fs::write(&sch, elec_kicad::sch::write_schematic(&file)).unwrap();
+        pro.kicad_pro
     }
 }
 
@@ -118,6 +137,8 @@ fn effect(shell: &Shell, action: Action) -> &'static str {
         Action::Close if shell.mode() == Mode::Normal => "closed",
         Action::ShowBoards if shell.status() == "no boards" => "boards shown",
         Action::Undo | Action::Redo => "history changed",
+        Action::SelectAll if !shell.selection().is_empty() => "everything selected",
+        Action::ClearSelection if shell.selection().is_empty() => "nothing selected",
         Action::PanLeft
         | Action::PanDown
         | Action::PanUp
@@ -139,6 +160,10 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
         for binding in elec_app::keymap::Keymap::default().bindings(context) {
             let mut shell = launch(&[scratch.path().to_str().unwrap()]);
             shell.set_context(context);
+            // A selected item, so the selection actions have something to
+            // select and clear: the scratch sheet is empty.
+            let one = uuid::Uuid::new_v4();
+            shell.select(one, false);
             let before = shell.viewport();
             assert_eq!(
                 shell.key(binding.key),
@@ -153,6 +178,10 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
                 Action::ToggleHelp => "help opened",
                 Action::ShowBoards => "boards shown",
                 Action::Undo | Action::Redo => "history changed",
+                Action::SelectAll => "everything selected",
+                Action::ClearSelection => "nothing selected",
+                Action::BoxSelectStart | Action::BoxSelectEnd => "nothing",
+                Action::Recover | Action::DiscardRecovery => "nothing",
                 Action::PanLeft
                 | Action::PanDown
                 | Action::PanUp
@@ -209,7 +238,7 @@ fn every_keybinding_dispatches_its_action_on_an_opened_project() {
                 );
             }
             Action::PaletteDown => assert!(shell.is_selected(1)),
-            Action::PaletteUp => assert!(shell.is_selected(4), "wraps to the last entry"),
+            Action::PaletteUp => assert!(shell.is_selected(7), "wraps to the last entry"),
             Action::PaletteRun => {
                 assert_eq!(shell.mode(), Mode::Normal);
                 assert_eq!(shell.status(), "no boards", "runs the first entry, Boards");

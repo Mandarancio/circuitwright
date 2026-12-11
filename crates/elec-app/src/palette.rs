@@ -130,7 +130,19 @@ mod tests {
 
     #[test]
     fn an_empty_query_lists_every_entry_in_order() {
-        assert_eq!(labels(""), ["Boards", "Help", "Undo", "Redo", "Quit"]);
+        assert_eq!(
+            labels(""),
+            [
+                "Boards",
+                "Help",
+                "Undo",
+                "Redo",
+                "Select all",
+                "Recover autosave",
+                "Discard autosave",
+                "Quit"
+            ]
+        );
     }
 
     #[test]
@@ -172,6 +184,12 @@ mod tests {
         assert_eq!(palette.selection(), Some(Action::Undo));
         palette.down();
         assert_eq!(palette.selection(), Some(Action::Redo));
+        palette.down();
+        assert_eq!(palette.selection(), Some(Action::SelectAll));
+        palette.down();
+        assert_eq!(palette.selection(), Some(Action::Recover));
+        palette.down();
+        assert_eq!(palette.selection(), Some(Action::DiscardRecovery));
         palette.down();
         assert_eq!(palette.selection(), Some(Action::Quit));
         palette.down();

@@ -96,8 +96,12 @@ pub const DEFAULT: &str = r#"[global]
     "f" = "canvas.zoom_fit"
     "u" = "edit.undo"
     "U" = "edit.redo"
+    "a" = "select.all"
+    "Escape" = "select.clear"
+    "r" = "autosave.recover"
+    "R" = "autosave.discard"
 
-    [pcb]
+[pcb]
     "b" = "project.show_boards"
 
 [plotter]

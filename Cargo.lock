@@ -661,6 +661,7 @@ name = "elec-kicad"
 version = "0.1.0"
 dependencies = [
  "elec-core",
+ "serde",
  "serde_json",
  "toml",
  "uuid",

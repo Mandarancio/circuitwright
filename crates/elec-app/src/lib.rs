@@ -11,6 +11,7 @@
 //! with egui and [`render`] draws that off-screen, to a PNG.
 
 pub mod action;
+pub mod autosave;
 pub mod drawing;
 pub mod key;
 pub mod keymap;

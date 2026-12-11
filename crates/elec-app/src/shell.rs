@@ -134,6 +134,15 @@ pub struct Shell {
     palette: Palette,
     /// The undo and redo stacks of the root sheet's document.
     history: elec_core::history::History,
+    /// The selected items, by UUID. Empty until something is selected.
+    selection: std::collections::HashSet<uuid::Uuid>,
+    /// When the shell last saved itself, in Unix seconds; `None` before the
+    /// first save.
+    last_autosave: Option<u64>,
+    /// The autosave offered at open, when one was newer than the sheet on
+    /// disk.
+    pending_recovery: Option<crate::autosave::Recovery>,
+    /// The one-line status, shown at the bottom of the window.
     status: String,
     quit: bool,
 }
@@ -156,6 +165,20 @@ impl Shell {
             status.push_str(&format!("; cannot read {}: {error}", file_name(&project)));
         }
         let drawing = Drawing::new(&sheet.file.document, &sheet.file.lib_symbols);
+        // An autosave newer than the sheet on disk is offered for recovery.
+        let sheet_mtime = std::fs::metadata(&project.root_schematic)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let pending_recovery = crate::autosave::load(&project)
+            .ok()
+            .flatten()
+            .filter(|recovery| crate::autosave::is_newer(recovery, sheet_mtime));
+        if pending_recovery.is_some() {
+            status.push_str("; autosave available: Esc to open the palette");
+        }
         Self {
             project,
             sheet,
@@ -169,6 +192,9 @@ impl Shell {
             help_for: Mode::Normal,
             palette: Palette::default(),
             history: elec_core::history::History::new(),
+            selection: std::collections::HashSet::new(),
+            last_autosave: None,
+            pending_recovery,
             status,
             quit: false,
         }
@@ -197,6 +223,102 @@ impl Shell {
     /// The undo and redo stacks of the root sheet's document.
     pub fn history(&self) -> &elec_core::history::History {
         &self.history
+    }
+
+    /// The autosave offered at open, when the shell opened onto one.
+    pub fn pending_recovery(&self) -> Option<&crate::autosave::Recovery> {
+        self.pending_recovery.as_ref()
+    }
+
+    /// Takes up the offered autosave: the sheet becomes the autosaved one,
+    /// the offer is gone, and the canvas redraws.
+    pub fn recover(&mut self) {
+        let Some(recovery) = self.pending_recovery.take() else {
+            return;
+        };
+        self.sheet = crate::sheet::Sheet {
+            file: recovery.file,
+            error: None,
+        };
+        self.drawing = Drawing::new(&self.sheet.file.document, &self.sheet.file.lib_symbols);
+        self.history = elec_core::history::History::new();
+        self.selection.clear();
+        self.fit_pending = true;
+        self.status = "recovered from autosave".to_string();
+    }
+
+    /// Drops the offered autosave: the sheet on disk is kept.
+    pub fn discard_recovery(&mut self) {
+        self.pending_recovery = None;
+    }
+
+    /// Saves the shell's sheet into the project's autosave directory, when
+    /// at least [`crate::autosave::AUTOSAVE_SECS`] have passed since the
+    /// last save, or none has been made yet. The time is the caller's, so a
+    /// test can drive it.
+    ///
+    /// Returns whether a save was written. A failure to write is kept in
+    /// the status line: the editor keeps working without an autosave.
+    pub fn autosave_tick(&mut self, now: u64) -> bool {
+        let due = match self.last_autosave {
+            Some(last) => now.saturating_sub(last) >= crate::autosave::AUTOSAVE_SECS,
+            None => true,
+        };
+        if !due {
+            return false;
+        }
+        match crate::autosave::save(&self.project, &self.sheet.file, now) {
+            Ok(()) => {
+                self.last_autosave = Some(now);
+                true
+            }
+            Err(error) => {
+                self.status = format!("autosave failed: {error}");
+                false
+            }
+        }
+    }
+
+    /// The selected items, by UUID, in no particular order.
+    pub fn selection(&self) -> &std::collections::HashSet<uuid::Uuid> {
+        &self.selection
+    }
+
+    /// Selects one item; `extend` keeps what is already selected, as `Shift`
+    /// does.
+    pub fn select(&mut self, item: uuid::Uuid, extend: bool) {
+        if extend {
+            self.selection.insert(item);
+        } else {
+            self.selection.clear();
+            self.selection.insert(item);
+        }
+    }
+
+    /// Selects every item whose element's bounds intersect `bounds`.
+    /// `extend` keeps what is already selected, as `Shift` does.
+    pub fn box_select(&mut self, bounds: crate::viewport::Bounds, extend: bool) {
+        if !extend {
+            self.selection.clear();
+        }
+        for element in self.drawing.elements() {
+            if bounds.intersects(element.bounds) {
+                self.selection.insert(element.item);
+            }
+        }
+    }
+
+    /// Selects every item on the sheet.
+    pub fn select_all(&mut self) {
+        self.selection.clear();
+        for element in self.drawing.elements() {
+            self.selection.insert(element.item);
+        }
+    }
+
+    /// Clears the selection.
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
     }
 
     /// Applies `change` to the root sheet's document through the command
@@ -420,6 +542,16 @@ impl Shell {
                 self.redraw();
             }
             Action::Quit => self.quit = true,
+            Action::SelectAll => self.select_all(),
+            Action::ClearSelection => self.clear_selection(),
+            Action::Recover => self.recover(),
+            Action::DiscardRecovery => self.discard_recovery(),
+            Action::BoxSelectStart => {
+                // The view drives box selection with the pointer; a key
+                // binding alone only clears, the box having no start.
+                self.clear_selection();
+            }
+            Action::BoxSelectEnd => {}
         }
     }
 
@@ -513,8 +645,8 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "+", "-", "=", "U", "b", "f", "h", "j", "k", "l", "u", "↑", "↓", "←", "→", ":",
-                "?", "q", "Ctrl+K", "Ctrl+Q", "Esc", "?"
+                "+", "-", "=", "R", "U", "a", "b", "f", "h", "j", "k", "l", "r", "u", "Esc", "↑",
+                "↓", "←", "→", ":", "?", "q", "Ctrl+K", "Ctrl+Q", "Esc", "?"
             ]
         );
 
@@ -537,7 +669,7 @@ mod tests {
         assert_eq!(shell.status(), "robot: boards: main, panel");
 
         shell.key(Key::Ctrl('k'));
-        assert_eq!(shell.palette_matches().len(), 5);
+        assert_eq!(shell.palette_matches().len(), 8);
         assert_eq!(
             press(
                 &mut shell,
@@ -592,10 +724,10 @@ mod tests {
 
         shell.key(Key::Escape);
         shell.key(Key::Ctrl('k'));
-        shell.key(Key::ArrowDown);
-        shell.key(Key::ArrowDown);
-        shell.key(Key::ArrowDown);
-        shell.key(Key::ArrowDown);
+        // Select all, then Quit.
+        for _ in 0..7 {
+            shell.key(Key::ArrowDown);
+        }
         shell.key(Key::Enter);
         assert!(shell.wants_quit());
     }
@@ -986,5 +1118,46 @@ mod tests {
         elec_core::command::add_board(&mut shell.project, "main", vec![]).unwrap();
         assert_eq!(shell.key(Key::Char('z')), Some(Action::ShowBoards));
         assert_eq!(shell.status(), "boards: main");
+    }
+
+    #[test]
+    fn recovery_restores_the_autosaved_document() {
+        let dir = std::env::temp_dir().join(format!("elec-shell-recover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = elec_core::project::Project::new(
+            dir.join("robot.kicad_pro").to_string_lossy().into_owned(),
+        );
+
+        // An autosave with one symbol, and a sheet on disk without one.
+        let mut file = crate::sheet::Sheet::empty();
+        file.file
+            .document
+            .items
+            .push(elec_core::schematic::Item::Symbol(
+                elec_core::schematic::SymbolInstance::new(
+                    "Device:R",
+                    elec_core::geometry::Placement {
+                        position: point(0.0, 0.0),
+                        rotation: elec_core::geometry::Degrees(0.0),
+                        mirror: None,
+                    },
+                ),
+            ));
+        crate::autosave::save(&project, &file.file, 500).unwrap();
+
+        // Opening the project offers the autosave for recovery.
+        let mut shell = Shell::new(project);
+        assert!(
+            shell.pending_recovery().is_some(),
+            "an autosave was offered"
+        );
+
+        // Recovery restores the autosaved document over the empty disk sheet.
+        shell.recover();
+        assert_eq!(shell.sheet().file.document.items.len(), 1);
+        assert_eq!(shell.status(), "recovered from autosave");
+        assert!(shell.pending_recovery().is_none());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
