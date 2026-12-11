@@ -23,7 +23,17 @@ pub enum Scene {
     Zoomed,
     /// The canvas after a symbol was moved, showing the changed drawing.
     Edited,
+    /// The symbol chooser over the sheet, filtered to a query.
+    Chooser,
 }
+
+/// The scene that types into the symbol chooser.
+const CHOOSER_QUERY: &str = "R";
+
+/// The `Device:R` library symbol embedded in the chooser scene's sheet: a
+/// fresh project has an empty library index, so the chooser has nothing to
+/// search until one symbol is embedded.
+const CHOOSER_LIB: &str = "(symbol \"Device:R\" (pin passive line (at 0 0 0) (length 2.54) (name \"~\" (effects (font (size 1 1)))) (number \"1\" (effects (font (size 1 1))))) (symbol \"R_0_1\" (rectangle (start -1.27 2.54) (end 1.27 -2.54) (stroke (width 0) (type default)) (fill (type none)))))";
 
 /// The scene that types into the palette.
 const QUERY: &str = "bo";
@@ -37,6 +47,7 @@ impl Scene {
         Scene::Help,
         Scene::Zoomed,
         Scene::Edited,
+        Scene::Chooser,
     ];
 
     /// How the scene is named on the command line.
@@ -48,6 +59,7 @@ impl Scene {
             Self::Help => "help",
             Self::Zoomed => "zoomed",
             Self::Edited => "edited",
+            Self::Chooser => "chooser",
         }
     }
 
@@ -60,6 +72,7 @@ impl Scene {
             Self::Help => "the help overlay over the schematic",
             Self::Zoomed => "the canvas zoomed in three steps and panned",
             Self::Edited => "the canvas after a symbol was moved",
+            Self::Chooser => "the symbol chooser over the sheet, filtered to a query",
         }
     }
 
@@ -133,6 +146,22 @@ impl Scene {
                     )
                     .expect("the document's first symbol is movable");
                     shell.apply_change(&changes);
+                }
+            }
+            Self::Chooser => {
+                // The scene is a fresh project with an empty library index;
+                // embed one symbol so the chooser has something to search.
+                let sheet = shell.sheet_mut();
+                let header = format!(
+                    "(kicad_sch (version {}) (generator \"x\") (uuid \"0f6a5b1e-0000-4000-8000-000000000010\") (lib_symbols {CHOOSER_LIB}))",
+                    elec_kicad::sch::KICAD10_VERSION
+                );
+                let mut parsed = elec_kicad::sch::read_schematic(&header)
+                    .expect("the embedded library symbol parses");
+                sheet.file.lib_symbols.push(parsed.lib_symbols.remove(0));
+                shell.run(Action::ChooseSymbol);
+                for c in CHOOSER_QUERY.chars() {
+                    shell.key(Key::Char(c));
                 }
             }
         }
@@ -278,5 +307,20 @@ mod tests {
             .map(|entry| entry.description)
             .collect();
         assert!(keys.contains(&"list the project's boards"), "{keys:?}");
+    }
+
+    #[test]
+    fn the_chooser_scene_shows_the_chooser_filtered_to_a_query() {
+        let (dir, project) = project();
+        let shell = Scene::Chooser.open(project);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(shell.mode(), Mode::SymbolChooser);
+        assert_eq!(shell.chooser_query(), CHOOSER_QUERY);
+        assert!(
+            shell.chooser().contains(&"Device:R".to_string()),
+            "chooser holds {:?}",
+            shell.chooser()
+        );
     }
 }

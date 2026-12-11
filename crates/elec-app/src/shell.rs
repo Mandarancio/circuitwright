@@ -113,6 +113,11 @@ pub fn overlay_bindings(mode: Mode) -> &'static [Binding] {
                 description: "close the symbol chooser",
             },
             Binding {
+                key: Key::Backspace,
+                action: Action::PaletteBackspace,
+                description: "delete a character",
+            },
+            Binding {
                 key: Key::ArrowDown,
                 action: Action::PaletteDown,
                 description: "next symbol",
@@ -253,6 +258,11 @@ impl Shell {
     /// The project's root sheet, as its file holds it.
     pub fn sheet(&self) -> &Sheet {
         &self.sheet
+    }
+
+    /// The project's root sheet, mutably, as its file holds it.
+    pub fn sheet_mut(&mut self) -> &mut Sheet {
+        &mut self.sheet
     }
 
     /// The sheet as it is drawn: what the canvas paints and hit-tests.
@@ -642,7 +652,7 @@ impl Shell {
     ///
     /// `None` when the key does nothing in the active mode.
     pub fn key(&mut self, key: Key) -> Option<Action> {
-        let action = if self.mode == Mode::Palette {
+        let action = if self.mode == Mode::Palette || self.mode == Mode::SymbolChooser {
             match key {
                 Key::Char(c) => Some(Action::PaletteType(c)),
                 _ => self.bound(key),

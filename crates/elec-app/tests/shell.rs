@@ -463,11 +463,25 @@ fn the_symbol_chooser_places_the_highlighted_symbol_on_enter() {
     assert_eq!(shell.mode(), Mode::SymbolChooser);
     // The chooser searches the library index; `Device:R` is in it.
     type_query(&mut shell, "R");
+    assert_eq!(
+        shell.chooser_query(),
+        "R",
+        "the typed query reached the chooser"
+    );
     assert!(
         shell.chooser().contains(&"Device:R".to_string()),
         "chooser holds {:?}",
         shell.chooser()
     );
+    // A query the library has no match for empties the list.
+    shell.key(Key::Char('z'));
+    assert!(
+        shell.chooser().is_empty(),
+        "chooser holds {:?}",
+        shell.chooser()
+    );
+    shell.key(Key::Backspace);
+    assert_eq!(shell.chooser_query(), "R");
     // Walk the highlight to `Device:R` if the sort put it elsewhere.
     while shell.chooser()[shell.chooser_index()] != "Device:R" {
         shell.key(Key::ArrowDown);

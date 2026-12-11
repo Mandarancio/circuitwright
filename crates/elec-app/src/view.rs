@@ -381,7 +381,7 @@ fn symbol_chooser(shell: &Shell, ctx: &egui::Context) {
                 }
             }
             ui.separator();
-            ui.weak("type filters · Enter places · ↑↓ walk · Esc closes");
+            ui.weak("type filters · ⌫ deletes · Enter places · ↑↓ walk · Esc closes");
         });
 }
 
