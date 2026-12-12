@@ -10,7 +10,7 @@ path = "src/main.rs"
 [dependencies]
 elec-core = { path = "../elec-core" }
 elec-kicad = { path = "../elec-kicad" }
+elec-netlist = { path = "../elec-netlist" }
 serde_json = "1"
-
-[dev-dependencies]
 uuid = "1"
+

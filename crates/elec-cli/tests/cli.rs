@@ -698,3 +698,176 @@ fn symbol_search_without_a_query_is_a_usage_error() {
         .run_with_kicad_config(&["symbol", "frobnicate", "Device:R"])
         .usage_error();
 }
+
+// ---------------------------------------------------------------------
+// netlist / nets / components
+
+/// The project's sheet replaced by the divider fixture, so the netlist
+/// commands have a sheet with real connectivity to resolve.
+fn scratch_with_divider_sheet() -> Scratch {
+    let scratch = scratch_init("robot");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../elec-kicad/fixtures/kicad-10/divider.kicad_sch");
+    std::fs::copy(fixture, scratch.path().join("robot.kicad_sch")).unwrap();
+    scratch
+}
+
+#[test]
+fn netlist_json_lists_the_resolved_nets_and_components() {
+    let scratch = scratch_with_divider_sheet();
+    let out = scratch.run(&["netlist"]).success();
+
+    assert_eq!(out["command"], "netlist");
+    // The JSON document names the project and carries the s-expression too.
+    assert_eq!(
+        out["project"]["kicad_pro"],
+        json!(scratch.path().join("robot.kicad_pro"))
+    );
+
+    // Both resistors are unconnected in the divider fixture, so every pin
+    // lands on its own net, named as KiCad names it.
+    let nets = out["nets"].as_array().unwrap();
+    assert_eq!(nets.len(), 4);
+    let names: Vec<&str> = nets
+        .iter()
+        .map(|net| net["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "unconnected-(R1-Pad1)",
+            "unconnected-(R1-Pad2)",
+            "unconnected-(R2-Pad1)",
+            "unconnected-(R2-Pad2)"
+        ]
+    );
+    assert_eq!(nets[0]["pins"][0]["reference"], "R1");
+    assert_eq!(nets[0]["pins"][0]["pin"], "1");
+
+    let components = out["components"].as_array().unwrap();
+    assert_eq!(components.len(), 2);
+    assert_eq!(components[0]["reference"], "R1");
+    assert_eq!(components[0]["value"], "10k");
+    assert_eq!(components[0]["lib_id"], "Device:R");
+    assert_eq!(components[0]["footprint"], "Resistor_SMD:R_0805_2012Metric");
+    assert_eq!(components[1]["reference"], "R2");
+    assert_eq!(components[1]["value"], "20k");
+
+    let unconnected = out["unconnected"].as_array().unwrap();
+    assert_eq!(unconnected.len(), 4);
+    assert_eq!(unconnected[0]["reference"], "R1");
+    assert_eq!(unconnected[0]["pin"], "1");
+
+    // The same s-expression the `sexpr` format writes is carried along.
+    let sexpr = out["sexpr"].as_str().unwrap();
+    assert!(sexpr.contains("(name \"unconnected-(R1-Pad1)\")"));
+    assert!(sexpr.contains("(ref \"R2\")"));
+}
+
+#[test]
+fn nets_lists_the_resolved_nets_with_their_pins() {
+    let scratch = scratch_with_divider_sheet();
+    let out = scratch.run(&["nets"]).success();
+
+    assert_eq!(out["command"], "nets");
+    let nets = out["nets"].as_array().unwrap();
+    assert_eq!(nets.len(), 4);
+    assert_eq!(nets[0]["name"], "unconnected-(R1-Pad1)");
+    assert_eq!(nets[0]["pins"], json!([{ "reference": "R1", "pin": "1" }]));
+    // Nets sort by name; every entry is one unconnected pin of the fixture.
+    for net in nets {
+        assert!(net["name"].as_str().unwrap().starts_with("unconnected-("));
+        assert_eq!(net["pins"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn components_lists_the_sheets_symbols() {
+    let scratch = scratch_with_divider_sheet();
+    let out = scratch.run(&["components"]).success();
+
+    assert_eq!(out["command"], "components");
+    let components = out["components"].as_array().unwrap();
+    assert_eq!(components.len(), 2);
+    assert_eq!(components[0]["reference"], "R1");
+    assert_eq!(components[0]["value"], "10k");
+    assert_eq!(components[0]["lib_id"], "Device:R");
+    assert_eq!(components[0]["footprint"], "Resistor_SMD:R_0805_2012Metric");
+    assert_eq!(components[0]["dnp"], false);
+    assert_eq!(components[0]["on_board"], true);
+    assert_eq!(components[1]["reference"], "R2");
+    assert_eq!(components[1]["value"], "20k");
+    assert_eq!(components[1]["footprint"], "");
+}
+
+#[test]
+fn netlist_sexpr_writes_the_kicad_document_shape() {
+    let scratch = scratch_with_divider_sheet();
+    let out = scratch.run(&["netlist", "--format", "sexpr"]).success();
+
+    assert_eq!(out["command"], "netlist");
+    assert_eq!(out["sheet"], json!(scratch.path().join("robot.kicad_sch")));
+    let sexpr = out["sexpr"].as_str().unwrap();
+    // The export opens with the version and design nodes, and every net the
+    // resolver reports is written as a `(net (name ...) (node ...))` pair.
+    assert!(sexpr.starts_with("(export\n\t(version \"E\")"));
+    assert!(sexpr.contains("(design"));
+    assert!(sexpr.contains("(source \"elecagent\")"));
+    assert!(sexpr.contains("(nets"));
+    assert!(sexpr.contains("(net\n\t\t\t(name \"unconnected-(R1-Pad1)\")"));
+    assert!(sexpr.contains("(node\n\t\t\t\t(ref \"R1\")\n\t\t\t\t(pin \"1\")"));
+    // The nets are the fixture's four unconnected pins.
+    assert_eq!(sexpr.matches("(net\n").count(), 4);
+    assert_eq!(sexpr.matches("(ref \"R1\")").count(), 2);
+    assert_eq!(sexpr.matches("(ref \"R2\")").count(), 2);
+}
+
+#[test]
+fn netlist_sexpr_nets_match_kicad_clis_own_export() {
+    // The parity tests already compare the resolver against `kicad-cli`
+    // over the fixture set; this check compares the CLI's own exported
+    // s-expression to the same ground truth, end to end.
+    let scratch = scratch_with_divider_sheet();
+    let out = scratch.run(&["netlist", "--format", "sexpr"]).success();
+    let sexpr = out["sexpr"].as_str().unwrap().to_string();
+
+    // What our export groups: `(name, [(ref, pin)])` per net.
+    let ours = elec_netlist::parity::parse_nets(&sexpr).unwrap();
+
+    // What `kicad-cli` says about the same sheet; skipped when absent.
+    let sheet = scratch.path().join("robot.kicad_sch");
+    let theirs = match elec_netlist::parity::kicad_netlist(&sheet) {
+        Ok(nets) => nets,
+        Err(error) => {
+            eprintln!("skipping CLI parity: {error}");
+            return;
+        }
+    };
+
+    assert_eq!(theirs, ours, "netlist parity against kicad-cli");
+}
+
+#[test]
+fn netlist_without_a_project_or_sheet_is_an_error() {
+    // A directory with no project file.
+    let scratch = Scratch::new();
+    let error = scratch.run(&["netlist"]).failure();
+    assert_eq!(error["code"], "no_project");
+    assert_eq!(error["command"], "netlist");
+
+    // A project whose sheet cannot be read.
+    let scratch = scratch_init("robot");
+    std::fs::remove_file(scratch.path().join("robot.kicad_sch")).unwrap();
+    let error = scratch.run(&["netlist"]).failure();
+    assert_eq!(error["code"], "io_error");
+}
+
+#[test]
+fn netlist_format_accepts_json_and_sexpr_only() {
+    let scratch = scratch_init("robot");
+    scratch.run(&["netlist", "--format", "json"]).success();
+    scratch.run(&["netlist", "--format", "sexpr"]).success();
+    scratch.run(&["netlist", "--format"]).usage_error();
+    scratch.run(&["netlist", "--format", "nope"]).usage_error();
+    scratch.run(&["netlist", "--colour"]).usage_error();
+}

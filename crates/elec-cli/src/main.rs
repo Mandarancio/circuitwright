@@ -6,6 +6,7 @@
 
 mod apply;
 mod error;
+mod netlist;
 mod project;
 mod symbol;
 
@@ -36,6 +37,10 @@ commands:
   symbol list                      list the symbol libraries of both tables
   apply [--sheet <file>] <file>|-  apply a JSON change set to a sheet and
                                    print the document summary; - reads stdin
+  netlist [--format json|sexpr]  the project's netlist: JSON nets and components,
+                                   or KiCad's netlist s-expression
+  nets                          the project's nets as JSON
+  components                    the project's components as JSON
 
 --project names the project directory, or the .kicad_pro file, and defaults
 to the current directory. It does not apply to project init. apply changes the
@@ -121,6 +126,14 @@ enum Command {
     },
     /// Find a library symbol; `--project` picks the project table.
     Symbol(SymbolCommand),
+    /// The project's netlist; `--format sexpr` writes KiCad's document.
+    Netlist {
+        format: netlist::Format,
+    },
+    /// The project's resolved nets as JSON.
+    Nets,
+    /// The project's components as JSON.
+    Components,
 }
 
 impl Command {
@@ -135,6 +148,9 @@ impl Command {
             Self::Symbol(SymbolCommand::Show { .. }) => "symbol show",
             Self::Symbol(SymbolCommand::Search { .. }) => "symbol search",
             Self::Symbol(SymbolCommand::List) => "symbol list",
+            Self::Netlist { .. } => "netlist",
+            Self::Nets => "nets",
+            Self::Components => "components",
         }
     }
 }
@@ -176,6 +192,9 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
             symbol::search(cwd, line.project.as_deref(), query)
         }
         Command::Symbol(SymbolCommand::List) => symbol::list(cwd, line.project.as_deref()),
+        Command::Netlist { format } => netlist::netlist(cwd, line.project.as_deref(), *format),
+        Command::Nets => netlist::nets(cwd, line.project.as_deref()),
+        Command::Components => netlist::components(cwd, line.project.as_deref()),
     };
     match result {
         Ok(mut document) => {
@@ -253,6 +272,12 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
             let (sheet, source) = apply_args(options)?;
             Ok(Command::Apply { sheet, source })
         }
+        ["netlist", options @ ..] => {
+            let format = netlist_args(options)?;
+            Ok(Command::Netlist { format })
+        }
+        ["nets"] => Ok(Command::Nets),
+        ["components"] => Ok(Command::Components),
         [word, ..] if word.starts_with('-') => Err(format!("unknown option `{word}`")),
         words => Err(format!("unknown command `{}`", words.join(" "))),
     }?;
@@ -289,6 +314,32 @@ fn apply_args(options: &[&str]) -> Result<(Option<PathBuf>, ChangeSetSource), St
     let source =
         source.ok_or_else(|| "apply needs a change set file, or - for stdin".to_string())?;
     Ok((sheet, source))
+}
+
+/// The `--format <name>` option after `netlist`; the default is the
+/// assistant-facing JSON document.
+fn netlist_args(options: &[&str]) -> Result<netlist::Format, String> {
+    let mut format = netlist::Format::Json;
+    let mut rest = options;
+    while let [arg, tail @ ..] = rest {
+        rest = tail;
+        if *arg == "--format" {
+            let [value, tail @ ..] = rest else {
+                return Err("--format needs a name: json or sexpr".to_string());
+            };
+            rest = tail;
+            format = match *value {
+                "json" => netlist::Format::Json,
+                "sexpr" => netlist::Format::Sexpr,
+                _ => return Err(format!("unknown netlist format `{value}`")),
+            };
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option `{arg}`"));
+        } else {
+            return Err(format!("unexpected argument `{arg}`"));
+        }
+    }
+    Ok(format)
 }
 
 /// The `--sheet <path>` options after `board add <name>`; the root sheet

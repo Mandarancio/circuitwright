@@ -641,6 +641,7 @@ version = "0.1.0"
 dependencies = [
  "elec-core",
  "elec-kicad",
+ "elec-netlist",
  "serde_json",
  "uuid",
 ]
