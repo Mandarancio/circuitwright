@@ -4,6 +4,16 @@
 
 elecagent is a native Rust desktop application (egui) for designing, simulating, validating and producing electronics. It stores projects in KiCad 10 file formats, so the KiCad ecosystem (symbol/footprint libraries, kicad-cli) is reused rather than rebuilt. An AI assistant, reachable through any OpenAI-compatible or Anthropic endpoint, acts on the project through the same headless command API that the GUI uses. Every AI edit is a reviewable change set the user applies or rejects.
 
+> **Retarget (2026-12-12):** The active development target is now an **Emacs plugin**
+> (`emacs/atopile-emacs/`) that integrates atopile (`ato`), ngspice, and FreeCAD MCP
+> rather than the Rust/egui application described below. The Emacs package provides
+> major-mode for `.ato` files, project management, AI bridge (OpenAI-compatible and
+> Anthropic), SPICE generation + execution, electro-thermal analysis, 3D visualization
+> via SVG/FreeCAD, and a dashboard. The original Rust architecture, crates, and user
+> stories below are preserved as historical design context but are no longer the
+> delivery target. See `emacs/atopile-emacs/atopile-emacs.el` for the current
+> implementation and `emacs/atopile-emacs/atopile-emacs-test.el` for ERT tests.
+
 ## Goals
 
 - Draw a hierarchical schematic entirely from the keyboard and save it as a valid KiCad 10 `.kicad_sch`.

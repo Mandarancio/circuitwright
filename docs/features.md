@@ -1,5 +1,45 @@
 # Features: implemented, missing, and possible
 
+## Current target: Emacs plugin (`emacs/atopile-emacs/`)
+
+The active development target is an Emacs package that integrates atopile (`ato`) for
+hardware description, ngspice for simulation, and FreeCAD MCP for mechanical integration.
+
+| Feature | Status | Key bindings / commands |
+|---|---|---|
+| Major mode for `.ato` files | Implemented | `atopile-mode`, auto-mode-alist |
+| Project discovery + config | Implemented | `atopile-project-open`, YAML parser |
+| `ato build/view/inspect/install` | Implemented | `C-c C-c` (build), `C-c C-v` (view), `C-c C-i` (inspect), `C-c C-n` (install) |
+| Target switching | Implemented | `atopile-switch-target` |
+| AI bridge (OpenAI + Anthropic) | Implemented | `atopile-ai-ask`, `atopile-ai-propose-edit` |
+| SPICE netlist generation | Implemented | `atopile-spice-generate` (from `.ato` source) |
+| SPICE execution + plotting | Implemented | `atopile-spice-run`, gnuplot raw-file plotting |
+| Electro-thermal analysis | Implemented | `atopile-thermal-run` (RC estimate or XSPICE) |
+| 3D visualization | Implemented | `atopile-3d-render` / `atopile-3d-pdf` / `atopile-3d-glb` (kicad-cli 3D PDF / GLB export, opened via system viewer) |
+| FreeCAD MCP client | Implemented | `atopile-freecad-connect`, `atopile-freecad-command` |
+| Dashboard | Implemented | `atopile-dashboard` |
+| Unit tests (ERT) | 12/12 passing | `atopile-emacs-test.el` |
+
+### Installation
+
+Add to your Emacs init:
+```elisp
+(add-to-list 'load-path "/path/to/elecagent/emacs/atopile-emacs")
+(require 'atopile-emacs)
+```
+
+### Configuration
+
+- `atopile-executable` — path to `ato` binary (default: "ato")
+- `atopile-ngspice-executable` — path to `ngspice` (default: "ngspice")
+- `atopile-ai-url` / `atopile-ai-provider` / `atopile-ai-api-key` — AI endpoint (nil = disabled)
+- `atopile-freecad-mcp-url` — FreeCAD MCP server URL (nil = disabled)
+- `atopile-gnuplot-program` — gnuplot binary for plotting
+- `atopile-output-directory` — output dir (default: ".atopile-emacs")
+
+The original Rust/egui application described in the PRD and remaining feature tables
+below is preserved as historical design context but is no longer the delivery target.
+
 A gap analysis of elecagent against the PRD (`tasks/prd-elecagent.md`, 100 user stories
 across 5 phases) and against the staged pipeline model of [cuprio.dev](https://cuprio.dev/).
 Story numbers and pass status are in `tasks/prd.json`; the table below is derived from it.
