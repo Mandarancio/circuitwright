@@ -98,14 +98,15 @@ modern editor" story: one core, thin editor shells.
 
 ## Milestones
 
-- M1  Python core: IR + KiCad schematic writer + kicad-cli render loop
-      (prove: write a schematic from Python, kicad-cli exports SVG).
-- M2  Emacs plugin v2 on the Python CLI: open/build/view/sim/BOM.
-- M3  Parts: jlcparts import + LCSC live lookup + local library import.
-- M4  ngspice sim + plotting + thermal estimate wired through the IR.
-- M5  FreeCAD MCP mech integration + 3D render (kicad-cli 3dpdf/glb).
-- M6  PCB placement/routing assist + DRC loop; gerber export.
-- M7  AI bridge (existing OpenAI/Anthropic client) on the Python core.
+- M1  [x] Python core: IR + KiCad schematic writer + kicad-cli render loop
+      (proved: write a schematic from Python, kicad-cli exports SVG).
+- M2  [x] Emacs plugin v2 on the Python CLI: open/build/view/sim/BOM.
+- M3  [x] Parts: jlcparts import + LCSC live lookup + local library import
+      (`elecagent parts import-jlcparts|import-local|search`).
+- M4  [x] ngspice sim + plotting + thermal estimate wired through the IR.
+- M5  [ ] FreeCAD MCP mech integration + 3D render (kicad-cli 3dpdf/glb).
+- M6  [ ] PCB placement/routing assist + DRC loop; gerber export.
+- M7  [ ] AI bridge (existing OpenAI/Anthropic client) on the Python core.
 
 ## Non-goals
 
