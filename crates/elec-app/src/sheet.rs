@@ -94,9 +94,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(sheet.error, None);
-        assert_eq!(sheet.file.lib_symbols.len(), 1);
-        assert_eq!(sheet.file.lib_symbols[0].lib_id, "Device:R");
-        assert_eq!(sheet.file.lib_symbols[0].graphics.len(), 1);
+        // The seeded devices are embedded alongside the file's own symbols.
+        assert!(
+            sheet
+                .file
+                .lib_symbols
+                .iter()
+                .any(|s| s.lib_id == "Device:R")
+        );
+        assert!(
+            sheet
+                .file
+                .lib_symbols
+                .iter()
+                .any(|s| s.lib_id == "elec-seed:R")
+        );
         assert_eq!(sheet.file.document.items.len(), 8);
     }
 

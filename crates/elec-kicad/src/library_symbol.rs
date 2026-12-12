@@ -19,6 +19,7 @@ use elec_core::geometry::{Degrees, Millimetres, Placement, Point};
 use crate::sch::{
     Fill, Graphic, LibPin, LibSymbol, PinType, PowerScope, Shape, head, items, pub_number, text,
 };
+use crate::sexpr::Sexp;
 
 /// Parses the entry `(symbol "<lib_id>" ...)` of a `.kicad_sym` file into a
 /// [`LibSymbol`].

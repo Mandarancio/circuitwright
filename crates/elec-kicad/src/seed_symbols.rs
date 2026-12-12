@@ -1,0 +1,85 @@
+//! The symbol bodies a freshly created project embeds.
+//!
+//! A new `.kicad_sch` starts with an empty `lib_symbols` block, so a placed
+//! symbol has nothing to draw from and the canvas falls back to a rectangle
+//! for every part. These are the bodies of the symbols a schematic is most
+//! likely to place — the two-pin passives, a handful of connectors and the
+//! power flags — in the same `.kicad_sym` dialect KiCad's own libraries use.
+//! They are embedded verbatim so a seeded project can later be edited in
+//! KiCad itself: the text parses with [`crate::library_symbol::parse`].
+
+use crate::sch::SchematicFile;
+
+/// The lib_id prefix of the seeded symbols (`elec-seed:R`).
+pub const SEED_LIB_ID: &str = "elec-seed";
+
+/// The symbols of the embedded library, as parsed `.kicad_sym` entries.
+const LIBRARY: &str = include_str!("seed_symbols.kicad_sym");
+
+/// Embeds the seeded symbols into `schematic`, so a placed part of a seeded
+/// name draws its body instead of an empty box. Symbols the schematic
+/// already carries are left untouched; the list is sorted by lib_id.
+pub fn embed_into(schematic: &mut SchematicFile) {
+    for mut symbol in symbols() {
+        symbol.lib_id = format!("{SEED_LIB_ID}:{}", symbol.lib_id);
+        if !schematic
+            .lib_symbols
+            .iter()
+            .any(|lib| lib.lib_id == symbol.lib_id)
+        {
+            schematic.lib_symbols.push(symbol);
+        }
+    }
+    schematic
+        .lib_symbols
+        .sort_by(|a, b| a.lib_id.cmp(&b.lib_id));
+}
+
+/// The embedded symbols, parsed, without the [`SEED_LIB_ID`] prefix.
+pub fn symbols() -> Vec<crate::sch::LibSymbol> {
+    let entries = crate::sexpr::parse(LIBRARY).expect("the seeded library parses");
+    entries
+        .iter()
+        .find(|entry| crate::sch::head(entry) == Some("kicad_symbol_lib"))
+        .map(crate::sch::items)
+        .into_iter()
+        .flatten()
+        .filter(|entry| crate::sch::head(entry) == Some("symbol"))
+        .filter_map(|entry| crate::library_symbol::parse(crate::sch::items(entry)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seeded_library_parses_into_common_devices() {
+        let symbols = symbols();
+        let ids: Vec<&str> = symbols.iter().map(|s| s.lib_id.as_str()).collect();
+        for id in ["R", "C", "L", "LED", "GND", "PWR_FLAG"] {
+            assert!(ids.contains(&id), "{id} is missing from the seeded library");
+        }
+    }
+
+    #[test]
+    fn embed_into_leaves_existing_symbols_and_sorts() {
+        let mut file = SchematicFile {
+            document: elec_core::schematic::Schematic::new("test"),
+            lib_symbols: Vec::new(),
+            power_references: Vec::new(),
+        };
+        embed_into(&mut file);
+        assert!(!file.lib_symbols.is_empty());
+        for symbol in &file.lib_symbols {
+            assert!(symbol.lib_id.starts_with("elec-seed:"));
+        }
+        let ids: Vec<&str> = file.lib_symbols.iter().map(|s| s.lib_id.as_str()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(ids, sorted);
+        let len = file.lib_symbols.len();
+        embed_into(&mut file);
+        assert_eq!(len, file.lib_symbols.len(), "embedding twice adds nothing");
+    }
+}

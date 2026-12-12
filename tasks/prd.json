@@ -445,8 +445,8 @@
         "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 22,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Wire tool implemented: click-to-start/extend, junctions at overlaps, commit path with undo; tests in shell.rs.",
       "dependsOn": [
         "US-018",
         "US-020"
@@ -467,8 +467,8 @@
         "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 23,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Label tools implemented (commit 2f81a97): add/attach/edit labels and hierarchical labels.",
       "dependsOn": [
         "US-022",
         "US-021"
@@ -486,8 +486,8 @@
         "cargo xtask test passes"
       ],
       "priority": 24,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Netlist parity committed 46c79a69: elec-netlist vs kicad-cli parity tests, skip when kicad-cli absent.",
       "dependsOn": [
         "US-021",
         "US-008"
@@ -585,8 +585,8 @@
         "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 29,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Property editor committed d662fc84: e opens editor, typing edits value, undo-safe commit; integration test.",
       "dependsOn": [
         "US-018"
       ]

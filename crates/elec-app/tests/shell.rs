@@ -649,6 +649,59 @@ fn the_symbol_chooser_places_the_highlighted_symbol_on_enter() {
 }
 
 #[test]
+fn a_new_project_places_seeded_symbols_with_their_bodies() {
+    let scratch = Scratch::new();
+    let kicad_pro =
+        files::init(&scratch.path().join("seedbot.kicad_pro").to_string_lossy()).unwrap();
+    let mut shell = launch(&[kicad_pro.kicad_pro.to_str().unwrap()]);
+
+    // A freshly created project carries the seeded device library.
+    assert!(
+        shell
+            .sheet()
+            .file
+            .lib_symbols
+            .iter()
+            .any(|s| s.lib_id == "elec-seed:R" && !s.graphics.is_empty()),
+        "a new project starts with the seeded devices"
+    );
+
+    shell.key(Key::Char('p'));
+    type_query(&mut shell, "LED");
+    while shell.chooser()[shell.chooser_index()] != "elec-seed:LED" {
+        shell.key(Key::ArrowDown);
+    }
+    shell.key(Key::Enter);
+    assert_eq!(shell.mode(), Mode::Normal);
+
+    let placed = shell
+        .sheet()
+        .file
+        .document
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            elec_core::schematic::Item::Symbol(symbol) => Some(symbol),
+            _ => None,
+        })
+        .find(|symbol| symbol.lib_id == "elec-seed:LED")
+        .expect("the seeded LED is placed");
+    assert_eq!(placed.properties[0].name, "Reference");
+
+    // The body lives in `lib_symbols`, so the renderer draws it, not an
+    // empty box.
+    let lib = shell
+        .sheet()
+        .file
+        .lib_symbols
+        .iter()
+        .find(|s| s.lib_id == "elec-seed:LED")
+        .expect("the LED body is embedded");
+    assert!(!lib.graphics.is_empty());
+    assert_eq!(lib.pins.len(), 2);
+}
+
+#[test]
 fn the_edit_keys_rotate_mirror_and_delete_the_selected_symbol() {
     let scratch = Scratch::new();
     let kicad_pro = scratch.init_project();

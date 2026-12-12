@@ -2,6 +2,7 @@
 
 pub mod erc;
 pub mod library;
+pub mod library_symbol;
 pub mod project;
 pub mod sch;
 pub mod seed_symbols;
