@@ -685,8 +685,8 @@
         "cargo xtask test passes"
       ],
       "priority": 34,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "netlist [--format json|sexpr], nets and components commands; sexpr export matches kicad-cli net parity end-to-end (parity test in crates/elec-cli/tests/cli.rs). Root-sheet only: hierarchy flattening (US-025/US-027) not yet wired into the resolver.",
       "dependsOn": [
         "US-027"
       ]
