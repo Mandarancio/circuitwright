@@ -35,8 +35,14 @@ class SimResult:
 # --------------------------------------------------------------------------
 
 def _value_str(part: Part) -> str:
-    """Parameter string for a part: R=..., C=..., or mpn."""
-    for k in ("R", "C", "L", "value", "v", "voltage"):
+    """Parameter string for a part: R=..., C=..., or mpn.
+
+    LEDs/diodes have no passive value; they emit a model reference instead
+    (handled in circuit_to_spice), so return a sentinel here.
+    """
+    if part.kind in ("led", "diode"):
+        return "__model__"  # circuit_to_spice replaces with model name
+    for k in ("R", "C", "L", "value", "v", "voltage", "v_f"):
         if k in part.params:
             return str(part.params[k])
     if part.mpn:
