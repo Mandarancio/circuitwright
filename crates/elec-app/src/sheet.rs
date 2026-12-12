@@ -27,23 +27,26 @@ impl Sheet {
             Err(error) => return Self::failed(error.to_string()),
         };
         match read_schematic(&text) {
-            Ok(file) => Self { file, error: None },
+            Ok(mut file) => {
+                elec_kicad::seed_symbols::embed_into(&mut file);
+                Self { file, error: None }
+            }
             Err(error) => Self::failed(error.to_string()),
         }
     }
 
-    /// An empty sheet in the KiCad 10 format.
+    /// An empty sheet in the KiCad 10 format, with the seeded device symbols
+    /// embedded so a placed part draws its body from the first placement.
     pub fn empty() -> Self {
         let mut document = Schematic::new(elec_kicad::project::GENERATOR);
         document.version = KICAD10_VERSION;
-        Self {
-            file: SchematicFile {
-                document,
-                lib_symbols: Vec::new(),
-                power_references: Vec::new(),
-            },
-            error: None,
-        }
+        let mut file = SchematicFile {
+            document,
+            lib_symbols: Vec::new(),
+            power_references: Vec::new(),
+        };
+        elec_kicad::seed_symbols::embed_into(&mut file);
+        Self { file, error: None }
     }
 
     fn failed(error: String) -> Self {
@@ -77,8 +80,8 @@ mod tests {
     fn a_project_without_a_root_schematic_shows_an_empty_sheet() {
         let sheet = Sheet::load(&Project::new("/home/me/robot/robot.kicad_pro"));
         assert_eq!(sheet.error, None);
+        assert!(!sheet.file.lib_symbols.is_empty());
         assert!(sheet.file.document.items.is_empty());
-        assert!(sheet.file.lib_symbols.is_empty());
         assert_eq!(sheet.file.document.version, KICAD10_VERSION);
         assert_eq!(sheet.file.document.generator, "elecagent");
     }

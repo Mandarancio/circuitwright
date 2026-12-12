@@ -25,6 +25,9 @@ pub enum Scene {
     Edited,
     /// The symbol chooser over the sheet, filtered to a query.
     Chooser,
+    /// The symbol chooser over a sheet seeded with the embedded device
+    /// library, filtered to a query.
+    SeededChooser,
     /// The wire tool with a wire in progress and the pointer preview.
     Wire,
     /// The property editor over the selected symbol, typing a value.
@@ -53,6 +56,7 @@ impl Scene {
         Scene::Edited,
         Scene::Chooser,
         Scene::Wire,
+        Scene::SeededChooser,
         Scene::PropertyEditor,
     ];
 
@@ -66,6 +70,7 @@ impl Scene {
             Self::Zoomed => "zoomed",
             Self::Edited => "edited",
             Self::Chooser => "chooser",
+            Self::SeededChooser => "seeded-chooser",
             Self::Wire => "wire",
             Self::PropertyEditor => "property-editor",
         }
@@ -81,6 +86,9 @@ impl Scene {
             Self::Zoomed => "the canvas zoomed in three steps and panned",
             Self::Edited => "the canvas after a symbol was moved",
             Self::Chooser => "the symbol chooser over the sheet, filtered to a query",
+            Self::SeededChooser => {
+                "the symbol chooser over the seeded device library, filtered to a query"
+            }
             Self::Wire => "the wire tool with a wire in progress and the pointer preview",
             Self::PropertyEditor => "the property editor over the selected symbol, typing a value",
         }
@@ -159,8 +167,9 @@ impl Scene {
                 }
             }
             Self::Chooser => {
-                // The scene is a fresh project with an empty library index;
-                // embed one symbol so the chooser has something to search.
+                // A legacy scene of a fresh project with an empty library
+                // index; embed one symbol so the chooser has something to
+                // search.
                 let sheet = shell.sheet_mut();
                 let header = format!(
                     "(kicad_sch (version {}) (generator \"x\") (uuid \"0f6a5b1e-0000-4000-8000-000000000010\") (lib_symbols {CHOOSER_LIB}))",
@@ -169,6 +178,15 @@ impl Scene {
                 let mut parsed = elec_kicad::sch::read_schematic(&header)
                     .expect("the embedded library symbol parses");
                 sheet.file.lib_symbols.push(parsed.lib_symbols.remove(0));
+                shell.run(Action::ChooseSymbol);
+                for c in CHOOSER_QUERY.chars() {
+                    shell.key(Key::Char(c));
+                }
+            }
+
+            Self::SeededChooser => {
+                // A fresh project carries the seeded device library, so the
+                // chooser searches real symbols without any embedding.
                 shell.run(Action::ChooseSymbol);
                 for c in CHOOSER_QUERY.chars() {
                     shell.key(Key::Char(c));
@@ -374,6 +392,24 @@ mod tests {
         assert_eq!(shell.chooser_query(), CHOOSER_QUERY);
         assert!(
             shell.chooser().contains(&"Device:R".to_string()),
+            "chooser holds {:?}",
+            shell.chooser()
+        );
+    }
+
+    #[test]
+    fn the_seeded_chooser_scene_searches_the_embedded_devices() {
+        let (dir, project) = project();
+        let shell = Scene::SeededChooser.open(project);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(shell.mode(), Mode::SymbolChooser);
+        assert_eq!(shell.chooser_query(), CHOOSER_QUERY);
+        assert!(
+            shell
+                .chooser()
+                .iter()
+                .any(|id| id == "elec-seed:R" || id == "Device:R"),
             "chooser holds {:?}",
             shell.chooser()
         );

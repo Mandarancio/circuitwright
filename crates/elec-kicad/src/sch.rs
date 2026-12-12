@@ -915,6 +915,12 @@ pub(crate) fn number(list: &[Sexp], index: usize) -> Result<f64, ReadError> {
     }
 }
 
+/// The number `list[index]`, as a plain `f64` for callers outside this
+/// module that have no `ReadError` to return.
+pub fn pub_number(list: &[Sexp], index: usize) -> Result<f64, ReadError> {
+    number(list, index)
+}
+
 /// The whole number at `list[1]`, for versions, units and styles.
 fn count(list: &[Sexp], what: &'static str) -> Result<u32, ReadError> {
     let value = number(list, 1)?;

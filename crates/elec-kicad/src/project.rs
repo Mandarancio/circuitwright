@@ -128,7 +128,8 @@ pub fn init(name: &str) -> Result<Project, ProjectError> {
             return Err(ProjectError::AlreadyExists(existing.clone()));
         }
     }
-    let schematic = empty_schematic();
+    let mut schematic = empty_schematic();
+    crate::seed_symbols::embed_into(&mut schematic);
     let pro = kicad_pro_text(&project, &schematic);
     let dir = project.dir();
     if !dir.as_os_str().is_empty() {

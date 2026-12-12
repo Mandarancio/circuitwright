@@ -4,6 +4,7 @@ pub mod erc;
 pub mod library;
 pub mod project;
 pub mod sch;
+pub mod seed_symbols;
 pub mod sexpr;
 
 // Pins the crate name for the workspace layout test.
