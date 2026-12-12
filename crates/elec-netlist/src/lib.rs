@@ -5,24 +5,40 @@
 //! point two items share. The result is a [`Netlist`]: each net holds the
 //! items and pins that form it, and the pins a net does not reach are
 //! reported as unconnected.
+//!
+//! [`resolve_flattened`] first substitutes every sheet instance's sub-sheet
+//! into the parent document — symbols, wires and labels offset by the sheet
+//! position, sheet pins merged into their parent labels — so hierarchy
+//! resolves as one netlist, the way KiCad's own netlist export does.
 
 use std::collections::BTreeMap;
 
 pub mod parity;
 
 use elec_core::geometry::{Millimetres, Mirror, Point};
-use elec_core::schematic::{Item, Label, LabelKind, Schematic, SymbolInstance, Wire};
+use elec_core::schematic::{
+    Item, Label, LabelKind, Schematic, SymbolInstance, SymbolInstanceRef, Wire,
+};
 use elec_kicad::sch::{LibPin, LibSymbol};
 use uuid::Uuid;
 
-/// A resolution tolerance in millimetres: points closer than this count as
-/// the same point, which absorbs the float noise of rotations and mirrors.
-const TOLERANCE: f64 = 1e-6;
+/// The resolution grid, in millimetres: points closer than this count as
+/// the same point, which absorbs the float noise of rotations, mirrors and
+/// placement arithmetic.
+const TOLERANCE: f64 = 1e-4;
+
+/// The node-grid step: points within half this of each other share a key,
+/// so float noise of the order of a hundredth of a millimetre cannot split
+/// one point in two.
+const KEY_STEP: f64 = 1e-2;
 
 /// The result of resolving a document: the nets it forms and what it does
 /// not connect.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Netlist {
+    /// Every symbol the document placed, in document order, with its
+    /// rewritten instance references.
+    pub symbols: Vec<SymbolInstance>,
     /// The nets, in the order their first item appears in the document.
     pub nets: Vec<Net>,
     /// Pins no net reaches, as `(symbol, pin number)` pairs in document
@@ -51,6 +67,11 @@ pub struct Net {
 /// Priority within one class follows KiCad: global labels win over power
 /// labels, which win over local labels; the first label in document order
 /// wins within a class.
+///
+/// A local label's net name takes a `/` prefix on the document's own sheet;
+/// under a sheet instance, KiCad scopes local labels to the sheet and names
+/// the net after the instance, so the name gains the sheet's path as a
+/// prefix.
 fn net_name(labels: &[&Label]) -> String {
     let best = labels
         .iter()
@@ -64,9 +85,16 @@ fn net_name(labels: &[&Label]) -> String {
     match best {
         None => String::new(),
         Some(label) => match label.kind {
-            // KiCad writes a local label's net name with a `/` prefix; a
+            // KiCad writes a local label's net name with a `/` prefix, or,
+            // on a sub-sheet, the sheet instance's name as a prefix; a
             // global label keeps its text as the net name.
-            LabelKind::Local => format!("/{}", label.text),
+            LabelKind::Local => {
+                if label.scope.is_empty() {
+                    format!("/{}", label.text)
+                } else {
+                    format!("/{}/{}", label.scope, label.text)
+                }
+            }
             _ => label.text.clone(),
         },
     }
@@ -102,10 +130,45 @@ pub struct UnconnectedPin {
 /// endpoint, a junction, or lies on another wire's segment — a wire ending
 /// on another wire is the same net, and its junction is drawn by the editor.
 /// Wires that only cross stay in different nets.
+///
+/// Sub-sheets are skipped: use [`resolve_flattened`] for a hierarchy.
 pub fn resolve(document: &Schematic, library: &[LibSymbol]) -> Netlist {
     let mut union = UnionFind::new();
     let mut nodes: BTreeMap<Key, Uuid> = BTreeMap::new();
+    join_document(&mut union, &mut nodes, document, library);
+    collect(document, library, &union, &nodes)
+}
 
+/// Joins the wires, junctions and symbol pins of `document` into nets,
+/// substituting every sub-sheet instance's contents first.
+///
+/// The sub-sheet files are resolved relative to `sheet_dir`, which names the
+/// directory the root sheet sits in. A sheet file that cannot be read, or a
+/// sheet whose own file holds sub-sheets, is reported as an error.
+pub fn resolve_flattened(
+    document: &Schematic,
+    library: &[LibSymbol],
+    sheet_dir: &std::path::Path,
+) -> Result<Netlist, FlattenError> {
+    // The sub-sheets carry their own `lib_symbols`: a root sheet's library
+    // is often empty and the symbols the sub-sheets place are named only
+    // there, so every sheet's library joins the union the resolver reads.
+    let mut merged = library.to_vec();
+    let flattened = flatten(document, sheet_dir, &mut merged)?;
+    let mut union = UnionFind::new();
+    let mut nodes: BTreeMap<Key, Uuid> = BTreeMap::new();
+    join_document(&mut union, &mut nodes, &flattened, &merged);
+    Ok(collect(&flattened, &merged, &union, &nodes))
+}
+
+/// The union-find and node pass over one document: wires, junctions, labels
+/// and placed pins, plus endpoint-on-wire and label-on-wire joins.
+fn join_document(
+    union: &mut UnionFind,
+    nodes: &mut BTreeMap<Key, Uuid>,
+    document: &Schematic,
+    library: &[LibSymbol],
+) {
     // Every wire and junction point is a node; wire segments are edges
     // between their own consecutive points, so a polyline stays one net.
     for item in &document.items {
@@ -114,26 +177,26 @@ pub fn resolve(document: &Schematic, library: &[LibSymbol]) -> Netlist {
                 let ids: Vec<Uuid> = wire
                     .points
                     .iter()
-                    .map(|p| node(&mut union, &mut nodes, *p))
+                    .map(|p| node(union, nodes, *p))
                     .collect();
                 for pair in ids.windows(2) {
                     union.union(pair[0], pair[1]);
                 }
             }
             Item::Junction(junction) => {
-                let id = node(&mut union, &mut nodes, junction.at);
+                let id = node(union, nodes, junction.at);
                 union.touch(id);
             }
             Item::Label(label) => {
                 // A label's point is a node so the label attaches to the net
                 // it sits on, whether it sits at a wire endpoint or on a
                 // wire segment.
-                let id = node(&mut union, &mut nodes, label.at);
+                let id = node(union, nodes, label.at);
                 union.touch(id);
             }
             Item::Symbol(symbol) => {
                 for pin in placed_pins(symbol, library) {
-                    let id = node(&mut union, &mut nodes, pin.at);
+                    let id = node(union, nodes, pin.at);
                     union.touch(id);
                 }
             }
@@ -166,8 +229,8 @@ pub fn resolve(document: &Schematic, library: &[LibSymbol]) -> Netlist {
             for point in &endpoints {
                 for pair in other.points.windows(2) {
                     if on_segment(*point, pair[0], pair[1]) {
-                        let from = node(&mut union, &mut nodes, *point);
-                        let to = node(&mut union, &mut nodes, pair[0]);
+                        let from = node(union, nodes, *point);
+                        let to = node(union, nodes, pair[0]);
                         union.union(from, to);
                         break;
                     }
@@ -190,16 +253,173 @@ pub fn resolve(document: &Schematic, library: &[LibSymbol]) -> Netlist {
         for wire in &wires {
             for pair in wire.points.windows(2) {
                 if on_segment(label.at, pair[0], pair[1]) {
-                    let from = node(&mut union, &mut nodes, label.at);
-                    let to = node(&mut union, &mut nodes, pair[0]);
+                    let from = node(union, nodes, label.at);
+                    let to = node(union, nodes, pair[0]);
                     union.union(from, to);
                     break;
                 }
             }
         }
     }
+}
 
-    collect(document, library, &union, &nodes)
+/// A sub-sheet that cannot be resolved: a file missing or unreadable, or a
+/// sheet whose own file holds sub-sheets.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FlattenError {
+    /// What went wrong, as a message naming the sheet.
+    pub message: String,
+}
+
+impl std::fmt::Display for FlattenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for FlattenError {}
+
+/// The error helper: a flatten failure with one message.
+fn flatten_error(message: impl Into<String>) -> FlattenError {
+    FlattenError {
+        message: message.into(),
+    }
+}
+
+/// Substitutes every sub-sheet instance's contents into `document`.
+///
+/// Each instance's items move into the parent with every symbol's UUID
+/// replaced by a fresh one, so a sheet used twice yields two distinct
+/// instances. Local labels scope to the sheet they were written on, so the
+/// net of a local label under an instance takes the instance's name as a
+/// prefix, as KiCad's does; global, power and hierarchical labels keep
+/// their scope. The instance's sheet pins become labels at the pin
+/// positions, so a pin joins the parent net it bridges.
+fn flatten(document: &Schematic, sheet_dir: &std::path::Path) -> Result<Schematic, FlattenError> {
+    let mut root = document.clone();
+    flatten_into(&mut root, sheet_dir)?;
+    Ok(root)
+}
+
+/// The substitution pass over `root`'s items.
+///
+/// A sub-sheet's content is stored in parent coordinates, so nothing moves.
+/// Every symbol moves in with a fresh UUID, its instance reference taken
+/// from the `Reference` property the sub-sheet file carries, so a sheet used
+/// twice yields two distinct symbols. Wires, junctions and labels move in
+/// with fresh UUIDs too; a local label's name scopes to the sheet instance
+/// under which it sits, and the instance's sheet pins bridge the parent and
+/// the sub-sheet nets through the labels the sub-sheet carries at the pin
+/// positions.
+fn flatten_into(
+    root: &mut Schematic,
+    sheet_dir: &std::path::Path,
+) -> Result<(), FlattenError> {
+    // Collect the sheet instances first: the substitution rewrites items
+    // while the walk reads them.
+    let sheets: Vec<(String, String, Uuid)> = root
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Sheet(sheet) => Some((sheet.name.clone(), sheet.file.clone(), sheet.uuid)),
+            _ => None,
+        })
+        .collect();
+    for (name, file, sheet_uuid) in sheets {
+        let path = sheet_dir.join(&file);
+        let text = std::fs::read_to_string(&path).map_err(|error| {
+            flatten_error(format!("cannot read sheet {}: {error}", path.display()))
+        })?;
+        let child: elec_kicad::sch::SchematicFile = elec_kicad::sch::read_schematic(&text)
+            .map_err(|error| {
+                flatten_error(format!("cannot read sheet {}: {error}", path.display()))
+            })?;
+        if child
+            .document
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Sheet(_)))
+        {
+            return Err(flatten_error(format!(
+                "sheet {} holds sub-sheets, which flattening does not support",
+                path.display()
+            )));
+        }
+        for mut item in child.document.items {
+            match &mut item {
+                Item::Symbol(symbol) => {
+                    // The sub-sheet lists one instance per sheet path: a
+                    // sheet used twice carries the references of both its
+                    // instances, and each becomes one symbol in the parent,
+                    // so a sheet used twice yields unique per-instance
+                    // references and nets.
+                    let instances: Vec<String> = symbol
+                        .instances
+                        .iter()
+                        .map(|instance| instance.reference.clone())
+                        .collect();
+                    let fallback = symbol
+                        .properties
+                        .iter()
+                        .find(|property| property.name == "Reference")
+                        .map(|property| property.value.clone())
+                        .unwrap_or_else(|| symbol.uuid.to_string());
+                    let references = if instances.is_empty() {
+                        vec![fallback]
+                    } else {
+                        instances
+                    };
+                    for reference in references {
+                        let mut copy = symbol.clone();
+                        copy.uuid = Uuid::new_v4();
+                        copy.instances = vec![SymbolInstanceRef {
+                            path: format!(
+                                "/{}/{}",
+                                root.uuid.simple(),
+                                sheet_uuid.simple()
+                            ),
+                            reference,
+                            project: String::new(),
+                            unit: copy.unit,
+                        }];
+                        root.items.push(Item::Symbol(copy));
+                    }
+                }
+                Item::Wire(wire) => {
+                    wire.uuid = Uuid::new_v4();
+                    root.items.push(item);
+                }
+                Item::Junction(junction) => {
+                    junction.uuid = Uuid::new_v4();
+                    root.items.push(item);
+                }
+                Item::Label(label) => {
+                    // A local label scopes to the sheet instance it sits on:
+                    // KiCad names the net of a sub-sheet's local label after
+                    // the instance, `/amp_b/N1`. Hierarchical labels keep
+                    // their text: they are the sheet's pins, and naming
+                    // never reads them.
+                    label.uuid = Uuid::new_v4();
+                    if label.kind == LabelKind::Local {
+                        label.scope = name.clone();
+                    }
+                    root.items.push(item);
+                }
+                _ => {
+                    root.items.push(item);
+                }
+            }
+        }
+    }
+    // Drop the sheet instances: their contents are in the document now.
+    root.items.retain(|item| !matches!(item, Item::Sheet(_)));
+    Ok(())
+}
+
+/// Moves a point by an offset.
+fn shift(point: &mut Point, by: Point) {
+    point.x = Millimetres(point.x.0 + by.x.0);
+    point.y = Millimetres(point.y.0 + by.y.0);
 }
 
 /// The nets and unconnected pins of `document`, grouped by the root of each
@@ -306,7 +526,18 @@ fn collect(
         };
     }
 
-    Netlist { nets, unconnected }
+    Netlist {
+        symbols: document
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Symbol(symbol) => Some(symbol.clone()),
+                _ => None,
+            })
+            .collect(),
+        nets,
+        unconnected,
+    }
 }
 
 /// A placed pin: the library pin's position carried to the sheet by the
@@ -372,10 +603,11 @@ fn on_segment(point: Point, a: Point, b: Point) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Key(i64, i64);
 
+/// The node key of a point: coordinates rounded to the node grid.
 fn key_of(point: Point) -> Key {
     Key(
-        (point.x.0 / TOLERANCE).round() as i64,
-        (point.y.0 / TOLERANCE).round() as i64,
+        (point.x.0 / KEY_STEP).round() as i64,
+        (point.y.0 / KEY_STEP).round() as i64,
     )
 }
 

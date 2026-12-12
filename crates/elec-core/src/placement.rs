@@ -270,6 +270,7 @@ fn translate(item: &Item, to: Point, grid: Grid) -> Result<Item, MoveError> {
             text: label.text.clone(),
             at: to,
             rotation: label.rotation,
+            scope: label.scope.clone(),
         }),
         Item::Sheet(sheet) => Item::Sheet(Sheet {
             uuid: sheet.uuid,
@@ -328,6 +329,7 @@ fn turn(item: &Item, anchor: Point, degrees: Degrees) -> Result<Item, RotateErro
             text: label.text.clone(),
             at: turn(label.at),
             rotation: Degrees(label.rotation.0 + degrees.0),
+            scope: label.scope.clone(),
         }),
         Item::Sheet(sheet) => Item::Sheet(Sheet {
             uuid: sheet.uuid,
@@ -391,6 +393,7 @@ fn reflect(item: &Item, axis: Mirror) -> Result<Item, MirrorError> {
             text: label.text.clone(),
             at: flip(label.at),
             rotation: label.rotation,
+            scope: label.scope.clone(),
         }),
         Item::Sheet(sheet) => Item::Sheet(Sheet {
             uuid: sheet.uuid,
@@ -474,6 +477,7 @@ fn copy(item: &Item, offset: Point) -> Item {
             text: label.text.clone(),
             at: moved(label.at),
             rotation: label.rotation,
+            scope: label.scope.clone(),
         }),
         Item::Sheet(sheet) => Item::Sheet(Sheet {
             uuid: Uuid::new_v4(),

@@ -687,6 +687,7 @@ mod tests {
                     text: format!("N{}", self.below(100)),
                     at: self.point(),
                     rotation: self.degrees(),
+                    scope: String::new(),
                 }),
                 4 => {
                     let mut sheet = Sheet {

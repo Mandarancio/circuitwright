@@ -839,6 +839,7 @@ impl Shell {
             at,
             text: text.clone(),
             rotation: elec_core::geometry::Degrees(0.0),
+            scope: String::new(),
         };
         let op = elec_core::change::Operation::Add {
             index: self.sheet.file.document.items.len(),

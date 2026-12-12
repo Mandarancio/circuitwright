@@ -104,6 +104,11 @@ pub struct Label {
     pub text: String,
     pub at: Point,
     pub rotation: Degrees,
+    /// The sheet instance this label scopes under, when it sits on a
+    /// sub-sheet. Empty for labels placed on the document's own sheet:
+    /// KiCad scopes local labels per sheet, and names the net of a local
+    /// label on a sub-sheet after the sheet instance.
+    pub scope: String,
 }
 
 /// The scope in which a label's name joins nets.
@@ -381,6 +386,7 @@ impl Label {
             text: text.to_string(),
             at,
             rotation,
+            scope: String::new(),
         }
     }
 }

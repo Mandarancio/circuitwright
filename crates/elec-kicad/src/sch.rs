@@ -1277,6 +1277,7 @@ fn placed_symbol(lib_symbols: &[LibSymbol], instance: SymbolInstance) -> Result<
         text: value.to_owned(),
         at: instance.at.position,
         rotation: instance.at.rotation,
+        scope: String::new(),
     }))
 }
 
@@ -1327,6 +1328,7 @@ fn label(node: &[Sexp], kind: LabelKind) -> Result<Label, ReadError> {
         text: text(node, 1)?.to_owned(),
         at: point(at)?,
         rotation: Degrees(rotation(at)?),
+        scope: String::new(),
     })
 }
 

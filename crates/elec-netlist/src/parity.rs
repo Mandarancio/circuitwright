@@ -37,6 +37,69 @@ pub fn fixtures() -> Vec<Fixture> {
     vec![divider(), labels(), junction_crossings()]
 }
 
+/// The real hierarchical fixture: the root sheet placing
+/// `child.kicad_sch` twice, and the library its sub-sheet's symbols need.
+pub struct HierarchicalFixture {
+    /// The root sheet document.
+    pub document: Schematic,
+    /// Every symbol definition the root and the sub-sheet name.
+    pub library: Vec<LibSymbol>,
+}
+
+/// The real hierarchical fixture, copied from
+/// `crates/elec-kicad/fixtures/kicad-10/hier/`: a root sheet placing
+/// `child.kicad_sch` twice as `amp_a` and `amp_b`. The child holds a
+/// resistor and a power symbol per sheet path, so the two instances carry
+/// R1..R4 and #PWR01..#PWR02, and a local label `N1`.
+///
+/// [`HierarchicalFixture::document`] is the root sheet;
+/// [`HierarchicalFixture::library`] holds every symbol both sheets name.
+pub fn hierarchical() -> HierarchicalFixture {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../elec-kicad/fixtures/kicad-10/hier",
+    );
+    let read = |name: &str| -> elec_kicad::sch::SchematicFile {
+        let path = dir.join(name);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        elec_kicad::sch::read_schematic(&text)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+    };
+    let root_file = read("root.kicad_sch");
+    let child_file = read("child.kicad_sch");
+    let mut library = root_file.lib_symbols.clone();
+    for symbol in &child_file.lib_symbols {
+        if !library.iter().any(|lib| lib.lib_id == symbol.lib_id) {
+            library.push(symbol.clone());
+        }
+    }
+    HierarchicalFixture {
+        document: root_file.document,
+        library,
+    }
+}
+
+/// Writes the hierarchical fixture pair to `dir` as `root.kicad_sch` and
+/// `child.kicad_sch` with their original names, returns the root path.
+pub fn write_hierarchical(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir)
+        .unwrap_or_else(|error| panic!("create {}: {error}", dir.display()));
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../elec-kicad/fixtures/kicad-10/hier",
+    );
+    let mut root = None;
+    for name in ["root.kicad_sch", "child.kicad_sch"] {
+        let text = std::fs::read_to_string(source.join(name))
+            .unwrap_or_else(|error| panic!("read {name}: {error}"));
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap_or_else(|error| panic!("write {name}: {error}"));
+        if name == "root.kicad_sch" {
+            root = Some(path);
+        }
+    }
+    root.expect("root.kicad_sch written")
+}
+
 /// Writes every fixture to `dir` as a `.kicad_sch` file, returns the paths.
 ///
 /// The files are written in the form the writer produces, so they are the
@@ -533,5 +596,118 @@ mod tests {
                 .count();
             assert!(wires > 0, "{}: no wires", fixture.name);
         }
+    }
+
+    /// The flattened resolver over the hierarchical fixture, mapped to the
+    /// `(name, pins)` shape the parity comparison uses.
+    fn flattened_nets(fixture: &HierarchicalFixture) -> Vec<(String, BTreeSet<(String, String)>)> {
+        let dir = std::env::temp_dir().join(format!(
+            "elec-hier-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let _root = write_hierarchical(&dir);
+        let list = crate::resolve_flattened(&fixture.document, &fixture.library, &dir)
+            .expect("flatten the hierarchical fixture");
+        let reference_of = |symbol: Uuid| -> String {
+            list.symbols
+                .iter()
+                .find(|instance| instance.uuid == symbol)
+                .and_then(|instance| instance.instances.first())
+                .map(|instance| instance.reference.clone())
+                .unwrap_or_else(|| symbol.to_string())
+        };
+        let mut result: Vec<(String, BTreeSet<(String, String)>)> = list
+            .nets
+            .iter()
+            .filter(|net| !net.pins.is_empty())
+            .map(|net| {
+                let pins = net
+                    .pins
+                    .iter()
+                    .map(|pin| (reference_of(pin.symbol), pin.number.clone()))
+                    .collect();
+                (net.name.clone(), pins)
+            })
+            .collect();
+        for pin in &list.unconnected {
+            result.push((
+                format!("unconnected-({}-Pad{})", reference_of(pin.symbol), pin.number),
+                BTreeSet::from([(reference_of(pin.symbol), pin.number.clone())]),
+            ));
+        }
+        result.sort_by(|a, b| a.0.cmp(&b.0));
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    #[test]
+    fn hierarchical_netlist_matches_kicad_cli() {
+        let fixture = hierarchical();
+        let dir = std::env::temp_dir().join(format!(
+            "elec-hier-parity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let root = write_hierarchical(&dir);
+
+        // The ground truth: what `kicad-cli` says about the same pair.
+        let expected = match kicad_netlist(&root) {
+            Ok(nets) => nets,
+            Err(error) if is_missing_binary(&error) => {
+                eprintln!("skipping hierarchical parity: {error}");
+                return;
+            }
+            Err(error) => panic!("hierarchical parity: {error}"),
+        };
+
+        // The fixture's sub-sheet lists one reference per symbol instance and
+        // the root's `sheet_instances` block covers only the root path, so
+        // the CLI's own output carries duplicate pin assignments; US-027
+        // states the pin groups, which is what is compared here.
+        let expected_groups: BTreeSet<(String, String)> = expected
+            .iter()
+            .flat_map(|net| net.pins.iter().cloned())
+            .collect();
+        let actual = flattened_nets(&fixture);
+        let actual_groups: BTreeSet<(String, String)> = actual
+            .iter()
+            .flat_map(|(_, pins)| pins.iter().cloned())
+            .collect();
+        assert_eq!(
+            expected_groups, actual_groups,
+            "hierarchical pin assignments against kicad-cli: {actual:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hierarchical_flattening_carries_the_sub_sheet_pin_net() {
+        // Without flattening the sheet instances hold the pins and nothing
+        // joins the two instances; with it, the sub-sheet's R1 joins the net
+        // the root's local label names, and the sub-sheet's R2 joins the net
+        // the sub-sheet's local label N1 names under the instance, as
+        // `/amp_b/N1`.
+        let fixture = hierarchical();
+        let nets = flattened_nets(&fixture);
+        let n1 = nets
+            .iter()
+            .find(|(name, _)| name == "/amp_b/N1")
+            .unwrap_or_else(|| panic!("/amp_b/N1 missing: {nets:?}"));
+        let pins: BTreeSet<&(String, String)> = BTreeSet::from_iter(n1.1.iter());
+        assert!(
+            pins.contains(&(String::from("R1"), String::from("2"))),
+            "R1.2 on /amp_b/N1: {pins:?}"
+        );
+        assert!(
+            pins.contains(&(String::from("R2"), String::from("1"))),
+            "R2.1 on /amp_b/N1: {pins:?}"
+        );
     }
 }
