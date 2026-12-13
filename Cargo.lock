@@ -658,6 +658,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "elec-doc"
+version = "0.1.0"
+dependencies = [
+ "elec-core",
+ "elec-kicad",
+ "elec-lang",
+ "uuid",
+]
+
+[[package]]
 name = "elec-kicad"
 version = "0.1.0"
 dependencies = [
