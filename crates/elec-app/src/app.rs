@@ -243,7 +243,16 @@ fn workbench_ui(
         );
         let mut view_ui = ui.new_child(egui::UiBuilder::new().max_rect(view_rect));
         if let Some(schematic) = &workbench.schematic {
-            elec_app::canvas::schematic(&mut view_ui, view_rect, schematic);
+            let mut clicks: Vec<uuid::Uuid> = Vec::new();
+            elec_app::canvas::schematic(&mut view_ui, view_rect, schematic, &mut clicks);
+            // A canvas click on a symbol jumps the editor to the line that
+            // defines it: the write-back half of the split.
+            if let Some(uuid) = clicks.first() {
+                if let Some(line) = workbench.line_of_symbol(uuid) {
+                    workbench.cursor_line = line;
+                    workbench.scroll_to_line(line);
+                }
+            }
         }
     });
 }
@@ -325,7 +334,25 @@ fn code_editor(
         _ui.fonts(|f| f.layout_job(job.clone()))
     };
 
+    let id = egui::Id::new("elecagent_code_editor");
+    // A canvas click asks the editor to move the cursor to a line. The
+    // request was queued after the editor ran in the previous frame, so
+    // apply it to the stored state the editor reads at the start of this
+    // frame.
+    if let Some(line) = workbench.take_scroll_line() {
+        let mut state = egui::widgets::text_edit::TextEditState::load(ui.ctx(), id)
+            .unwrap_or_default();
+        let offset = workbench.line_map.offset_of_line(line);
+        let char_index = egui::text_selection::text_cursor_state::char_index_from_byte_index(
+            &workbench.buffer,
+            offset,
+        );
+        let cursor = egui::text::CCursor::new(char_index);
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+        state.store(ui.ctx(), id);
+    }
     let resp = egui::TextEdit::multiline(&mut workbench.buffer)
+        .id(id)
         .font(egui::TextStyle::Monospace)
         .layouter(&mut layouter)
         .desired_width(f32::INFINITY)
@@ -337,7 +364,6 @@ fn code_editor(
         workbench.refresh();
     }
 }
-
 /// The problems panel at the bottom: each diagnostic with its message.
 fn problems(ui: &mut egui::Ui, workbench: &Workbench) {
     ui.heading("Problems");

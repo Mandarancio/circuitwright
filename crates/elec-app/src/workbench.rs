@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use elec_core::schematic::Schematic;
 use elec_lang::{self as lang, diagnostic::Diagnostic};
+use uuid::Uuid;
 
 /// One entry in the file tree.
 #[derive(Debug, Clone)]
@@ -40,6 +41,12 @@ pub struct Workbench {
     pub chat_open: bool,
     /// The split ratio: 0.0 = all code, 1.0 = all view.
     pub split_ratio: f32,
+    /// Byte-offset -> line/col map for the open buffer, kept in sync with
+    /// `buffer` on every parse.
+    pub line_map: lang::span::LineMap,
+    /// A scroll request from the canvas: the 0-based line to scroll to,
+    /// taken by the editor on the next frame.
+    pub pending_scroll_line: Option<usize>,
 }
 
 impl Workbench {
@@ -57,7 +64,7 @@ impl Workbench {
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .unwrap_or_default();
-        let (diagnostics, schematic) = parse_buffer(&buffer);
+        let (diagnostics, schematic, line_map) = parse_buffer(&buffer);
         Self {
             root,
             tree,
@@ -69,6 +76,8 @@ impl Workbench {
             tree_open: true,
             chat_open: false,
             split_ratio: settings.split_ratio,
+            line_map,
+            pending_scroll_line: None,
         }
     }
 
@@ -79,9 +88,10 @@ impl Workbench {
 
     /// Re-parses the buffer and updates diagnostics + schematic.
     pub fn refresh(&mut self) {
-        let (diagnostics, schematic) = parse_buffer(&self.buffer);
+        let (diagnostics, schematic, line_map) = parse_buffer(&self.buffer);
         self.diagnostics = diagnostics;
         self.schematic = schematic;
+        self.line_map = line_map;
     }
 
     /// Sets the buffer text and refreshes.
@@ -105,6 +115,37 @@ impl Workbench {
         Ok(())
     }
 
+    /// The 0-based line in the buffer that defines symbol `uuid`, if the
+    /// symbol came from a DSL assign. `None` when the schematic is missing,
+    /// the symbol has no source span, or the span is stale.
+    pub fn line_of_symbol(&self, uuid: &Uuid) -> Option<usize> {
+        let schematic = self.schematic.as_ref()?;
+        let symbol = schematic
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                elec_core::schematic::Item::Symbol(s) => Some(s),
+                _ => None,
+            })
+            .find(|s| &s.uuid == uuid)?;
+        let (start, _end) = symbol.source?;
+        let (line, _col) = self.line_map.line_col(start);
+        // line_col is 1-based; the buffer is 0-based.
+        line.checked_sub(1)
+    }
+
+    /// Asks the editor to scroll `line` (0-based) into view. The request is
+    /// honoured on the next frame; the canvas click sets it.
+    pub fn scroll_to_line(&mut self, line: usize) {
+        self.pending_scroll_line = Some(line);
+    }
+
+    /// Takes the pending scroll request, if any. The caller (the editor)
+    /// clears it once the scroll has been applied.
+    pub fn take_scroll_line(&mut self) -> Option<usize> {
+        self.pending_scroll_line.take()
+    }
+
     /// The diagnostic for a given byte offset, if any.
     pub fn diagnostic_at(&self, offset: usize) -> Option<&Diagnostic> {
         self.diagnostics
@@ -120,20 +161,22 @@ impl Workbench {
     }
 }
 
-/// Parses `text` and returns diagnostics + the lowered schematic (if clean).
-fn parse_buffer(text: &str) -> (Vec<Diagnostic>, Option<Schematic>) {
-    let (doc, diags, _lm) = lang::parse(text);
+/// Parses `text` and returns diagnostics, the lowered schematic (if clean),
+/// and the line map for the source.
+fn parse_buffer(text: &str) -> (Vec<Diagnostic>, Option<Schematic>, lang::span::LineMap) {
+    let (doc, diags, lm) = lang::parse(text);
     if !diags.is_empty() {
-        return (diags, None);
+        return (diags, None, lm);
     }
     match elec_doc::lower(&doc) {
-        Ok(lowered) => (diags, Some(lowered.schematic)),
+        Ok(lowered) => (diags, Some(lowered.schematic), lm),
         Err(e) => (
             vec![Diagnostic::error(
                 elec_lang::span::Span::new(0, 0),
                 format!("lowering error: {e}"),
             )],
             None,
+            lm,
         ),
     }
 }
@@ -194,7 +237,7 @@ mod tests {
     #[test]
     fn parse_buffer_clean_produces_schematic() {
         let text = "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\nR1.pin1 -- R2.pin1\n";
-        let (diags, sch) = parse_buffer(text);
+        let (diags, sch, _lm) = parse_buffer(text);
         assert!(diags.is_empty(), "diags: {diags:?}");
         assert!(sch.is_some(), "schematic produced");
     }
@@ -202,9 +245,56 @@ mod tests {
     #[test]
     fn parse_buffer_bad_produces_diagnostic() {
         let text = "R1 = = =\n";
-        let (diags, sch) = parse_buffer(text);
+        let (diags, sch, _lm) = parse_buffer(text);
         assert!(!diags.is_empty(), "diagnostic produced");
         assert!(sch.is_none(), "no schematic on error");
+    }
+
+    #[test]
+    fn line_of_symbol_finds_the_defining_line() {
+        // Two assigns on lines 1 and 2; the second symbol's source span
+        // must map back to line 2 (0-based: 1).
+        let text = "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\n";
+        let (diags, sch, lm) = parse_buffer(text);
+        assert!(diags.is_empty(), "diags: {diags:?}");
+        let schematic = sch.expect("schematic");
+        let symbols: Vec<_> = schematic
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                elec_core::schematic::Item::Symbol(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let uuids: Vec<_> = symbols.iter().map(|s| s.uuid).collect();
+        assert_eq!(symbols.len(), 2, "two symbols: {symbols:?}");
+        // The first symbol (R1) is defined on line 1 (0-based: 0).
+        let line = symbols[0]
+            .source
+            .map(|(start, _)| lm.line_col(start).0.saturating_sub(1));
+        assert_eq!(line, Some(0), "R1 on line 0");
+        // The second symbol (R2) is defined on line 2 (0-based: 1).
+        let line = symbols[1]
+            .source
+            .map(|(start, _)| lm.line_col(start).0.saturating_sub(1));
+        assert_eq!(line, Some(1), "R2 on line 1");
+        // The workbench method agrees.
+        let workbench = Workbench {
+            root: std::env::temp_dir(),
+            tree: Vec::new(),
+            open_file: None,
+            buffer: text.to_string(),
+            diagnostics: Vec::new(),
+            schematic: Some(schematic),
+            cursor_line: 0,
+            tree_open: true,
+            chat_open: false,
+            split_ratio: 0.5,
+            line_map: lm,
+            pending_scroll_line: None,
+        };
+        assert_eq!(workbench.line_of_symbol(&uuids[0]), Some(0));
+        assert_eq!(workbench.line_of_symbol(&uuids[1]), Some(1));
     }
 
     #[test]

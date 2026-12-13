@@ -49,6 +49,12 @@ impl LineMap {
         (idx + 1, offset - self.line_starts[idx] + 1)
     }
 
+    /// The byte offset at the start of 0-based `line`, clamped to the end of
+    /// the source.
+    pub fn offset_of_line(&self, line: usize) -> usize {
+        self.line_starts.get(line).copied().unwrap_or(usize::MAX)
+    }
+
     /// "line:col" for a span start.
     pub fn line_col_of(&self, span: Span) -> (usize, usize) {
         self.line_col(span.start)

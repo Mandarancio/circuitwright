@@ -55,6 +55,11 @@ pub struct SymbolInstance {
     pub properties: Vec<Property>,
     pub pins: Vec<PinInstance>,
     pub instances: Vec<SymbolInstanceRef>,
+    /// The DSL source this instance came from, as a half-open byte span
+    /// `[start, end)`. `None` for instances that came from a KiCad file or
+    /// were created programmatically.
+    #[serde(default)]
+    pub source: Option<(usize, usize)>,
 }
 
 /// A field of a symbol, such as `Reference` or `Footprint`.
@@ -338,6 +343,7 @@ impl SymbolInstance {
             properties: Vec::new(),
             pins: Vec::new(),
             instances: Vec::new(),
+            source: None,
         }
     }
 }

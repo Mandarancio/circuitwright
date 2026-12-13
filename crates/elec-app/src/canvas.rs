@@ -30,10 +30,22 @@ const OUTLINE_FILL: egui::Color32 = egui::Color32::from_rgb(24, 24, 24);
 /// The background fill KiCad's dark sheet uses for filled shapes.
 const BACKGROUND_FILL: egui::Color32 = egui::Color32::from_rgb(64, 64, 64);
 
+/// How far a click may miss an element's drawn geometry and still count as
+/// a hit, in points.
+const HIT_TOLERANCE: f32 = 8.0;
+
 /// Draws `schematic` in the pane `ui` owns, fitted to the drawing's bounds.
 /// The canvas is rebuilt from scratch every frame, so this is the whole
 /// rendering; the pane must be at least a point tall.
-pub fn schematic(ui: &egui::Ui, rect: egui::Rect, schematic: &elec_core::schematic::Schematic) {
+///
+/// Clicks on a symbol are pushed onto `clicks`: the UUID of the item that
+/// was hit. The caller maps them back to the buffer.
+pub fn schematic(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    schematic: &elec_core::schematic::Schematic,
+    clicks: &mut Vec<uuid::Uuid>,
+) {
     let canvas: Canvas = [rect.width(), rect.height()];
 
     let library: Vec<LibSymbol> = elec_kicad::seed_symbols::symbols();
@@ -50,8 +62,27 @@ pub fn schematic(ui: &egui::Ui, rect: egui::Rect, schematic: &elec_core::schemat
     viewport.fit(bounds, canvas);
     let scale = viewport.scale();
 
+    // Capture clicks on the pane. `Ui::interact` takes a rect in ui-space;
+    // this child ui is laid out at `rect`, so the pane's own rect is it.
+    let response = ui.interact(rect, egui::Id::new("schematic_canvas"), egui::Sense::click());
+    if response.clicked() {
+        let local = ui
+            .input(|input| {
+                input
+                    .pointer
+                    .latest_pos()
+                    .map(|pos| [pos.x - rect.left(), pos.y - rect.top()])
+            })
+            .unwrap_or([0.0, 0.0]);
+        let at = viewport.to_document(local, canvas);
+        let tolerance = f64::from(HIT_TOLERANCE) / f64::from(scale);
+        if let Some(hit) = drawing.hit(at, tolerance) {
+            clicks.push(hit.item);
+        }
+    }
+
     let view = viewport.visible(canvas);
-    let at = |point: elec_core::geometry::Point| {
+    let at_point = |point: elec_core::geometry::Point| {
         let [x, y] = viewport.to_canvas(point, canvas);
         egui::pos2(rect.left() + x, rect.top() + y)
     };
@@ -66,7 +97,7 @@ pub fn schematic(ui: &egui::Ui, rect: egui::Rect, schematic: &elec_core::schemat
                     width,
                     fill,
                 } => {
-                    let points: Vec<egui::Pos2> = points.iter().map(|p| at(*p)).collect();
+                    let points: Vec<egui::Pos2> = points.iter().map(|p| at_point(*p)).collect();
                     if points.len() < 2 {
                         continue;
                     }
@@ -89,7 +120,7 @@ pub fn schematic(ui: &egui::Ui, rect: egui::Rect, schematic: &elec_core::schemat
                     width,
                     fill,
                 } => {
-                    let centre = at(*centre);
+                    let centre = at_point(*centre);
                     let radius = (radius * f64::from(scale)) as f32;
                     let fill = fill_colour(*fill);
                     if fill != egui::Color32::TRANSPARENT {

@@ -169,6 +169,7 @@ impl Lowering {
             ValueExpr::Part { kind, value, props, .. } => {
                 let lib_id = part_lib_id(kind);
                 let mut symbol = SymbolInstance::new(&format!("elec-seed:{lib_id}"), self.position());
+                symbol.source = Some((assign.span.start, assign.span.end));
                 symbol.properties.push(prop("Reference", &name));
                 if let Some(v) = value {
                     symbol.properties.push(prop("Value", &v.text));
@@ -206,7 +207,8 @@ impl Lowering {
                         })
                     }
                 };
-                let symbol = SymbolInstance::new(&format!("elec-seed:{lib_id}"), self.position());
+                let mut symbol = SymbolInstance::new(&format!("elec-seed:{lib_id}"), self.position());
+                symbol.source = Some((assign.span.start, assign.span.end));
                 self.rails.push(Rail { symbol, net });
                 Ok(())
             }

@@ -1249,6 +1249,7 @@ fn symbol(node: &[Sexp]) -> Result<SymbolInstance, ReadError> {
             .into_iter()
             .flatten()
             .collect(),
+        source: None,
     })
 }
 
