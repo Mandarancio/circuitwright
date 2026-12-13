@@ -69,12 +69,17 @@ fn opened(launched: elec_app::launch::Launched) -> ExitCode {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "elecagent".to_string());
     let shell = shell_for(&launched).map(|shell| shell.with_keymap(keymap()));
-    let workbench = elec_app::workbench::Workbench::open(
+    let settings = elec_app::settings::Settings::load().unwrap_or_else(|error| {
+        eprintln!("elec-agent: {error}; using the default settings");
+        elec_app::settings::Settings::default()
+    });
+    let workbench = elec_app::workbench::Workbench::open_with(
         launched
             .root
             .parent()
             .unwrap_or(std::path::Path::new("."))
             .to_path_buf(),
+        &settings,
     );
     match app::run(title, shell, workbench) {
         Ok(()) => ExitCode::SUCCESS,

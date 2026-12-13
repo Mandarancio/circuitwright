@@ -45,6 +45,11 @@ pub struct Workbench {
 impl Workbench {
     /// Opens a project at `root`, scanning for `.ecl` files.
     pub fn open(root: PathBuf) -> Self {
+        Self::open_with(root, &crate::settings::Settings::default())
+    }
+
+    /// Opens a project at `root` with the user's settings applied.
+    pub fn open_with(root: PathBuf, settings: &crate::settings::Settings) -> Self {
         let tree = scan_dir(&root, 0);
         // Find the first .ecl file to open.
         let open_file = find_first_ecl(&tree, &root);
@@ -63,8 +68,13 @@ impl Workbench {
             cursor_line: 0,
             tree_open: true,
             chat_open: false,
-            split_ratio: 0.5,
+            split_ratio: settings.split_ratio,
         }
+    }
+
+    /// Sets the split ratio, clamped to [0.0, 1.0].
+    pub fn set_split_ratio(&mut self, ratio: f32) {
+        self.split_ratio = ratio.clamp(0.0, 1.0);
     }
 
     /// Re-parses the buffer and updates diagnostics + schematic.
@@ -220,5 +230,31 @@ mod tests {
     fn language_for_other_files_is_rust() {
         assert_eq!(language_for(Path::new("notes.txt")), "rust");
         assert_eq!(language_for(Path::new("dir/board")), "rust");
+    }
+
+    #[test]
+    fn open_with_applies_the_settings_split_ratio() {
+        let dir = std::env::temp_dir().join("elecagent_test_wb_settings");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.ecl"), "R1 = res \"1k\"").unwrap();
+        let settings = crate::settings::Settings { split_ratio: 0.25 };
+        let workbench = Workbench::open_with(dir.clone(), &settings);
+        assert!((workbench.split_ratio - 0.25).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_split_ratio_clamps_to_the_unit_interval() {
+        let dir = std::env::temp_dir().join("elecagent_test_wb_clamp");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.ecl"), "R1 = res \"1k\"").unwrap();
+        let mut workbench = Workbench::open(dir.clone());
+        workbench.set_split_ratio(-1.0);
+        assert_eq!(workbench.split_ratio, 0.0);
+        workbench.set_split_ratio(2.0);
+        assert_eq!(workbench.split_ratio, 1.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

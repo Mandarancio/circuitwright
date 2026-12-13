@@ -679,6 +679,7 @@ dependencies = [
  "elec-kicad",
  "elec-lang",
  "png 0.17.16",
+ "serde",
  "syntect",
  "toml",
  "uuid",

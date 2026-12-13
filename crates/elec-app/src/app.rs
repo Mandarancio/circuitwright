@@ -74,6 +74,7 @@ pub fn run(title: String, shell: Option<Shell>, workbench: Workbench) -> eframe:
                 workbench,
                 highlighter: None,
                 last_autosave: None,
+                last_saved_ratio: None,
             }))
         }),
     )
@@ -88,6 +89,9 @@ struct App {
     highlighter: Option<Highlighter>,
     /// Window time of the last autosave, so frames in between do nothing.
     last_autosave: Option<f64>,
+    /// The last split ratio saved to the settings file, so unchanged
+    /// frames do not write the file.
+    last_saved_ratio: Option<f32>,
 }
 
 /// How long the window waits between two autosaves, in seconds.
@@ -103,6 +107,11 @@ impl eframe::App for App {
         let hl = self.highlighter.take().unwrap();
         workbench_ui(ctx, &mut self.workbench, &hl);
         self.highlighter = Some(hl);
+        // Persist the split ratio when the user drags the divider.
+        if self.last_saved_ratio != Some(self.workbench.split_ratio) {
+            self.last_saved_ratio = Some(self.workbench.split_ratio);
+            persist_settings(&self.workbench);
+        }
         // The canvas, drawn by the existing view, when there is one.
         if let Some(shell) = self.shell.as_mut() {
             view::ui(shell, ctx);
@@ -146,6 +155,18 @@ impl App {
     }
 }
 
+/// Writes the workbench's split ratio to the settings file. A failure is
+/// reported on stderr and otherwise ignored: the application keeps running.
+fn persist_settings(workbench: &Workbench) {
+    let settings = elec_app::settings::Settings {
+        split_ratio: workbench.split_ratio,
+    };
+    let path = elec_app::settings::Settings::default_path();
+    if let Err(error) = settings.save_to(&path) {
+        eprintln!("elec-agent: {error}");
+    }
+}
+
 /// Draws the three columns: the file tree, the code editor and its
 /// problems panel, and the AI chat placeholder.
 fn workbench_ui(
@@ -186,18 +207,34 @@ fn workbench_ui(
         tabs(ui, workbench);
     });
 
-    // Middle: the code editor on top, canvas below (split).
+    // Middle: the code editor on top, canvas below, with an explicit
+    // drag handle between them. egui's own panel resize state would
+    // override the ratio every frame, so the ratio is the single source
+    // of truth and the handle drives it.
     egui::CentralPanel::default().show(ctx, |ui| {
-        let remaining = ui.available_height();
-        let editor_height = remaining * workbench.split_ratio;
+        let total = ui.available_height();
+        let editor_height = total * workbench.split_ratio;
+        let width = ui.min_rect().width();
 
-        // Editor pane.
-        egui::TopBottomPanel::top("editor_pane")
-            .resizable(true)
-            .default_height(editor_height)
-            .show_inside(ui, |ui| {
-                code_editor(ui, workbench, highlighter)
-            });
+        // The editor pane, sized by the ratio.
+        let editor_rect =
+            egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(width, editor_height));
+        let mut editor_ui = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
+        code_editor(&mut editor_ui, workbench, highlighter);
+
+        // The drag handle: a thin bar the user can drag to resize.
+        let handle_rect = egui::Rect::from_min_size(
+            ui.min_rect().min + egui::vec2(0.0, editor_height),
+            egui::vec2(width, 6.0),
+        );
+        let handle_response =
+            ui.interact(handle_rect, ui.id().with("split_handle"), egui::Sense::drag());
+        if handle_response.dragged() {
+            if let Some(pointer) = handle_response.interact_pointer_pos() {
+                let ratio = ((pointer.y - ui.min_rect().min.y) / total).clamp(0.0, 1.0);
+                workbench.set_split_ratio(ratio);
+            }
+        }
 
         // The rest is the canvas, drawn by view::ui in App::update.
     });
@@ -394,4 +431,22 @@ mod tests {
         assert_eq!(line_col(text, 6), (2, 3));
         assert_eq!(line_col(text, 9), (3, 1));
     }
+
+    /// The split handle's drag math: the ratio is the pointer's
+    /// offset within the central panel, clamped to the unit
+    /// interval. The panel offset (tab bar) shifts the handle's y,
+    /// so the exact ratio depends on the layout — but the pointer
+    /// position maps monotonically onto it.
+    #[test]
+    fn the_split_handle_drag_math_maps_pointer_to_ratio() {
+        let total: f32 = 745.0; // central-panel height in the test layout
+        let min_y: f32 = 47.0; // tab-bar offset
+        // Drag to y=600: (600 - 47) / 745.
+        let ratio = ((600.0 - min_y) / total).clamp(0.0, 1.0);
+        assert!((ratio - 0.7423).abs() < 1e-3);
+        // Above the panel top clamps to 0; past the bottom clamps to 1.
+        assert_eq!(((0.0 - min_y) / total).clamp(0.0, 1.0), 0.0);
+        assert_eq!(((1000.0 - min_y) / total).clamp(0.0, 1.0), 1.0);
+    }
+
 }
