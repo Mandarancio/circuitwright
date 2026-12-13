@@ -351,6 +351,7 @@ With no FILE, prompts for a circuit file."
                   (read-file-name "Circuit file: " nil nil t))))
     (unless file
       (user-error "elecagent: no circuit file selected"))
+    (message "elecagent: launching interactive viewer for %s..." (file-name-nondirectory file))
     (elecagent--run-async
      (elecagent--python)
      (elecagent--cli-args "view" file)
@@ -359,7 +360,7 @@ With no FILE, prompts for a circuit file."
        (let ((out (with-current-buffer (process-buffer proc)
                     (buffer-substring-no-properties (point-min) (point-max)))))
          (if (string-match "\"ok\": true" out)
-             (message "elecagent: opened interactive viewer")
+             (message "elecagent: interactive viewer opened")
            (message "elecagent view failed: %s" (string-trim out)))))
      (when-let* ((pp (elecagent--python-path-env)))
        (list (cons "PYTHONPATH" pp))))))
