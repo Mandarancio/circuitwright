@@ -7,7 +7,7 @@
 
 use eframe::egui;
 use egui::{Event, Key as EguiKey, Modifiers, ViewportCommand};
-use egui_extras::syntax_highlighting::{CodeTheme, highlight};
+use egui_extras::syntax_highlighting::{CodeTheme, SyntectSettings, highlight_with};
 
 use elec_app::key::Key;
 use elec_app::shell::Shell;
@@ -17,26 +17,44 @@ use elec_app::workbench::Workbench;
 /// The window's minimum size in logical pixels.
 const INNER_SIZE: [f32; 2] = [1200.0, 800.0];
 
-/// The DSL language as egui_extras calls it; plain Rust until an `.ecl`
-/// grammar is registered.
-const DSL_LANGUAGE: &str = "rust";
+/// The `.ecl` grammar, compiled once from the bundled sublime-syntax file.
+const ECL_SYNTAX: &str = include_str!("../grammars/ecl.sublime-syntax");
 
-/// The default height of the problems panel, in points.
-const PROBLEMS_HEIGHT: f32 = 120.0;
-
-/// The syntax theme, loaded once.
+/// The syntax highlighter: the theme and a syntax set holding the `.ecl`
+/// grammar on top of syntect's defaults.
 struct Highlighter {
     theme: CodeTheme,
+    settings: SyntectSettings,
 }
 
 impl Highlighter {
     fn new(ctx: &egui::Context) -> Self {
+        let mut settings = SyntectSettings::default();
+        // The default set cannot gain a syntax after the fact, so the
+        // bundled `.ecl` grammar is compiled into a set of its own; the
+        // highlighter looks the language up by name, and a broken bundle
+        // degrades to no highlighting rather than panicking.
+        if let Ok(grammar) = syntect::parsing::SyntaxDefinition::load_from_str(ECL_SYNTAX, true, None)
+        {
+            let mut builder = syntect::parsing::SyntaxSetBuilder::new();
+            builder.add(grammar);
+            settings.ps = builder.build();
+        }
         Self {
             theme: egui_extras::syntax_highlighting::CodeTheme::from_memory(ctx, &ctx.style()),
+            settings,
         }
     }
 
+    /// The syntect language name for a file, from [`Workbench`]'s rule:
+    /// `ecl` for `.ecl` files, `rust` for everything else.
+    fn language_for(path: Option<&std::path::Path>) -> &'static str {
+        path.map(elec_app::workbench::language_for).unwrap_or("rust")
+    }
 }
+
+/// The default height of the problems panel, in points.
+const PROBLEMS_HEIGHT: f32 = 120.0;
 
 /// Shows the workbench in a window until the user quits. A pure `.ecl`
 /// project has no canvas shell.
@@ -245,9 +263,19 @@ fn code_editor(
 ) {
     // Clone the buffer for the layouter so we can take &mut later.
     let code_for_layout = workbench.buffer.clone();
+    // The syntax follows the open file: the bundled `.ecl` grammar for DSL
+    // files, Rust for everything else.
+    let language = Highlighter::language_for(workbench.open_file.as_deref());
     // Build the highlighted job before the closure, so the closure only
     // captures the job (not ui or any borrow of it).
-    let job = highlight(ui.ctx(), &ui.style(), &highlighter.theme, &code_for_layout, DSL_LANGUAGE);
+    let job = highlight_with(
+        ui.ctx(),
+        &ui.style(),
+        &highlighter.theme,
+        &code_for_layout,
+        language,
+        &highlighter.settings,
+    );
     let mut layouter = move |_ui: &egui::Ui, _buffer: &dyn egui::TextBuffer, _row_height: f32| {
         _ui.fonts(|f| f.layout_job(job.clone()))
     };

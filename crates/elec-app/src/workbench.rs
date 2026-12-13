@@ -166,6 +166,17 @@ fn find_first_ecl(entries: &[FileEntry], root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The syntax highlighter's language for a file: `ecl` for `.ecl` files,
+/// `rust` for everything else. The editor only holds DSL and KiCad files
+/// today; a non-DSL file keeps Rust highlighting until a grammar for it
+/// exists.
+pub fn language_for(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("ecl") => "ecl",
+        _ => "rust",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +209,16 @@ mod tests {
         let found = find_first_ecl(&entries, &dir);
         assert!(found.is_some(), "found an ecl file");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn language_for_ecl_files_is_ecl() {
+        assert_eq!(language_for(Path::new("a/b/main.ecl")), "ecl");
+    }
+
+    #[test]
+    fn language_for_other_files_is_rust() {
+        assert_eq!(language_for(Path::new("notes.txt")), "rust");
+        assert_eq!(language_for(Path::new("dir/board")), "rust");
     }
 }

@@ -1,0 +1,308 @@
+%YAML 1.2
+---
+# Sublime Text syntax for the elecagent `.ecl` circuit DSL.
+#
+# Covers the grammar elec-lang accepts: project / board / circuit blocks,
+# net declarations, assignments and connection chains, simulation analyses
+# (dc, ac, tran, op, noise, sp, temp), board stackup/rules/place/route
+# sections, units with SI suffixes, and component references like R1.pin1.
+
+name: elec
+file_extensions:
+  - ecl
+scope: source.ecl
+
+variables:
+  identifier: '[A-Za-z_][A-Za-z0-9_]*'
+  # A number with an optional unit suffix: 10k, 100nF, 4.7meg, 33, 1e-9.
+  number: '(?:\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?)'
+  unit: '(?:meg|mil|kil?|megas?|nano?|pico?|milli?|micro|k|G|M|T|m|n|p|u|f|Hz|ohm|F|H|V|A|W|s)?'
+
+contexts:
+  main:
+    - include: comments
+    - include: statements
+
+  comments:
+    - match: '//.*$'
+      scope: comment.line.double-slash.ecl
+      push: comment_content
+    - match: '/\*'
+      scope: punctuation.definition.comment.begin.ecl
+      push: comment_block
+
+  comment_content:
+    - meta_scope: comment.line.double-slash.ecl
+    - match: $\n?
+      pop: true
+
+  comment_block:
+    - meta_scope: comment.block.ecl
+    - match: \*/
+      scope: punctuation.definition.comment.end.ecl
+      pop: true
+
+  statements:
+    - include: project
+    - include: board
+    - include: circuit
+    - include: net-decl
+    - include: connect
+    - include: assign
+    - include: keywords
+
+  # ---------------------------------------------------------------- blocks
+
+  project:
+    - match: '\b(project)\b\s*("([^"]*)")?\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        3: string.quoted.double.ecl
+        5: punctuation.section.block.begin.ecl
+      push: project_body
+
+  project_body:
+    - meta_scope: meta.block.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: simulate
+    - include: comments
+    - include: numbers
+    - include: strings
+    - include: identifiers
+
+  simulate:
+    - match: '\b(simulate)\b\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        2: punctuation.section.block.begin.ecl
+      push: simulate_body
+
+  simulate_body:
+    - meta_scope: meta.block.simulate.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: analysis
+    - include: comments
+
+  analysis:
+    - match: '\b(analysis)\b\s*\b(op|dc|ac|tran|noise|sp|temp)\b'
+      captures:
+        1: keyword.control.ecl
+        2: support.function.analysis.ecl
+      push: analysis_body
+
+  analysis_body:
+    - meta_scope: meta.block.analysis.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: sweep
+    - include: comments
+    - include: numbers
+    - include: strings
+    - include: keywords-analysis
+    - include: identifiers
+
+  sweep:
+    - match: '\b(sweep)\b'
+      scope: keyword.other.ecl
+      push: sweep_body
+
+  sweep_body:
+    - meta_scope: meta.sweep.ecl
+    - match: (?=\})
+      pop: true
+    - include: comments
+    - include: numbers
+    - include: keywords-sweep
+    - include: identifiers
+
+  board:
+    - match: '\b(board)\b\s*("([^"]*)")?\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        3: string.quoted.double.ecl
+        5: punctuation.section.block.begin.ecl
+      push: board_body
+
+  board_body:
+    - meta_scope: meta.block.board.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: stackup
+    - include: rules
+    - include: place
+    - include: route
+    - include: comments
+    - include: numbers
+    - include: strings
+    - include: identifiers
+
+  stackup:
+    - match: '\b(stackup)\b\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        2: punctuation.section.block.begin.ecl
+      push: stackup_body
+
+  stackup_body:
+    - meta_scope: meta.block.stackup.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: comments
+    - include: numbers
+    - include: strings
+    - include: identifiers
+
+  rules:
+    - match: '\b(rules)\b\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        2: punctuation.section.section.block.begin.ecl
+      push: rules_body
+
+  rules_body:
+    - meta_scope: meta.block.rules.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: comments
+    - include: numbers
+    - include: strings
+    - include: identifiers
+
+  place:
+    - match: '\b(place)\b\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        2: punctuation.section.block.begin.ecl
+      push: place_body
+
+  place_body:
+    - meta_scope: meta.block.place.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: comments
+    - include: numbers
+    - include: strings
+    - include: identifiers
+
+  route:
+    - match: '\b(route)\b\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        2: punctuation.section.block.begin.ecl
+      push: route_body
+  route_body:
+    - meta_scope: meta.block.route.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: comments
+    - include: numbers
+    - include: strings
+    - include: identifiers
+
+  circuit:
+    - match: '\b(circuit)\b\s*("([^"]*)")?\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        3: string.quoted.double.ecl
+        5: punctuation.section.block.begin.ecl
+      push: circuit_body
+
+  circuit_body:
+    - meta_scope: meta.block.circuit.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: comments
+    - include: statements
+
+  # ------------------------------------------------------------- statements
+
+  net-decl:
+    - match: '\b(net)\b\s*({{identifier}})\s*(\{)?'
+      captures:
+        1: keyword.control.ecl
+        2: entity.name.type.net.ecl
+        3: punctuation.section.block.begin.ecl
+      push: net_body
+
+  net_body:
+    - meta_scope: meta.block.net.ecl
+    - match: '\}'
+      scope: punctuation.section.block.end.ecl
+      pop: true
+    - include: comments
+    - include: pin-refs
+    - include: identifiers
+
+  # An assignment: `NAME = value` or `NAME = func("args")`.
+  assign:
+    - match: '({{identifier}})\s*(=)'
+      captures:
+        1: variable.other.ecl
+        2: keyword.operator.ecl
+      push: assign_value
+
+  assign_value:
+    - meta_scope: meta.expression.assign.ecl
+    - match: (?=\n|;)
+      pop: true
+    - include: comments
+    - include: numbers
+    - include: strings
+    - include: pin-refs
+    - include: identifiers
+
+  # A connection chain: `A -- B -- C`.
+  connect:
+    - match: '--'
+      scope: keyword.operator.connection.ecl
+
+  pin-refs:
+    # Component reference with a pin: R1.pin1, C2.2, U3A.VCC.
+    - match: '\b({{identifier}})(\.(?:pin)?[A-Za-z0-9_]+)?'
+      captures:
+        1: variable.other.reference.ecl
+        2: entity.name.pin.ecl
+
+  identifiers:
+    - match: '{{identifier}}'
+      scope: variable.other.ecl
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.ecl
+      push: string_double
+
+  string_double:
+    - meta_scope: string.quoted.double.ecl
+    - match: '"'
+      scope: punctuation.definition.string.end.ecl
+      pop: true
+    - match: '\\.'
+      scope: constant.character.escape.ecl
+
+  numbers:
+    - match: '{{number}}{{unit}}\b'
+      scope: constant.numeric.ecl
+
+  keywords:
+    - match: '\b(project|board|circuit|net|simulate|analysis|stackup|rules|place|route|sweep|layer)\b'
+      scope: keyword.control.ecl
+
+  keywords-analysis:
+    - match: '\b(op|dc|ac|tran|noise|sp|temp)\b'
+      scope: support.function.analysis.ecl
+
+  keywords-sweep:
+    - match: '\b(lin|dec|oct|log)\b'
+      scope: support.function.sweep.ecl
