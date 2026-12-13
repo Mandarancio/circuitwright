@@ -342,9 +342,15 @@ Returns (exit-code . output-string)."
 
 ;;;###autoload
 (defun elecagent-view (&optional file)
-  "Open the circuit in FILE in the interactive schematic viewer (elec-agent)."
+  "Open the circuit in FILE in the interactive schematic viewer (elec-agent).
+With no FILE, prompts for a circuit file."
   (interactive)
-  (let ((file (or file (elecagent--circuit-file))))
+  (let ((file (or file
+                  (when-let* ((buf-file (buffer-file-name)))
+                    buf-file)
+                  (read-file-name "Circuit file: " nil nil t))))
+    (unless file
+      (user-error "elecagent: no circuit file selected"))
     (elecagent--run-async
      (elecagent--python)
      (elecagent--cli-args "view" file)
@@ -352,8 +358,9 @@ Returns (exit-code . output-string)."
      (lambda (proc _event)
        (let ((out (with-current-buffer (process-buffer proc)
                     (buffer-substring-no-properties (point-min) (point-max)))))
-         (when (string-match "\"ok\": true" out)
-           (message "elecagent: opened interactive viewer"))))
+         (if (string-match "\"ok\": true" out)
+             (message "elecagent: opened interactive viewer")
+           (message "elecagent view failed: %s" (string-trim out)))))
      (when-let* ((pp (elecagent--python-path-env)))
        (list (cons "PYTHONPATH" pp))))))
 
