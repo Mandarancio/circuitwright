@@ -35,26 +35,48 @@ fn main() -> ExitCode {
             scene,
             out,
             launched,
-        } => match elec_app::render::screenshot(&mut scene.open(launched.project), &out) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("elec-agent: {error}");
-                ExitCode::from(FAILURE)
+        } => {
+            let Some(project) = launched.project.clone() else {
+                eprintln!(
+                    "elec-agent: --screenshot needs a .kicad_pro; {} is a pure .ecl project",
+                    launched.root.display()
+                );
+                return ExitCode::from(FAILURE);
+            };
+            match elec_app::render::screenshot(&mut scene.open(project), &out) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("elec-agent: {error}");
+                    ExitCode::from(FAILURE)
+                }
             }
-        },
+        }
         Invocation::Open(launched) => opened(*launched),
     }
+}
+
+/// The canvas shell for a launch, when there is one: a pure `.ecl`
+/// project has no KiCad schematic to draw.
+fn shell_for(launched: &elec_app::launch::Launched) -> Option<elec_app::shell::Shell> {
+    launched.project.clone().map(Shell::new)
 }
 
 /// Shows the opened project in a window.
 fn opened(launched: elec_app::launch::Launched) -> ExitCode {
     let title = launched
-        .kicad_pro
+        .root
         .file_stem()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "elecagent".to_string());
-    let shell = Shell::new(launched.project).with_keymap(keymap());
-    match app::run(title, shell) {
+    let shell = shell_for(&launched).map(|shell| shell.with_keymap(keymap()));
+    let workbench = elec_app::workbench::Workbench::open(
+        launched
+            .root
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .to_path_buf(),
+    );
+    match app::run(title, shell, workbench) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("elec-agent: {error}");

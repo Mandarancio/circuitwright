@@ -5,6 +5,9 @@ edition.workspace = true
 
 [dependencies]
 elec-core = { path = "../elec-core" }
+elec-lang = { path = "../elec-lang" }
+elec-doc = { path = "../elec-doc" }
+egui_extras = { version = "0.32", features = ["syntect"] }
 elec-kicad = { path = "../elec-kicad" }
 toml = "0.9"
 uuid = "1"

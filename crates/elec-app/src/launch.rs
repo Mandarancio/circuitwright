@@ -10,11 +10,12 @@ use elec_kicad::project::{self as files, ProjectError};
 use crate::scene::Scene;
 
 /// How the application is started.
-pub const USAGE: &str = "usage: elec-agent [<dir|.kicad_pro>]
-       elec-agent --screenshot <scene> --out <png> [<dir|.kicad_pro>]
+pub const USAGE: &str = "usage: elec-agent [<dir|.ecl|.kicad_pro>]
+       elec-agent --screenshot <scene> --out <png> [<dir|.ecl|.kicad_pro>]
 
-Opens the KiCad project in <dir>, or named by the .kicad_pro file. With no
-argument, the project in the current directory.
+Opens the elec project in <dir>, or the .ecl / .kicad_pro file named.
+With no argument, the project in the current directory. A pure .ecl project
+needs no .kicad_pro; KiCad files are read and exported when present.
 
 --screenshot renders <scene> of the project to <png> and exits, without
 opening a window.";
@@ -27,10 +28,12 @@ pub fn usage() -> String {
 /// The project the application shows.
 #[derive(Debug)]
 pub struct Launched {
-    /// The `.kicad_pro` that was opened.
-    pub kicad_pro: PathBuf,
-    /// The project, read from `.elec/project.toml`.
-    pub project: Project,
+    /// The root file that was opened: a `.ecl`, a `.kicad_pro`, or a
+    /// directory that holds one.
+    pub root: PathBuf,
+    /// The KiCad project, when a `.kicad_pro` exists; `None` for a pure
+    /// `.ecl` project.
+    pub project: Option<Project>,
 }
 
 /// Why the application could not start.
@@ -111,9 +114,9 @@ pub fn launch(args: &[OsString], cwd: &Path) -> Result<Invocation, LoadError> {
 
 /// Opens the project the command line `args` names, relative to `cwd`.
 ///
-/// No argument opens the project in `cwd`; a directory the one `.kicad_pro`
-/// in it; a file that `.kicad_pro` itself. A path that is neither is no
-/// project.
+/// No argument opens the project in `cwd`; a directory the `.ecl` or
+/// `.kicad_pro` in it; a file itself. A pure `.ecl` project needs no
+/// `.kicad_pro`. A path that is neither is no project.
 pub fn load(args: &[OsString], cwd: &Path) -> Result<Launched, LoadError> {
     let [arg] = args else {
         if args.is_empty() {
@@ -133,24 +136,66 @@ pub fn load(args: &[OsString], cwd: &Path) -> Result<Launched, LoadError> {
     } else {
         cwd.join(path)
     };
-    let kicad_pro = if path.is_dir() {
-        files::find(&path).map_err(LoadError::Project)?
-    } else if path.is_file() {
-        std::path::absolute(&path).map_err(|error| LoadError::Project(ProjectError::Io(error)))?
-    } else {
-        return Err(LoadError::Project(ProjectError::NoProject(
-            std::path::absolute(&path).unwrap_or_else(|_| path.clone()),
-        )));
-    };
-    let project = files::open(&kicad_pro).map_err(LoadError::Project)?;
-    Ok(Launched { kicad_pro, project })
+    open(path)
 }
 
-/// Opens the one `.kicad_pro` directly inside `dir`.
+/// Opens a `.ecl` or `.kicad_pro` file, or a directory holding one.
+///
+/// A directory is resolved by preferring a `.kicad_pro` (KiCad interop)
+/// and falling back to the first `.ecl` file found recursively.
+fn open(path: PathBuf) -> Result<Launched, LoadError> {
+    if path.is_dir() {
+        return open_in(&path);
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    match ext {
+        "ecl" | "kicad_pro" => {
+            let root = std::path::absolute(&path)
+                .map_err(|error| LoadError::Project(ProjectError::Io(error)))?;
+            let project = if ext == "kicad_pro" {
+                Some(files::open(&root).map_err(LoadError::Project)?)
+            } else {
+                // Pure .ecl: no KiCad project.
+                None
+            };
+            Ok(Launched { root, project })
+        }
+        _ => Err(LoadError::Project(ProjectError::NoProject(path))),
+    }
+}
+
+/// Opens the project inside `dir`: a `.kicad_pro` if present, otherwise
+/// the first `.ecl` file found recursively.
 fn open_in(dir: &Path) -> Result<Launched, LoadError> {
-    let kicad_pro = files::find(dir).map_err(LoadError::Project)?;
-    let project = files::open(&kicad_pro).map_err(LoadError::Project)?;
-    Ok(Launched { kicad_pro, project })
+    // Prefer .kicad_pro for full KiCad interop.
+    if let Ok(kicad_pro) = files::find(dir) {
+        let project = files::open(&kicad_pro).map_err(LoadError::Project)?;
+        return Ok(Launched { root: kicad_pro, project: Some(project) });
+    }
+    // Fall back to .ecl files.
+    let root = find_ecl(dir).ok_or_else(|| {
+        LoadError::Project(ProjectError::NoProject(
+            std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
+        ))
+    })?;
+    Ok(Launched { root, project: None })
+}
+
+/// Finds the first `.ecl` file in `dir`, recursively.
+fn find_ecl(dir: &Path) -> Option<PathBuf> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let entries = std::fs::read_dir(&current).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "ecl") {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -185,11 +230,27 @@ mod tests {
         .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
-        assert_eq!(by_dir.kicad_pro, by_file.kicad_pro);
-        assert_eq!(by_dir.kicad_pro, dir.join("robot.kicad_pro"));
+        assert_eq!(by_dir.root, by_file.root);
+        assert_eq!(by_dir.root, dir.join("robot.kicad_pro"));
         assert_eq!(by_dir.project, by_file.project);
-        assert_eq!(by_dir.project.root_schematic, dir.join("robot.kicad_sch"));
-        assert!(by_dir.project.boards.is_empty());
+        let project = by_dir.project.as_ref().unwrap();
+        assert_eq!(project.root_schematic, dir.join("robot.kicad_sch"));
+        assert!(project.boards.is_empty());
+    }
+
+    #[test]
+    fn a_pure_ecl_project_needs_no_kicad_pro() {
+        let dir = scratch();
+        std::fs::write(dir.join("circuit.ecl"), "R1 = res \"10k\"\n").unwrap();
+
+        let by_file = load(&args(&[dir.join("circuit.ecl").to_str().unwrap()]), cwd()).unwrap();
+        let by_dir = load(&args(&[dir.to_str().unwrap()]), cwd()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(by_file.project.is_none(), "no KiCad project for a .ecl file");
+        assert_eq!(by_file.root, dir.join("circuit.ecl"));
+        assert!(by_dir.project.is_none(), "a bare .ecl dir is pure too");
+        assert_eq!(by_dir.root, dir.join("circuit.ecl"));
     }
 
     #[test]
@@ -200,7 +261,7 @@ mod tests {
         let launched = load(&args(&["robot.kicad_pro"]), &dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
-        assert_eq!(launched.kicad_pro, dir.join("robot.kicad_pro"));
+        assert_eq!(launched.root, dir.join("robot.kicad_pro"));
     }
 
     #[test]
@@ -211,7 +272,7 @@ mod tests {
         let launched = load(&[], &dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
 
-        assert_eq!(launched.kicad_pro, dir.join("robot.kicad_pro"));
+        assert_eq!(launched.root, dir.join("robot.kicad_pro"));
     }
 
     #[test]
@@ -268,7 +329,7 @@ mod tests {
         };
         assert_eq!(scene, Scene::PaletteQuery);
         assert_eq!(out, dir.join("shot.png"));
-        assert_eq!(launched.kicad_pro, dir.join("robot.kicad_pro"));
+        assert_eq!(launched.root, dir.join("robot.kicad_pro"));
     }
 
     #[test]
@@ -299,7 +360,7 @@ mod tests {
 
         assert_eq!(scene, Scene::Normal);
         assert_eq!(out, dir.join("n.png"));
-        assert_eq!(launched.kicad_pro, dir.join("robot.kicad_pro"));
+        assert_eq!(launched.root, dir.join("robot.kicad_pro"));
     }
 
     #[test]

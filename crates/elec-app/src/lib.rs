@@ -15,6 +15,7 @@ pub mod autosave;
 pub mod drawing;
 pub mod key;
 pub mod keymap;
+pub mod workbench;
 pub mod launch;
 pub mod palette;
 pub mod render;

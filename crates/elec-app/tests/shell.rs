@@ -77,10 +77,11 @@ fn cwd() -> &'static Path {
     Path::new("/home/me")
 }
 
-/// Opens the project `args` names and puts a shell over it.
+/// Opens the project `args` names and puts a shell over it. The tests
+/// here open `.kicad_pro` files, so a project is always present.
 fn launch(list: &[&str]) -> Shell {
     let launched = load(&args(list), cwd()).unwrap();
-    Shell::new(launched.project)
+    Shell::new(launched.project.expect("a .kicad_pro launch"))
 }
 
 fn type_query(shell: &mut Shell, query: &str) {

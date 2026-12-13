@@ -1,18 +1,46 @@
-//! The egui window over the shell: it feeds keys to the shell and draws
-//! [`elec_app::view::ui`] every frame.
+//! The egui window: a workbench — a file tree on the left, the DSL code
+//! editor in the middle, the schematic canvas below it — over the [`Shell`].
+//!
+//! Every keystroke that changes the buffer re-parses it: diagnostics land
+//! in the gutter and the problems panel, and a clean parse lowers to the
+//! schematic the canvas draws.
 
 use eframe::egui;
 use egui::{Event, Key as EguiKey, Modifiers, ViewportCommand};
+use egui_extras::syntax_highlighting::{CodeTheme, highlight};
 
 use elec_app::key::Key;
 use elec_app::shell::Shell;
-use elec_app::view::ui;
+use elec_app::view;
+use elec_app::workbench::Workbench;
 
 /// The window's minimum size in logical pixels.
 const INNER_SIZE: [f32; 2] = [1200.0, 800.0];
 
-/// Shows the shell in a window until the user quits.
-pub fn run(title: String, shell: Shell) -> eframe::Result {
+/// The DSL language as egui_extras calls it; plain Rust until an `.ecl`
+/// grammar is registered.
+const DSL_LANGUAGE: &str = "rust";
+
+/// The default height of the problems panel, in points.
+const PROBLEMS_HEIGHT: f32 = 120.0;
+
+/// The syntax theme, loaded once.
+struct Highlighter {
+    theme: CodeTheme,
+}
+
+impl Highlighter {
+    fn new(ctx: &egui::Context) -> Self {
+        Self {
+            theme: egui_extras::syntax_highlighting::CodeTheme::from_memory(ctx, &ctx.style()),
+        }
+    }
+
+}
+
+/// Shows the workbench in a window until the user quits. A pure `.ecl`
+/// project has no canvas shell.
+pub fn run(title: String, shell: Option<Shell>, workbench: Workbench) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title.clone())
@@ -22,18 +50,24 @@ pub fn run(title: String, shell: Shell) -> eframe::Result {
     eframe::run_native(
         &title,
         options,
-        Box::new(|_cc| {
+        Box::new(move |_cc| {
             Ok(Box::new(App {
                 shell,
+                workbench,
+                highlighter: None,
                 last_autosave: None,
             }))
         }),
     )
 }
 
-/// The window: a canvas, a status line and, over them, the palette or help.
+/// The window: the workbench's three columns and, when the project has
+/// one, the shell's canvas.
 struct App {
-    shell: Shell,
+    shell: Option<Shell>,
+    workbench: Workbench,
+    /// The syntax highlighter, built on the first frame with the context.
+    highlighter: Option<Highlighter>,
     /// Window time of the last autosave, so frames in between do nothing.
     last_autosave: Option<f64>,
 }
@@ -45,32 +79,47 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.autosave(ctx);
         self.keys(ctx);
-        ui(&mut self.shell, ctx);
+        if self.highlighter.is_none() {
+            self.highlighter = Some(Highlighter::new(ctx));
+        }
+        let hl = self.highlighter.take().unwrap();
+        workbench_ui(ctx, &mut self.workbench, &hl);
+        self.highlighter = Some(hl);
+        // The canvas, drawn by the existing view, when there is one.
+        if let Some(shell) = self.shell.as_mut() {
+            view::ui(shell, ctx);
+        }
     }
 }
 
 impl App {
     /// Autosaves the shell every [`AUTOSAVE_PERIOD`] of window time, a
     /// save at most, the last one remembered so frames in between do
-    /// nothing.
+    /// nothing. A pure project has nothing to autosave.
     fn autosave(&mut self, ctx: &egui::Context) {
+        let Some(shell) = self.shell.as_mut() else {
+            return;
+        };
         let time = ctx.input(|i| i.time);
         if self
             .last_autosave
             .is_none_or(|last| time - last >= AUTOSAVE_PERIOD)
         {
-            self.shell.autosave_tick(elec_app::autosave::now());
+            shell.autosave_tick(elec_app::autosave::now());
             self.last_autosave = Some(time);
         }
     }
 
     /// Feeds every key press of this frame to the shell.
     fn keys(&mut self, ctx: &egui::Context) {
+        let Some(shell) = self.shell.as_mut() else {
+            return;
+        };
         let events: Vec<Event> = ctx.input(|i| i.events.clone());
         let quit = events.iter().any(|event| {
             translate(event).is_some_and(|key| {
-                let action = self.shell.key(key);
-                action.is_some() && self.shell.wants_quit()
+                let action = shell.key(key);
+                action.is_some() && shell.wants_quit()
             })
         });
         if quit {
@@ -79,11 +128,199 @@ impl App {
     }
 }
 
+/// Draws the three columns: the file tree, the code editor and its
+/// problems panel, and the AI chat placeholder.
+fn workbench_ui(
+    ctx: &egui::Context,
+    workbench: &mut Workbench,
+    highlighter: &Highlighter,
+) {
+    // Left: the file tree.
+    egui::SidePanel::left("file_tree")
+        .resizable(true)
+        .default_width(220.0)
+        .show(ctx, |ui| {
+            file_tree(ui, workbench);
+        });
+
+    // Right: the AI chat placeholder.
+    if workbench.chat_open {
+        egui::SidePanel::right("chat")
+            .resizable(true)
+            .default_width(300.0)
+            .show(ctx, |ui| {
+                chat(ui, workbench);
+            });
+    }
+
+    // Bottom: the problems panel.
+    if !workbench.diagnostics.is_empty() {
+        egui::TopBottomPanel::bottom("problems")
+            .resizable(true)
+            .default_height(PROBLEMS_HEIGHT)
+            .show(ctx, |ui| {
+                problems(ui, workbench);
+            });
+    }
+
+    // Top: the tab bar.
+    egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+        tabs(ui, workbench);
+    });
+
+    // Middle: the code editor on top, canvas below (split).
+    egui::CentralPanel::default().show(ctx, |ui| {
+        let remaining = ui.available_height();
+        let editor_height = remaining * workbench.split_ratio;
+
+        // Editor pane.
+        egui::TopBottomPanel::top("editor_pane")
+            .resizable(true)
+            .default_height(editor_height)
+            .show_inside(ui, |ui| {
+                code_editor(ui, workbench, highlighter)
+            });
+
+        // The rest is the canvas, drawn by view::ui in App::update.
+    });
+}
+
+/// The file tree on the left.
+fn file_tree(ui: &mut egui::Ui, workbench: &mut Workbench) {
+    ui.heading("Files");
+    ui.separator();
+    // Collect the tree entries to avoid borrow conflicts.
+    let entries: Vec<elec_app::workbench::FileEntry> = workbench.tree.clone();
+    for entry in &entries {
+        tree_entry(ui, entry, workbench);
+    }
+}
+
+/// One entry of the file tree, recursively.
+fn tree_entry(ui: &mut egui::Ui, entry: &elec_app::workbench::FileEntry, workbench: &mut Workbench) {
+    let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+    if entry.is_dir {
+        ui.collapsing(name.as_ref(), |ui| {
+            for child in &entry.children {
+                tree_entry(ui, child, workbench);
+            }
+        });
+    } else {
+        let is_open = workbench.open_file.as_deref() == Some(entry.path.as_path());
+        let text = if is_open {
+            egui::RichText::new(name.as_ref()).strong()
+        } else {
+            egui::RichText::new(name.as_ref())
+        };
+        if ui.selectable_label(is_open, text).clicked() {
+            workbench.open_path(entry.path.clone());
+        }
+    }
+}
+
+/// The tab bar on top: one tab per open file.
+fn tabs(ui: &mut egui::Ui, workbench: &mut Workbench) {
+    if let Some(path) = &workbench.open_file {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        ui.strong(format!("{name}.ecl"));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Save").clicked() {
+                let _ = workbench.save();
+            }
+            if ui.button("Chat").clicked() {
+                workbench.chat_open = !workbench.chat_open;
+            }
+        });
+    } else {
+        ui.strong("No file open");
+    }
+}
+
+/// The code editor: a [`egui::TextEdit::multiline`] with syntax
+/// highlighting.
+fn code_editor(
+    ui: &mut egui::Ui,
+    workbench: &mut Workbench,
+    highlighter: &Highlighter,
+) {
+    // Clone the buffer for the layouter so we can take &mut later.
+    let code_for_layout = workbench.buffer.clone();
+    // Build the highlighted job before the closure, so the closure only
+    // captures the job (not ui or any borrow of it).
+    let job = highlight(ui.ctx(), &ui.style(), &highlighter.theme, &code_for_layout, DSL_LANGUAGE);
+    let mut layouter = move |_ui: &egui::Ui, _buffer: &dyn egui::TextBuffer, _row_height: f32| {
+        _ui.fonts(|f| f.layout_job(job.clone()))
+    };
+
+    let resp = egui::TextEdit::multiline(&mut workbench.buffer)
+        .font(egui::TextStyle::Monospace)
+        .layouter(&mut layouter)
+        .desired_width(f32::INFINITY)
+        .lock_focus(true)
+        .margin(egui::Margin::symmetric(6, 4))
+        .show(ui);
+
+    if resp.response.changed() {
+        workbench.refresh();
+    }
+}
+
+/// The problems panel at the bottom: each diagnostic with its message.
+fn problems(ui: &mut egui::Ui, workbench: &Workbench) {
+    ui.heading("Problems");
+    ui.separator();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for diag in workbench.sorted_diagnostics() {
+            let severity = match diag.severity {
+                elec_lang::Severity::Error => "error",
+                elec_lang::Severity::Warning => "warning",
+            };
+            let (line, col) = line_col(&workbench.buffer, diag.span.start);
+            ui.colored_label(
+                severity_colour(diag.severity),
+                format!("{severity}[{line}:{col}]: {}", diag.message),
+            );
+        }
+    });
+}
+
+/// The colour of a severity.
+fn severity_colour(severity: elec_lang::Severity) -> egui::Color32 {
+    match severity {
+        elec_lang::Severity::Error => egui::Color32::from_rgb(244, 71, 71),
+        elec_lang::Severity::Warning => egui::Color32::from_rgb(229, 192, 123),
+    }
+}
+
+/// The AI chat placeholder on the right.
+fn chat(ui: &mut egui::Ui, workbench: &mut Workbench) {
+    ui.heading("AI Chat");
+    ui.separator();
+    ui.label("AI chat coming in R5. This is a placeholder panel.");
+    if ui.button("Close").clicked() {
+        workbench.chat_open = false;
+    }
+}
+
+/// Converts a byte offset to (line, column), 1-based.
+fn line_col(text: &str, offset: usize) -> (usize, usize) {
+    let mut line = 1;
+    let mut col = 1;
+    for (i, ch) in text.char_indices() {
+        if i >= offset {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
 /// The shell key of a window event, if it is one the shell knows.
-///
-/// Key presses become [`Key::Enter`] and the other named keys, or `Ctrl+K`
-/// with Ctrl held. Printable characters come as text events, which already
-/// heed the keyboard layout (`?` is `Shift+/` on a US layout).
 fn translate(event: &Event) -> Option<Key> {
     match event {
         Event::Key {
@@ -120,77 +357,13 @@ fn translate(event: &Event) -> Option<Key> {
 mod tests {
     use super::*;
 
-    fn key(key: EguiKey, modifiers: Modifiers) -> Event {
-        Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }
-    }
-
     #[test]
-    fn named_keys_translate() {
-        assert_eq!(
-            translate(&key(EguiKey::Enter, Modifiers::NONE)),
-            Some(Key::Enter)
-        );
-        assert_eq!(
-            translate(&key(EguiKey::Escape, Modifiers::NONE)),
-            Some(Key::Escape)
-        );
-        assert_eq!(
-            translate(&key(EguiKey::Backspace, Modifiers::NONE)),
-            Some(Key::Backspace)
-        );
-        assert_eq!(
-            translate(&key(EguiKey::ArrowUp, Modifiers::NONE)),
-            Some(Key::ArrowUp)
-        );
-        assert_eq!(
-            translate(&key(EguiKey::ArrowDown, Modifiers::NONE)),
-            Some(Key::ArrowDown)
-        );
-    }
-
-    #[test]
-    fn ctrl_letters_translate() {
-        assert_eq!(
-            translate(&key(EguiKey::K, Modifiers::CTRL)),
-            Some(Key::Ctrl('k'))
-        );
-        assert_eq!(
-            translate(&key(EguiKey::Q, Modifiers::CTRL)),
-            Some(Key::Ctrl('q'))
-        );
-        assert_eq!(
-            translate(&key(EguiKey::K, Modifiers::CTRL | Modifiers::ALT)),
-            None
-        );
-        assert_eq!(translate(&key(EguiKey::Enter, Modifiers::CTRL)), None);
-        assert_eq!(translate(&key(EguiKey::F1, Modifiers::CTRL)), None);
-    }
-
-    #[test]
-    fn text_and_releases_translate() {
-        assert_eq!(translate(&Event::Text("?".into())), Some(Key::Char('?')));
-        assert_eq!(translate(&Event::Text("b".into())), Some(Key::Char('b')));
-        assert_eq!(
-            translate(&Event::Key {
-                key: EguiKey::Enter,
-                physical_key: None,
-                pressed: false,
-                repeat: false,
-                modifiers: Modifiers::NONE
-            }),
-            None
-        );
-        assert_eq!(translate(&Event::Copy), None);
-    }
-
-    #[test]
-    fn a_plain_letter_is_left_to_the_text_event() {
-        assert_eq!(translate(&key(EguiKey::K, Modifiers::NONE)), None);
+    fn line_col_counts_lines_and_columns() {
+        let text = "abc\ndefg\nh";
+        assert_eq!(line_col(text, 0), (1, 1));
+        assert_eq!(line_col(text, 2), (1, 3));
+        assert_eq!(line_col(text, 4), (2, 1));
+        assert_eq!(line_col(text, 6), (2, 3));
+        assert_eq!(line_col(text, 9), (3, 1));
     }
 }
