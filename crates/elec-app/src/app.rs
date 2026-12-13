@@ -236,7 +236,15 @@ fn workbench_ui(
             }
         }
 
-        // The rest is the canvas, drawn by view::ui in App::update.
+        // The rest is the canvas: the lowered schematic, fitted to it.
+        let view_rect = egui::Rect::from_min_size(
+            ui.min_rect().min + egui::vec2(0.0, editor_height + 6.0),
+            egui::vec2(width, (total - editor_height - 6.0).max(0.0)),
+        );
+        let mut view_ui = ui.new_child(egui::UiBuilder::new().max_rect(view_rect));
+        if let Some(schematic) = &workbench.schematic {
+            elec_app::canvas::schematic(&mut view_ui, view_rect, schematic);
+        }
     });
 }
 

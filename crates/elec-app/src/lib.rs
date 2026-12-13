@@ -12,6 +12,7 @@
 
 pub mod action;
 pub mod autosave;
+pub mod canvas;
 pub mod drawing;
 pub mod key;
 pub mod keymap;

@@ -1,0 +1,223 @@
+//! The schematic canvas below the code editor: the lowered schematic of the
+//! open DSL buffer, drawn with the seeded symbol bodies, fitted to the pane.
+//!
+//! This is the read half of the split view — the canvas that shows what the
+//! buffer means. It is stateless: every frame the drawing is rebuilt from
+//! the workbench's [`elec_core::schematic::Schematic`], and the viewport is
+//! re-fitted to its bounds, so the canvas always shows the whole schematic
+//! without pan or zoom state.
+
+use eframe::egui;
+use egui::epaint::{PathShape, TextShape};
+use elec_kicad::sch::LibSymbol;
+
+use crate::drawing::{Drawing, Ink, Primitive};
+use crate::viewport::{Canvas, Viewport};
+
+/// The colour of the sheet the drawing sits on, as KiCad's dark sheet has it.
+const SHEET: egui::Color32 = egui::Color32::from_rgb(12, 12, 12);
+
+/// The floor a stroke is drawn at, in points, so a thin line stays visible.
+const LINE_FLOOR: f32 = 1.0;
+
+/// The floor a text element is drawn at, in points; below it the text is
+/// dropped rather than drawn illegibly small.
+const TEXT_FLOOR: f32 = 2.0;
+
+/// The outline fill KiCad's dark sheet uses for filled shapes.
+const OUTLINE_FILL: egui::Color32 = egui::Color32::from_rgb(24, 24, 24);
+
+/// The background fill KiCad's dark sheet uses for filled shapes.
+const BACKGROUND_FILL: egui::Color32 = egui::Color32::from_rgb(64, 64, 64);
+
+/// Draws `schematic` in the pane `ui` owns, fitted to the drawing's bounds.
+/// The canvas is rebuilt from scratch every frame, so this is the whole
+/// rendering; the pane must be at least a point tall.
+pub fn schematic(ui: &egui::Ui, rect: egui::Rect, schematic: &elec_core::schematic::Schematic) {
+    let canvas: Canvas = [rect.width(), rect.height()];
+
+    let library: Vec<LibSymbol> = elec_kicad::seed_symbols::symbols();
+    let drawing = Drawing::new(schematic, &library);
+    let bounds = drawing.bounds();
+
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, SHEET);
+
+    let mut viewport = Viewport::default();
+    if bounds.is_empty() || canvas[0] <= 0.0 || canvas[1] <= 0.0 {
+        return;
+    }
+    viewport.fit(bounds, canvas);
+    let scale = viewport.scale();
+
+    let view = viewport.visible(canvas);
+    let at = |point: elec_core::geometry::Point| {
+        let [x, y] = viewport.to_canvas(point, canvas);
+        egui::pos2(rect.left() + x, rect.top() + y)
+    };
+
+    for element in drawing.visible(view) {
+        let ink = colour(element.ink);
+        for primitive in &element.primitives {
+            match primitive {
+                Primitive::Path {
+                    points,
+                    closed,
+                    width,
+                    fill,
+                } => {
+                    let points: Vec<egui::Pos2> = points.iter().map(|p| at(*p)).collect();
+                    if points.len() < 2 {
+                        continue;
+                    }
+                    let stroke = stroke(*width, scale, ink);
+                    let filled = *closed && points.len() > 2;
+                    painter.add(egui::Shape::Path(PathShape {
+                        points,
+                        closed: filled,
+                        fill: if filled {
+                            fill_colour(*fill)
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        },
+                        stroke: stroke.into(),
+                    }));
+                }
+                Primitive::Circle {
+                    centre,
+                    radius,
+                    width,
+                    fill,
+                } => {
+                    let centre = at(*centre);
+                    let radius = (radius * f64::from(scale)) as f32;
+                    let fill = fill_colour(*fill);
+                    if fill != egui::Color32::TRANSPARENT {
+                        painter.circle_filled(centre, radius, fill);
+                    }
+                    if *width > 0.0 {
+                        painter.circle_stroke(centre, radius, stroke(*width, scale, ink));
+                    }
+                }
+                Primitive::Text(text) => {
+                    let height = (text.size * f64::from(scale)) as f32;
+                    if height < TEXT_FLOOR {
+                        continue;
+                    }
+                    let galley = ui.fonts(|fonts| {
+                        fonts.layout(
+                            text.text.clone(),
+                            egui::FontId::proportional(height),
+                            ink,
+                            f32::INFINITY,
+                        )
+                    });
+                    // The anchor puts a box of the galley's size, not of the
+                    // text's estimated extent, where the drawing has it. The
+                    // galley's size is in points; the drawing's is in
+                    // millimetres, so the scale converts one to the other.
+                    let (width, line) = (
+                        f64::from(galley.size().x) / f64::from(scale),
+                        f64::from(galley.size().y) / f64::from(scale),
+                    );
+                    let corner = crate::drawing::Xy(text.at.x.0, text.at.y.0)
+                        + text.corner(width, line);
+                    let pos = viewport.to_canvas(
+                        elec_core::geometry::Point {
+                            x: elec_core::geometry::Millimetres(corner.0),
+                            y: elec_core::geometry::Millimetres(corner.1),
+                        },
+                        canvas,
+                    );
+                    // egui turns text clockwise; the sheet's angles are
+                    // counter-clockwise.
+                    let angle = -(text.angle as f32).to_radians();
+                    painter.add(
+                        TextShape::new(
+                            egui::pos2(rect.left() + pos[0], rect.top() + pos[1]),
+                            galley,
+                            ink,
+                        )
+                        .with_angle(angle),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The line of a primitive `width` millimetres wide, in points.
+fn stroke(width: f64, scale: f32, colour: egui::Color32) -> egui::Stroke {
+    egui::Stroke::new(((width * f64::from(scale)) as f32).max(LINE_FLOOR), colour)
+}
+
+/// The colour a fill paints inside, as KiCad's dark sheet has them; none
+/// leaves the sheet showing.
+fn fill_colour(fill: Option<elec_kicad::sch::Fill>) -> egui::Color32 {
+    use elec_kicad::sch::Fill;
+    match fill {
+        None | Some(Fill::None) => egui::Color32::TRANSPARENT,
+        Some(Fill::Outline) => OUTLINE_FILL,
+        Some(Fill::Background) => BACKGROUND_FILL,
+    }
+}
+
+/// The colour of an element's ink, as KiCad's dark sheet has them.
+fn colour(ink: Ink) -> egui::Color32 {
+    use elec_core::schematic::LabelKind;
+    match ink {
+        Ink::Wire | Ink::Junction => egui::Color32::from_rgb(0, 200, 0),
+        Ink::Bus => egui::Color32::from_rgb(72, 128, 255),
+        Ink::Symbol => egui::Color32::from_rgb(200, 200, 0),
+        Ink::Pin => egui::Color32::from_rgb(200, 112, 72),
+        Ink::Field => egui::Color32::from_rgb(220, 220, 160),
+        Ink::NoConnect => egui::Color32::from_rgb(72, 128, 255),
+        Ink::Label(LabelKind::Local) => egui::Color32::from_rgb(0, 200, 200),
+        Ink::Label(LabelKind::Global) => egui::Color32::from_rgb(236, 100, 100),
+        Ink::Label(LabelKind::Hierarchical) => egui::Color32::from_rgb(200, 120, 255),
+        Ink::Label(LabelKind::Power) => egui::Color32::from_rgb(255, 140, 0),
+        Ink::Sheet => egui::Color32::from_rgb(160, 160, 160),
+        Ink::Text => egui::Color32::from_rgb(200, 200, 200),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fixture the roundtrip test uses: the same constructs the app's
+    /// canvas draws. Lowering it must give a non-empty drawing.
+    const SKETCH: &str = r#"
+project "sketch" {
+    simulate {
+        analysis dc
+    }
+}
+
+VCC = rail("VCC", 5V)
+GND = gnd()
+
+R1 = res "10k" ref=R1 pkg=R_0402
+
+VCC -- R1.pin1
+R1.pin2 -- GND
+"#;
+
+    #[test]
+    fn a_lowered_sketch_draws_a_non_empty_drawing() {
+        let (doc, diags, _) = elec_lang::parse(SKETCH);
+        assert!(diags.is_empty(), "parses: {diags:?}");
+        let lowered = elec_doc::lower(&doc).expect("lowers");
+        let library = elec_kicad::seed_symbols::symbols();
+        let drawing = Drawing::new(&lowered.schematic, &library);
+        assert!(
+            !drawing.bounds().is_empty(),
+            "drawing has extent: {:?}",
+            drawing.bounds()
+        );
+        assert!(
+            !drawing.elements().is_empty(),
+            "drawing has elements: {:?}",
+            drawing.elements().len()
+        );
+    }
+}
