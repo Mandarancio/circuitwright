@@ -14,6 +14,7 @@ pub mod action;
 pub mod autosave;
 pub mod canvas;
 pub mod drawing;
+pub mod sim;
 pub mod key;
 pub mod keymap;
 pub mod settings;

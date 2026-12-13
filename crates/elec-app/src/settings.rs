@@ -17,11 +17,16 @@ pub const FILE: &str = "elecagent/settings.toml";
 pub struct Settings {
     /// The editor/view split: 0.0 = all code, 1.0 = all view.
     pub split_ratio: f32,
+    /// The ngspice binary used for simulations.
+    pub ngspice_path: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { split_ratio: 0.5 }
+        Self {
+            split_ratio: 0.5,
+            ngspice_path: "ngspice-47".into(),
+        }
     }
 }
 
@@ -135,7 +140,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_toml() {
-        let settings = Settings { split_ratio: 0.35 };
+        let settings = Settings { split_ratio: 0.35, ..Default::default() };
         let text = settings.to_toml();
         let back = Settings::from_toml(&text).unwrap();
         assert!((back.split_ratio - 0.35).abs() < 1e-6);
@@ -161,7 +166,7 @@ mod tests {
         let dir = std::env::temp_dir().join("elecagent_test_settings_roundtrip");
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("settings.toml");
-        let settings = Settings { split_ratio: 0.7 };
+        let settings = Settings { split_ratio: 0.7, ..Default::default() };
         settings.save_to(&path).unwrap();
         let back = Settings::load_from(&path).unwrap();
         assert!((back.split_ratio - 0.7).abs() < 1e-6);

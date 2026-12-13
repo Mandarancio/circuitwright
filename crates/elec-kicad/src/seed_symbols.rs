@@ -49,6 +49,31 @@ pub fn symbols() -> Vec<crate::sch::LibSymbol> {
         .collect()
 }
 
+/// The embedded symbols, parsed, with the [`SEED_LIB_ID`] prefix on every
+/// lib_id — the form placed symbols carry (`elec-seed:R`), so a lookup by
+/// `lib_id` finds them.
+pub fn prefixed_symbols() -> Vec<crate::sch::LibSymbol> {
+    let mut symbols = symbols();
+    for symbol in &mut symbols {
+        symbol.lib_id = format!("{SEED_LIB_ID}:{}", symbol.lib_id);
+    }
+    symbols
+}
+
+#[cfg(test)]
+mod prefixed_tests {
+    use super::*;
+
+    #[test]
+    fn prefixed_symbols_carry_the_seed_prefix() {
+        let symbols = prefixed_symbols();
+        for symbol in &symbols {
+            assert!(symbol.lib_id.starts_with("elec-seed:"), "{}", symbol.lib_id);
+        }
+        assert!(symbols.iter().any(|s| s.lib_id == "elec-seed:R"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

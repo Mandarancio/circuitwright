@@ -158,9 +158,10 @@ impl App {
 /// Writes the workbench's split ratio to the settings file. A failure is
 /// reported on stderr and otherwise ignored: the application keeps running.
 fn persist_settings(workbench: &Workbench) {
-    let settings = elec_app::settings::Settings {
-        split_ratio: workbench.split_ratio,
-    };
+    // Keep the rest of the settings (the ngspice path, for one) as they
+    // are: only the split ratio is the workbench's to write.
+    let mut settings = elec_app::settings::Settings::load().unwrap_or_default();
+    settings.split_ratio = workbench.split_ratio;
     let path = elec_app::settings::Settings::default_path();
     if let Err(error) = settings.save_to(&path) {
         eprintln!("elec-agent: {error}");
@@ -206,6 +207,30 @@ fn workbench_ui(
     egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
         tabs(ui, workbench);
     });
+
+    // Bottom: the simulation plot, once a run has been asked for.
+    if workbench.plot.is_some() {
+        egui::TopBottomPanel::bottom("plot")
+            .resizable(true)
+            .default_height(240.0)
+            .show(ctx, |ui| {
+                if let Some(plot) = &mut workbench.plot {
+                    ui.horizontal(|ui| {
+                        ui.strong("Simulation");
+                        ui.separator();
+                        ui.label(elec_app::sim::status_line(plot));
+                        if !workbench.last_ngspice.is_empty() {
+                            ui.separator();
+                            ui.label(format!("ngspice: {}", workbench.last_ngspice));
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        elec_app::sim::plot_ui(ui, plot);
+                    });
+                }
+            });
+    }
 
     // Middle: the code editor on top, canvas below, with an explicit
     // drag handle between them. egui's own panel resize state would
@@ -302,10 +327,29 @@ fn tabs(ui: &mut egui::Ui, workbench: &mut Workbench) {
             if ui.button("Chat").clicked() {
                 workbench.chat_open = !workbench.chat_open;
             }
+            if ui.button("Sim").clicked() {
+                run_sim(workbench);
+            }
         });
     } else {
         ui.strong("No file open");
     }
+}
+
+/// Runs the document's simulate analyses through ngspice and stores the
+/// plot. The ngspice path comes from the settings file; a missing binary
+/// shows up as a plot error instead of a crash.
+fn run_sim(workbench: &mut Workbench) {
+    let analyses = workbench.sim_analyses();
+    if analyses.is_empty() {
+        return;
+    }
+    let exe = elec_app::settings::Settings::load()
+        .map(|s| s.ngspice_path)
+        .unwrap_or_else(|_| "ngspice-47".into());
+    let plot = elec_app::sim::run(workbench.schematic.as_ref(), &analyses, &exe);
+    workbench.last_ngspice = exe;
+    workbench.plot = Some(plot);
 }
 
 /// The code editor: a [`egui::TextEdit::multiline`] with syntax

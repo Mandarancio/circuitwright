@@ -678,6 +678,8 @@ dependencies = [
  "elec-doc",
  "elec-kicad",
  "elec-lang",
+ "elec-netlist",
+ "elec-sim",
  "png 0.17.16",
  "serde",
  "syntect",
@@ -749,6 +751,11 @@ version = "0.1.0"
 [[package]]
 name = "elec-sim"
 version = "0.1.0"
+dependencies = [
+ "elec-core",
+ "elec-netlist",
+ "uuid",
+]
 
 [[package]]
 name = "emath"

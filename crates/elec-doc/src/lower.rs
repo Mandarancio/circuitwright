@@ -19,7 +19,7 @@
 use elec_core::geometry::{Degrees, Millimetres, Placement, Point};
 use elec_core::schematic::{Item, Label, LabelKind, Property, Schematic, SymbolInstance};
 use elec_lang::ast::{self, PinDirection, Term, ValueExpr};
-
+use uuid::Uuid;
 /// Vertical distance between two consecutive parts, in millimetres.
 const ROW: f64 = 12.7;
 /// Horizontal distance a chain advances per wire segment, in millimetres.
@@ -140,20 +140,36 @@ impl Lowering {
                 ast::Item::Circuit(_) | ast::Item::Project(_) | ast::Item::Board(_) => {}
             }
         }
-        // Pass 3: drop every wire that no pin or label touches — a chain
+        // Pass 3: flush the collected parts and rails into the schematic,
+        // then drop every wire that no pin or label touches — a chain
         // between two labels is a name, not geometry.
+        self.flush_parts_and_rails();
         self.drop_unused_wires();
         Ok(())
     }
 
-    fn finish(mut self) -> Lowered {
-        // Flush collected parts and rails into the schematic.
+    fn flush_parts_and_rails(&mut self) {
         for placed in self.parts.drain(..) {
             self.schematic.items.push(Item::Symbol(placed.symbol));
         }
         for rail in self.rails.drain(..) {
+            let at = rail.symbol.at.position;
             self.schematic.items.push(Item::Symbol(rail.symbol));
+            // A power label with the rail's net name, so the netlist names
+            // the net `VCC` (or whatever the rail declared) rather than
+            // auto-generating one.
+            self.schematic.items.push(Item::Label(Label {
+                uuid: Uuid::new_v4(),
+                kind: LabelKind::Power,
+                text: rail.net,
+                at,
+                rotation: Degrees::default(),
+                scope: String::new(),
+            }));
         }
+    }
+
+    fn finish(self) -> Lowered {
         Lowered {
             schematic: self.schematic,
             project: self.project,
@@ -209,6 +225,7 @@ impl Lowering {
                 };
                 let mut symbol = SymbolInstance::new(&format!("elec-seed:{lib_id}"), self.position());
                 symbol.source = Some((assign.span.start, assign.span.end));
+                self.next_row += 1;
                 self.rails.push(Rail { symbol, net });
                 Ok(())
             }

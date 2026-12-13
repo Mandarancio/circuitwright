@@ -1,0 +1,339 @@
+//! The simulate pipeline: DSL analyses in, ngspice run out, plots drawn.
+//!
+//! The workbench keeps the parsed document; this module walks its
+//! `simulate` blocks into [`elec_sim::AnalysisSpec`]s, resolves the
+//! schematic to a netlist with the seeded symbol library, emits SPICE,
+//! runs ngspice in a temp workdir, parses the `.raw` back into series,
+//! and draws them as a plot with draggable cursors.
+use std::path::PathBuf;
+
+use eframe::egui;
+use elec_lang::ast::{Analysis, AnalysisParam, ParamValue};
+use elec_sim::{ngspice, raw, series::Series, spice};
+/// One plotted result: the series and the raw run that produced it.
+#[derive(Debug, Clone)]
+pub struct Plot {
+    /// The series to draw, one per traced variable.
+    pub series: Vec<Series>,
+    /// The raw ngspice run, for the status line.
+    pub result: ngspice::SimResult,
+    /// The cursor position on the x axis, as a fraction of the range;
+    /// `None` until the user drags it.
+    pub cursor: Option<f64>,
+}
+
+/// The analyses from the DSL, in source order.
+pub fn analyses_of(document: &elec_lang::Document) -> Vec<Analysis> {
+    let mut out = Vec::new();
+    for item in &document.items {
+        if let elec_lang::ast::Item::Project(project) = item {
+            for pitem in &project.body {
+                // The project body is simulate blocks only.
+                if let elec_lang::ast::ProjectItem::Sim(sim) = pitem {
+                    out.extend(sim.analyses.iter().cloned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Map one DSL analysis to a SPICE spec: the kind lowercased, and each
+/// parameter's values as raw text (SPICE suffixes preserved).
+pub fn analysis_to_spec(analysis: &Analysis) -> spice::AnalysisSpec {
+    let mut spec = spice::AnalysisSpec::new(analysis.kind.name.to_lowercase());
+    for param in &analysis.params {
+        let values = param_values(param);
+        if !values.is_empty() {
+            // Positional values carry no key of their own; `t` is the
+            // conventional name for an analysis sweep position.
+            let key = if param.key.name.is_empty() {
+                "t".to_string()
+            } else {
+                param.key.name.clone()
+            };
+            spec = spec.param(key, values);
+        }
+    }
+    spec
+}
+
+/// The raw text of every value of an analysis parameter, in order.
+fn param_values(param: &AnalysisParam) -> Vec<String> {
+    param
+        .values
+        .iter()
+        .map(|v| match v {
+            ParamValue::Num(value) => value.text.clone(),
+            ParamValue::Str(text) => text.clone(),
+            ParamValue::Word(word) => word.clone(),
+        })
+        .collect()
+}
+
+/// The workdir where a run writes its circuit and raw files.
+fn workdir() -> PathBuf {
+    let dir = std::env::temp_dir().join("elecagent-sim");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Run the analyses against `schematic`: resolve the netlist, emit SPICE,
+/// run ngspice, and parse the raw. Never returns `None`: a missing
+/// schematic or a failed run becomes a plot whose status line names the
+/// problem.
+pub fn run(
+    schematic: Option<&elec_core::schematic::Schematic>,
+    analyses: &[Analysis],
+    ngspice_exe: &str,
+) -> Plot {
+    let Some(schematic) = schematic else {
+        return Plot {
+            series: Vec::new(),
+            result: ngspice::SimResult {
+                ok: false,
+                stdout: String::new(),
+                stderr: String::new(),
+                raw: None,
+                error: Some("no schematic to simulate".into()),
+            },
+            cursor: None,
+        };
+    };
+    let specs: Vec<spice::AnalysisSpec> = analyses.iter().map(analysis_to_spec).collect();
+    let library = elec_kicad::seed_symbols::prefixed_symbols();
+    let netlist = elec_netlist::resolve(schematic, &library);
+    let emitted = spice::emit(&netlist, &specs);
+    let workdir = workdir();
+    let result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30);
+    let series = match &result.raw {
+        Some(path) => raw::parse(path).unwrap_or_default(),
+        // An `op` analysis writes no raw: its data lands on stdout as
+        // `v(<node>) = <value>` lines. Parse those into single-point series.
+        None => op_series(&result.stdout),
+    };
+    Plot { series, result, cursor: None }
+}
+
+/// The single-point voltage series of an `op` run, parsed from ngspice's
+/// `print all` output. Node voltages arrive either as `v(<node>) = <value>`
+/// (vector form) or as a bare `<node> = <value>` (the `save all` +
+/// `print all` form); both parse to one `v(<node>)` series each.
+fn op_series(stdout: &str) -> Vec<Series> {
+    let mut series = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        let (node, rest) = match line.strip_prefix("v(") {
+            Some(rest) => match rest.find(')') {
+                Some(close) => (&rest[..close], rest[close + 1..].trim()),
+                None => continue,
+            },
+            None => {
+                // Bare `n1 = 5.0` form: node is the text before `=`.
+                let Some(eq) = line.find('=') else {
+                    continue;
+                };
+                let name = line[..eq].trim();
+                // Skip simulation parameters and branch currents.
+                if name.contains('#')
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    || name.is_empty()
+                {
+                    continue;
+                }
+                (name, line[eq + 1..].trim())
+            }
+        };
+        let value_text = rest.strip_prefix('=').unwrap_or(rest).trim();
+        let Ok(value) = value_text.split_whitespace().next().unwrap_or("").parse::<f64>() else {
+            continue;
+        };
+        let mut s = Series::new(format!("v({node})"), elec_sim::series::Unit::Volts);
+        s.push(0.0, value);
+        series.push(s);
+    }
+    series
+}
+
+/// Draw the plot pane: one polyline per series, an axis frame, and a
+/// cursor the user can drag along the x axis. The cursor is persistent —
+/// it lives in `plot.cursor` and keeps its value between frames.
+pub fn plot_ui(ui: &mut egui::Ui, plot: &mut Plot) {
+    let Some(first) = plot.series.first() else {
+        ui.label("No simulation data.");
+        return;
+    };
+    if plot.series.iter().skip(1).any(|s| s.len() != first.len()) {
+        ui.label("Series lengths differ; cannot align cursors.");
+        return;
+    }
+    let (x_min, x_max) = first.x.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| {
+        (lo.min(*v), hi.max(*v))
+    });
+    let y_min = plot.series.iter().flat_map(|s| &s.y).cloned().fold(f64::MAX, f64::min);
+    let y_max = plot.series.iter().flat_map(|s| &s.y).cloned().fold(f64::MIN, f64::max);
+    let (x_min, x_max, y_min, y_max) = if x_min >= x_max {
+        (x_min - 1.0, x_max + 1.0, y_min - 1.0, y_max + 1.0)
+    } else {
+        (x_min, x_max, y_min, y_max)
+    };
+
+    let colours = [
+        egui::Color32::from_rgb(80, 180, 255),
+        egui::Color32::from_rgb(255, 140, 90),
+        egui::Color32::from_rgb(120, 220, 130),
+        egui::Color32::from_rgb(220, 120, 220),
+    ];
+    for (i, s) in plot.series.iter().enumerate() {
+        let colour = colours[i % colours.len()];
+        ui.colored_label(colour, format!("{} [{}]", s.name, s.unit.suffix()));
+        // One plot area per series, its own rect and painter.
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 120.0), egui::Sense::hover());
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(rect);
+        // Axis frame.
+        painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, egui::Color32::DARK_GRAY), egui::epaint::StrokeKind::Middle);
+        // One polyline per series, scaled into the rect.
+        if s.len() > 1 {
+            let w = rect.width() as f64;
+            let h = rect.height() as f64;
+            let points: Vec<egui::Pos2> = s
+                .x
+                .iter()
+                .zip(s.y.iter())
+                .map(|(x, y)| {
+                    let px = rect.left() + ((x - x_min) / (x_max - x_min) * w) as f32;
+                    let py = rect.bottom() - ((y - y_min) / (y_max - y_min) * h) as f32;
+                    egui::pos2(px, py)
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, colour)));
+        }
+        // The cursor line, drawn on every series rect at its fraction.
+        if let Some(frac) = plot.cursor {
+            let cx = rect.left() + frac as f32 * rect.width();
+            painter.add(egui::Shape::line_segment(
+                [egui::pos2(cx, rect.top()), egui::pos2(cx, rect.bottom())],
+                egui::Stroke::new(1.0, egui::Color32::LIGHT_GRAY),
+            ));
+        }
+    }
+
+    // Cursor: drag a vertical line; the value at the cursor is reported
+    // for every series and persists across frames.
+    let (cursor_rect, cursor_response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 20.0),
+        egui::Sense::drag(),
+    );
+    if cursor_response.dragged() || cursor_response.clicked() {
+        if let Some(pointer) = cursor_response.interact_pointer_pos() {
+            let frac = ((pointer.x - cursor_rect.left()) / cursor_rect.width()).clamp(0.0, 1.0);
+            plot.cursor = Some(f64::from(frac));
+        }
+    }
+    if let Some(frac) = plot.cursor {
+        let value = x_min + frac * (x_max - x_min);
+        let readouts: Vec<String> = plot
+            .series
+            .iter()
+            .map(|s| format!("{} = {:.4}", s.name, interp(&s.x, &s.y, value)))
+            .collect();
+        ui.label(format!("x = {value:.4} — {}", readouts.join(", ")));
+    }
+}
+
+/// Linear interpolation of `ys` at `x` inside `[xs[0], xs[last]]`; the
+/// first and last values outside the range.
+fn interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
+    match xs.windows(2).position(|w| x <= w[1]) {
+        Some(i) => {
+            let (x0, x1) = (xs[i], xs[i + 1]);
+            let (y0, y1) = (ys[i], ys[i + 1]);
+            if x1 == x0 { y0 } else { y0 + (y1 - y0) * (x - x0) / (x1 - x0) }
+        }
+        None => *ys.last().unwrap_or(&0.0),
+    }
+}
+
+/// The plot pane's status line: what ran and whether it succeeded.
+pub fn status_line(plot: &Plot) -> String {
+    match &plot.result.error {
+        Some(error) => format!("ngspice error: {error}"),
+        None => format!("ngspice ok — {} series", plot.series.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal document with one op analysis.
+    fn doc_with_op() -> elec_lang::Document {
+        let (doc, diags, _) = elec_lang::parse(
+            "project \"p\" {\n    simulate {\n        analysis op\n    }\n}\n",
+        );
+        assert!(diags.is_empty(), "fixture must parse: {diags:?}");
+        doc
+    }
+
+    #[test]
+    fn analyses_of_finds_the_sim_block() {
+        let doc = doc_with_op();
+        let analyses = analyses_of(&doc);
+        assert_eq!(analyses.len(), 1);
+        assert_eq!(analyses[0].kind.name, "op");
+    }
+
+    #[test]
+    fn analysis_to_spec_maps_kind_and_params() {
+        let doc = doc_with_op();
+        let analyses = analyses_of(&doc);
+        let spec = analysis_to_spec(&analyses[0]);
+        assert_eq!(spec.kind, "op");
+        assert!(spec.params.is_empty());
+    }
+
+    #[test]
+    fn analysis_to_spec_maps_tran_params() {
+        let (doc, diags, _) = elec_lang::parse(
+            "project \"p\" {\n    simulate {\n        analysis tran 1u 1m\n    }\n}\n",
+        );
+        assert!(diags.is_empty(), "fixture must parse: {diags:?}");
+        let spec = analysis_to_spec(&analyses_of(&doc)[0]);
+        assert_eq!(spec.kind, "tran");
+        assert_eq!(spec.params.len(), 1);
+        assert_eq!(spec.params[0].0, "t");
+        assert_eq!(spec.params[0].1, vec!["1u", "1m"]);
+    }
+
+    #[test]
+    fn run_on_the_fixture_divider_gives_a_midpoint() {
+        // The pure-demo divider: 10k + 10k from 5V gives 2.5V at the
+        // midpoint; a 10k/20k divider gives 3.33V.
+        let text = "VCC = rail(\"VCC\", 5V)\n\
+                    GND = gnd()\n\
+                    R1 = res \"10k\" ref=R1 pkg=R_0402\n\
+                    R2 = res \"20k\" ref=R2 pkg=R_0402\n\
+                    VCC -- R1.pin1\n\
+                    R1.pin2 -- R2.pin1\n\
+                    R2.pin2 -- GND\n\
+                    project \"divider\" {\n    simulate {\n        analysis op\n    }\n}\n";
+        let (doc, diags, _) = elec_lang::parse(text);
+        assert!(diags.is_empty(), "fixture must parse: {diags:?}");
+        let lowered = elec_doc::lower(&doc).expect("must lower");
+        let plot = run(Some(&lowered.schematic), &analyses_of(&doc), "ngspice-47");
+        assert!(plot.result.ok, "divider must simulate: {:?}", plot.result.error);
+        // v(n2) is the divider midpoint.
+        let mid = plot
+            .series
+            .iter()
+            .find(|s| s.name.contains("n2"))
+            .expect("midpoint series");
+        assert!(
+            (mid.y[0] - 3.33).abs() < 0.01,
+            "divider midpoint must be 3.33V, got {}",
+            mid.y[0]
+        );
+    }
+}

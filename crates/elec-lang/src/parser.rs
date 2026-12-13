@@ -346,6 +346,22 @@ impl Parser {
             }
             self.skip_newlines();
             match self.peek() {
+                // Positional values (a bare number, like `tran 1u 1m`):
+                // one param with a generated key, values gathered here.
+                Token::Number { .. } | Token::Str { .. } => {
+                    let key_span = self.peek().span().unwrap_or_else(|| Span::new(0, 0));
+                    let key = Ident {
+                        name: String::new(),
+                        span: key_span,
+                    };
+                    let mut values = Vec::new();
+                    self.gather_param_values(&mut values);
+                    params.push(AnalysisParam {
+                        key,
+                        values,
+                        span: key_span,
+                    });
+                }
                 Token::Ident { name, span } => {
                     let key = Ident {
                         name: name.clone(),
@@ -358,34 +374,7 @@ impl Parser {
                     if matches!(self.peek(), Token::Eq) {
                         self.advance();
                     }
-                    // gather values until newline/rbrace/eof
-                    loop {
-                        match self.peek() {
-                            Token::Number { span } => {
-                                let sp = span;
-                                let text = crate::span::span_text(&self.src, sp).to_string();
-                                if let Some(v) = units::parse_value(&text, sp) {
-                                    values.push(ParamValue::Num(v));
-                                } else {
-                                    self.error_span(
-                                        sp,
-                                        format!("invalid number or unit `{text}`"),
-                                    );
-                                }
-                                self.advance();
-                            }
-                            Token::Str { value, .. } => {
-                                values.push(ParamValue::Str(value.clone()));
-                                self.advance();
-                            }
-                            Token::Ident { .. } => {
-                                if let Some(id) = self.eat_ident() {
-                                    values.push(ParamValue::Word(id.name));
-                                }
-                            }
-                            _ => break,
-                        }
-                    }
+                    self.gather_param_values(&mut values);
                     params.push(AnalysisParam {
                         key,
                         values,
@@ -404,6 +393,36 @@ impl Parser {
             }
         }
         params
+    }
+
+    /// Gather param values until a newline, `}`, or EOF: numbers (with
+    /// units), strings, and idents.
+    fn gather_param_values(&mut self, values: &mut Vec<ParamValue>) {
+        loop {
+            match self.peek() {
+                Token::Number { span } => {
+                    let sp = span;
+                    let text = crate::span::span_text(&self.src, sp).to_string();
+                    if let Some(v) = units::parse_value(&text, sp) {
+                        values.push(ParamValue::Num(v));
+                    } else {
+                        self.error_span(sp, format!("invalid number or unit `{text}`"));
+                    }
+                    self.advance();
+                }
+                Token::Str { value, .. } => {
+                    let value = value.clone();
+                    self.advance();
+                    values.push(ParamValue::Str(value));
+                }
+                Token::Ident { .. } => {
+                    if let Some(id) = self.eat_ident() {
+                        values.push(ParamValue::Word(id.name));
+                    }
+                }
+                _ => break,
+            }
+        }
     }
 
     // ---------------------------------------------------------- board

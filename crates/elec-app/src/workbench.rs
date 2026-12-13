@@ -35,6 +35,9 @@ pub struct Workbench {
     pub schematic: Option<Schematic>,
     /// Cursor line in the buffer (0-based).
     pub cursor_line: usize,
+    /// The parsed DSL document: the schematic is lowered from it, and the
+    /// simulate blocks live inside its project block.
+    pub document: Option<lang::Document>,
     /// Whether the file tree is expanded.
     pub tree_open: bool,
     /// Whether the AI chat panel is visible.
@@ -47,6 +50,10 @@ pub struct Workbench {
     /// A scroll request from the canvas: the 0-based line to scroll to,
     /// taken by the editor on the next frame.
     pub pending_scroll_line: Option<usize>,
+    /// The last simulation plot, shown in the bottom panel when set.
+    pub plot: Option<crate::sim::Plot>,
+    /// The ngspice binary the last run used, for the status line.
+    pub last_ngspice: String,
 }
 
 impl Workbench {
@@ -64,7 +71,7 @@ impl Workbench {
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .unwrap_or_default();
-        let (diagnostics, schematic, line_map) = parse_buffer(&buffer);
+        let (diagnostics, schematic, document, line_map) = parse_buffer(&buffer);
         Self {
             root,
             tree,
@@ -73,11 +80,14 @@ impl Workbench {
             diagnostics,
             schematic,
             cursor_line: 0,
+            document,
             tree_open: true,
             chat_open: false,
             split_ratio: settings.split_ratio,
             line_map,
             pending_scroll_line: None,
+            plot: None,
+            last_ngspice: String::new(),
         }
     }
 
@@ -86,11 +96,13 @@ impl Workbench {
         self.split_ratio = ratio.clamp(0.0, 1.0);
     }
 
-    /// Re-parses the buffer and updates diagnostics + schematic.
+    /// Re-parses the buffer and updates diagnostics, schematic and the
+    /// parsed document.
     pub fn refresh(&mut self) {
-        let (diagnostics, schematic, line_map) = parse_buffer(&self.buffer);
+        let (diagnostics, schematic, document, line_map) = parse_buffer(&self.buffer);
         self.diagnostics = diagnostics;
         self.schematic = schematic;
+        self.document = document;
         self.line_map = line_map;
     }
 
@@ -159,23 +171,45 @@ impl Workbench {
         diags.sort_by_key(|d| d.span.start);
         diags
     }
+
+    /// The simulate analyses in the parsed document's project blocks, in
+    /// source order. Empty when the document has no `simulate` block.
+    pub fn sim_analyses(&self) -> Vec<lang::ast::Analysis> {
+        let Some(document) = &self.document else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for item in &document.items {
+            if let lang::ast::Item::Project(project) = item {
+                for pitem in &project.body {
+                    if let lang::ast::ProjectItem::Sim(sim) = pitem {
+                        out.extend(sim.analyses.iter().cloned());
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Parses `text` and returns diagnostics, the lowered schematic (if clean),
-/// and the line map for the source.
-fn parse_buffer(text: &str) -> (Vec<Diagnostic>, Option<Schematic>, lang::span::LineMap) {
+/// the parsed document, and the line map for the source.
+fn parse_buffer(
+    text: &str,
+) -> (Vec<Diagnostic>, Option<Schematic>, Option<lang::Document>, lang::span::LineMap) {
     let (doc, diags, lm) = lang::parse(text);
     if !diags.is_empty() {
-        return (diags, None, lm);
+        return (diags, None, Some(doc), lm);
     }
     match elec_doc::lower(&doc) {
-        Ok(lowered) => (diags, Some(lowered.schematic), lm),
+        Ok(lowered) => (diags, Some(lowered.schematic), Some(doc), lm),
         Err(e) => (
             vec![Diagnostic::error(
                 elec_lang::span::Span::new(0, 0),
                 format!("lowering error: {e}"),
             )],
             None,
+            Some(doc),
             lm,
         ),
     }
@@ -237,7 +271,7 @@ mod tests {
     #[test]
     fn parse_buffer_clean_produces_schematic() {
         let text = "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\nR1.pin1 -- R2.pin1\n";
-        let (diags, sch, _lm) = parse_buffer(text);
+        let (diags, sch, _doc, _lm) = parse_buffer(text);
         assert!(diags.is_empty(), "diags: {diags:?}");
         assert!(sch.is_some(), "schematic produced");
     }
@@ -245,7 +279,7 @@ mod tests {
     #[test]
     fn parse_buffer_bad_produces_diagnostic() {
         let text = "R1 = = =\n";
-        let (diags, sch, _lm) = parse_buffer(text);
+        let (diags, sch, _doc, _lm) = parse_buffer(text);
         assert!(!diags.is_empty(), "diagnostic produced");
         assert!(sch.is_none(), "no schematic on error");
     }
@@ -255,7 +289,7 @@ mod tests {
         // Two assigns on lines 1 and 2; the second symbol's source span
         // must map back to line 2 (0-based: 1).
         let text = "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\n";
-        let (diags, sch, lm) = parse_buffer(text);
+        let (diags, sch, _doc, lm) = parse_buffer(text);
         assert!(diags.is_empty(), "diags: {diags:?}");
         let schematic = sch.expect("schematic");
         let symbols: Vec<_> = schematic
@@ -287,11 +321,14 @@ mod tests {
             diagnostics: Vec::new(),
             schematic: Some(schematic),
             cursor_line: 0,
+            document: None,
             tree_open: true,
             chat_open: false,
             split_ratio: 0.5,
             line_map: lm,
             pending_scroll_line: None,
+            plot: None,
+            last_ngspice: String::new(),
         };
         assert_eq!(workbench.line_of_symbol(&uuids[0]), Some(0));
         assert_eq!(workbench.line_of_symbol(&uuids[1]), Some(1));
@@ -328,7 +365,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("main.ecl"), "R1 = res \"1k\"").unwrap();
-        let settings = crate::settings::Settings { split_ratio: 0.25 };
+        let settings = crate::settings::Settings { split_ratio: 0.25, ..Default::default() };
         let workbench = Workbench::open_with(dir.clone(), &settings);
         assert!((workbench.split_ratio - 0.25).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(&dir);

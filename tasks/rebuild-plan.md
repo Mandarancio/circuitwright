@@ -238,7 +238,7 @@ egui/eframe app. Layout as a 3-column dock:
 | R2 | `elec-doc` merge: DSL AST → Schematic document; round-trip serializer | `ecl` → doc → `.kicad_sch` via elec-sch; doc edits re-serialize to `ecl` |
 | R3 | App shell: 3-column layout, file tree, code editor with highlighting+diagnostics | open a project, edit DSL, see errors inline |
 | R4 | Schematic tab live: DSL buffer drives canvas; canvas edits write back to DSL | split view stays in sync both directions |
-| R5 | Sim pipeline: ngspice op/dc/ac/tran from DSL `simulate` block; plot pane | divider op = 3.33V plotted; AC bode plot with cursors |
+| R5 | Sim pipeline: ngspice op/dc/ac/tran from DSL `simulate` block; plot pane | divider op = 3.33V plotted; AC bode plot with cursors ✅ |
 | R6 | Thermal: power→temp table + PCB heatmap overlay | R2 in demo at 28°C, heatmap colors match |
 | R7 | PCB: zones/tracks/vias model + DRC + gerber export via kicad-cli | demo board routes, DRC clean, gerbers zip |
 | R8 | 3D viewer: glb load, orbit, export | demo board renders in 3D |

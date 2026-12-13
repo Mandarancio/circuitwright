@@ -48,7 +48,7 @@ pub fn schematic(
 ) {
     let canvas: Canvas = [rect.width(), rect.height()];
 
-    let library: Vec<LibSymbol> = elec_kicad::seed_symbols::symbols();
+    let library: Vec<LibSymbol> = elec_kicad::seed_symbols::prefixed_symbols();
     let drawing = Drawing::new(schematic, &library);
     let bounds = drawing.bounds();
 
@@ -238,7 +238,7 @@ R1.pin2 -- GND
         let (doc, diags, _) = elec_lang::parse(SKETCH);
         assert!(diags.is_empty(), "parses: {diags:?}");
         let lowered = elec_doc::lower(&doc).expect("lowers");
-        let library = elec_kicad::seed_symbols::symbols();
+        let library = elec_kicad::seed_symbols::prefixed_symbols();
         let drawing = Drawing::new(&lowered.schematic, &library);
         assert!(
             !drawing.bounds().is_empty(),
