@@ -1,0 +1,10 @@
+[package]
+name = "elec-doc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+elec-core = { path = "../elec-core" }
+elec-kicad = { path = "../elec-kicad" }
+elec-lang = { path = "../elec-lang" }
+uuid = "1"

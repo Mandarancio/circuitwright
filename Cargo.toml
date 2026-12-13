@@ -8,6 +8,7 @@ members = [
     "crates/elec-pcb",
     "crates/elec-ai",
     "crates/elec-lang",
+    "crates/elec-doc",
     "crates/elec-cli",
     "crates/elec-app",
     "crates/xtask",
