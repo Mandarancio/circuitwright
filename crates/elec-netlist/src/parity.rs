@@ -315,6 +315,13 @@ fn pin(number: &str, x: f64, y: f64) -> LibPin {
     }
 }
 
+/// A unique temporary path under the system temp dir, keyed by `tag` and a
+/// random suffix. Test threads share one process id, so a pid-only name
+/// collides when two tests run at once; the random suffix keeps them apart.
+fn temp_file(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("elec-parity-{tag}-{}-{}", std::process::id(), Uuid::new_v4()))
+}
+
 /// One net as KiCad's netlist describes it: a name and the pins it groups.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KiCadNet {
@@ -326,7 +333,7 @@ pub struct KiCadNet {
 /// name. The pins of a net are the `(reference, pin number)` pairs the CLI
 /// lists.
 pub fn kicad_netlist(schematic: &Path) -> Result<Vec<KiCadNet>, ParityError> {
-    let path = std::env::temp_dir().join(format!("elec-netlist-{}.net", std::process::id()));
+    let path = temp_file("net");
     let output = Command::new("kicad-cli")
         .args(["sch", "export", "netlist", "--output"])
         .arg(&path)
@@ -510,7 +517,7 @@ mod tests {
     /// resolver and the CLI group the same pins per net. Skipped when
     /// `kicad-cli` is not installed.
     fn parity_over_every_fixture() {
-        let dir = std::env::temp_dir().join(format!("elec-netlist-parity-{}", std::process::id()));
+        let dir = temp_file("fixtures");
         let paths = write_fixtures(&dir);
         let fixtures = fixtures();
         for (fixture, path) in fixtures.iter().zip(&paths) {
@@ -601,14 +608,7 @@ mod tests {
     /// The flattened resolver over the hierarchical fixture, mapped to the
     /// `(name, pins)` shape the parity comparison uses.
     fn flattened_nets(fixture: &HierarchicalFixture) -> Vec<(String, BTreeSet<(String, String)>)> {
-        let dir = std::env::temp_dir().join(format!(
-            "elec-hier-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        ));
+        let dir = temp_file("hier");
         let _root = write_hierarchical(&dir);
         let list = crate::resolve_flattened(&fixture.document, &fixture.library, &dir)
             .expect("flatten the hierarchical fixture");
@@ -647,14 +647,7 @@ mod tests {
     #[test]
     fn hierarchical_netlist_matches_kicad_cli() {
         let fixture = hierarchical();
-        let dir = std::env::temp_dir().join(format!(
-            "elec-hier-parity-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        ));
+        let dir = temp_file("hier-parity");
         let root = write_hierarchical(&dir);
 
         // The ground truth: what `kicad-cli` says about the same pair.
@@ -689,25 +682,49 @@ mod tests {
 
     #[test]
     fn hierarchical_flattening_carries_the_sub_sheet_pin_net() {
-        // Without flattening the sheet instances hold the pins and nothing
-        // joins the two instances; with it, the sub-sheet's R1 joins the net
-        // the root's local label names, and the sub-sheet's R2 joins the net
-        // the sub-sheet's local label N1 names under the instance, as
-        // `/amp_b/N1`.
+        // The kicad-cli ground truth for the fixture: the root's local label
+        // DRV names amp_a's VIN net, whose R1 pin 1 sits on it; the root's
+        // wire joins amp_a's VOUT pin to amp_b's VIN pin, so the sub-sheet's
+        // local label N1 names that shared net as `/amp_b/N1` (KiCad scopes
+        // the local label to the instance and the first net it reaches, in
+        // document order); the two GND power symbols merge into one global
+        // GND net; amp_b's VOUT reaches the root's global OUT label.
         let fixture = hierarchical();
         let nets = flattened_nets(&fixture);
-        let n1 = nets
-            .iter()
-            .find(|(name, _)| name == "/amp_b/N1")
-            .unwrap_or_else(|| panic!("/amp_b/N1 missing: {nets:?}"));
-        let pins: BTreeSet<&(String, String)> = BTreeSet::from_iter(n1.1.iter());
-        assert!(
-            pins.contains(&(String::from("R1"), String::from("2"))),
-            "R1.2 on /amp_b/N1: {pins:?}"
+        let net = |name: &str| -> BTreeSet<(String, String)> {
+            nets.iter()
+                .find(|(n, _)| n == name)
+                .unwrap_or_else(|| panic!("{name} missing: {nets:?}"))
+                .1
+                .iter()
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            net("/DRV"),
+            BTreeSet::from([(String::from("R1"), String::from("1"))])
         );
-        assert!(
-            pins.contains(&(String::from("R2"), String::from("1"))),
-            "R2.1 on /amp_b/N1: {pins:?}"
+        assert_eq!(
+            net("/amp_b/N1"),
+            BTreeSet::from([
+                (String::from("R1"), String::from("2")),
+                (String::from("R2"), String::from("1")),
+                (String::from("R3"), String::from("1")),
+            ])
+        );
+        assert_eq!(
+            net("GND"),
+            BTreeSet::from([
+                (String::from("R2"), String::from("2")),
+                (String::from("R4"), String::from("2")),
+            ])
+        );
+        assert_eq!(
+            net("OUT"),
+            BTreeSet::from([
+                (String::from("R3"), String::from("2")),
+                (String::from("R4"), String::from("1")),
+            ])
         );
     }
 }

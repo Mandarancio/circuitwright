@@ -17,7 +17,7 @@ pub mod parity;
 
 use elec_core::geometry::{Millimetres, Mirror, Point};
 use elec_core::schematic::{
-    Item, Label, LabelKind, Schematic, SymbolInstance, SymbolInstanceRef, Wire,
+    Item, Label, LabelKind, Schematic, SheetPin, SymbolInstance, SymbolInstanceRef, Wire,
 };
 use elec_kicad::sch::{LibPin, LibSymbol};
 use uuid::Uuid;
@@ -153,11 +153,13 @@ pub fn resolve_flattened(
     // The sub-sheets carry their own `lib_symbols`: a root sheet's library
     // is often empty and the symbols the sub-sheets place are named only
     // there, so every sheet's library joins the union the resolver reads.
-    let mut merged = library.to_vec();
-    let flattened = flatten(document, sheet_dir)?;
+    let merged = library.to_vec();
+    let (flattened, bridges) = flatten(document, sheet_dir)?;
     let mut union = UnionFind::new();
     let mut nodes: BTreeMap<Key, Uuid> = BTreeMap::new();
     join_document(&mut union, &mut nodes, &flattened, &merged);
+    bridge_sheet_pins(&mut union, &mut nodes, &bridges);
+    merge_global_labels(&mut union, &mut nodes, &flattened);
     Ok(collect(&flattened, &merged, &union, &nodes))
 }
 
@@ -286,19 +288,71 @@ fn flatten_error(message: impl Into<String>) -> FlattenError {
     }
 }
 
+/// A sheet pin's bridge: the sub-sheet instance's hierarchical label of
+/// the same name, at its position inside the instance, joins the pin's node
+/// on the parent sheet so the pin and the sub-sheet's net are one net.
+#[derive(Debug, Clone)]
+pub struct PinBridge {
+    /// The sheet instance's name, for the error message.
+    pub sheet_name: String,
+    /// The pin's name, matching a hierarchical label's text.
+    pub pin_name: String,
+    /// The pin's position on the parent sheet.
+    pub pin_at: Point,
+    /// The sub-sheet instance's hierarchical label position on the parent.
+    pub label_at: Point,
+}
+
+/// Unions each sheet pin with its own instance's hierarchical label of the
+/// same name. The label sits at the instance's position plus the pin's
+/// offset inside the sub-sheet; the pin sits at the instance's position.
+/// They are not the same point, so the bridge is explicit.
+fn bridge_sheet_pins(union: &mut UnionFind, nodes: &mut BTreeMap<Key, Uuid>, bridges: &[PinBridge]) {
+    for bridge in bridges {
+        let pin_node = node(union, nodes, bridge.pin_at);
+        let label_node = node(union, nodes, bridge.label_at);
+        union.union(pin_node, label_node);
+    }
+}
+
+/// Unions the nets the global and power labels name: KiCad treats a global
+/// or power label as a global net, so every label of the same text joins
+/// into one net across the whole flattened document.
+fn merge_global_labels(union: &mut UnionFind, nodes: &mut BTreeMap<Key, Uuid>, document: &Schematic) {
+    let mut by_text: BTreeMap<&str, Uuid> = BTreeMap::new();
+    for item in &document.items {
+        let Item::Label(label) = item else {
+            continue;
+        };
+        if !matches!(label.kind, LabelKind::Global | LabelKind::Power) {
+            continue;
+        }
+        let Some(&node) = nodes.get(&key_of(label.at)) else {
+            continue;
+        };
+        match by_text.get(label.text.as_str()) {
+            Some(&first) => union.union(first, node),
+            None => {
+                by_text.insert(label.text.as_str(), node);
+            }
+        }
+    }
+}
+
 /// Substitutes every sub-sheet instance's contents into `document`.
-///
-/// Each instance's items move into the parent with every symbol's UUID
 /// replaced by a fresh one, so a sheet used twice yields two distinct
 /// instances. Local labels scope to the sheet they were written on, so the
 /// net of a local label under an instance takes the instance's name as a
 /// prefix, as KiCad's does; global, power and hierarchical labels keep
 /// their scope. The instance's sheet pins become labels at the pin
 /// positions, so a pin joins the parent net it bridges.
-fn flatten(document: &Schematic, sheet_dir: &std::path::Path) -> Result<Schematic, FlattenError> {
+fn flatten(
+    document: &Schematic,
+    sheet_dir: &std::path::Path,
+) -> Result<(Schematic, Vec<PinBridge>), FlattenError> {
     let mut root = document.clone();
-    flatten_into(&mut root, sheet_dir)?;
-    Ok(root)
+    let bridges = flatten_into(&mut root, sheet_dir)?;
+    Ok((root, bridges))
 }
 
 /// The substitution pass over `root`'s items.
@@ -314,18 +368,26 @@ fn flatten(document: &Schematic, sheet_dir: &std::path::Path) -> Result<Schemati
 fn flatten_into(
     root: &mut Schematic,
     sheet_dir: &std::path::Path,
-) -> Result<(), FlattenError> {
+) -> Result<Vec<PinBridge>, FlattenError> {
     // Collect the sheet instances first: the substitution rewrites items
-    // while the walk reads them.
-    let sheets: Vec<(String, String, Uuid)> = root
+    // while the walk reads them. The instance's position is the offset the
+    // sub-sheet's contents move by.
+    let sheets: Vec<(String, String, Uuid, Point, Vec<SheetPin>)> = root
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Sheet(sheet) => Some((sheet.name.clone(), sheet.file.clone(), sheet.uuid)),
+            Item::Sheet(sheet) => Some((
+                sheet.name.clone(),
+                sheet.file.clone(),
+                sheet.uuid,
+                sheet.at,
+                sheet.pins.clone(),
+            )),
             _ => None,
         })
         .collect();
-    for (name, file, sheet_uuid) in sheets {
+    let mut pin_bridges: Vec<PinBridge> = Vec::new();
+    for (name, file, sheet_uuid, offset, pins) in sheets {
         let path = sheet_dir.join(&file);
         let text = std::fs::read_to_string(&path).map_err(|error| {
             flatten_error(format!("cannot read sheet {}: {error}", path.display()))
@@ -345,52 +407,51 @@ fn flatten_into(
                 path.display()
             )));
         }
+        // The instance's hierarchical labels, in document order: a sheet pin
+        // bridges to the label of its own name.
+        let mut labels: Vec<(String, Point)> = Vec::new();
+        // The sub-sheet's contents live in the sub-sheet's own frame; moving
+        // them to the instance's position on the parent keeps a sheet used
+        // twice from overlapping its own instances.
         for mut item in child.document.items {
             match &mut item {
                 Item::Symbol(symbol) => {
-                    // The sub-sheet lists one instance per sheet path: a
-                    // sheet used twice carries the references of both its
-                    // instances, and each becomes one symbol in the parent,
-                    // so a sheet used twice yields unique per-instance
-                    // references and nets.
-                    let instances: Vec<String> = symbol
+                    // The sub-sheet lists one instance per sheet path: pick
+                    // the one for this sheet instance, else fall back to the
+                    // `Reference` property, else the symbol UUID.
+                    let path = format!("/{}/{}", root.uuid, sheet_uuid);
+                    let reference = symbol
                         .instances
                         .iter()
+                        .find(|instance| instance.path == path)
                         .map(|instance| instance.reference.clone())
-                        .collect();
-                    let fallback = symbol
-                        .properties
-                        .iter()
-                        .find(|property| property.name == "Reference")
-                        .map(|property| property.value.clone())
+                        .or_else(|| {
+                            symbol
+                                .properties
+                                .iter()
+                                .find(|property| property.name == "Reference")
+                                .map(|property| property.value.clone())
+                        })
                         .unwrap_or_else(|| symbol.uuid.to_string());
-                    let references = if instances.is_empty() {
-                        vec![fallback]
-                    } else {
-                        instances
-                    };
-                    for reference in references {
-                        let mut copy = symbol.clone();
-                        copy.uuid = Uuid::new_v4();
-                        copy.instances = vec![SymbolInstanceRef {
-                            path: format!(
-                                "/{}/{}",
-                                root.uuid.simple(),
-                                sheet_uuid.simple()
-                            ),
-                            reference,
-                            project: String::new(),
-                            unit: copy.unit,
-                        }];
-                        root.items.push(Item::Symbol(copy));
-                    }
+                    let mut copy = symbol.clone();
+                    copy.uuid = Uuid::new_v4();
+                    copy.instances = vec![SymbolInstanceRef {
+                        path,
+                        reference,
+                        project: String::new(),
+                        unit: copy.unit,
+                    }];
+                    shift_symbol(&mut copy, offset);
+                    root.items.push(Item::Symbol(copy));
                 }
                 Item::Wire(wire) => {
                     wire.uuid = Uuid::new_v4();
+                    shift_wire(wire, offset);
                     root.items.push(item);
                 }
                 Item::Junction(junction) => {
                     junction.uuid = Uuid::new_v4();
+                    shift(&mut junction.at, offset);
                     root.items.push(item);
                 }
                 Item::Label(label) => {
@@ -400,8 +461,14 @@ fn flatten_into(
                     // their text: they are the sheet's pins, and naming
                     // never reads them.
                     label.uuid = Uuid::new_v4();
+                    shift(&mut label.at, offset);
                     if label.kind == LabelKind::Local {
                         label.scope = name.clone();
+                    } else if label.kind == LabelKind::Hierarchical {
+                        // The instance's hierarchical labels are its pins:
+                        // remember where each sits so a sheet pin bridges to
+                        // its own instance's label, by position, not by name.
+                        labels.push((label.text.clone(), label.at));
                     }
                     root.items.push(item);
                 }
@@ -410,16 +477,40 @@ fn flatten_into(
                 }
             }
         }
+        // Each sheet pin on the parent bridges to this instance's
+        // hierarchical label of the same name.
+        for pin in &pins {
+            if let Some((_, label_at)) = labels.iter().find(|(text, _)| *text == pin.name) {
+                pin_bridges.push(PinBridge {
+                    sheet_name: name.clone(),
+                    pin_name: pin.name.clone(),
+                    pin_at: pin.at,
+                    label_at: *label_at,
+                });
+            }
+        }
     }
     // Drop the sheet instances: their contents are in the document now.
     root.items.retain(|item| !matches!(item, Item::Sheet(_)));
-    Ok(())
+    Ok(pin_bridges)
 }
 
 /// Moves a point by an offset.
 fn shift(point: &mut Point, by: Point) {
     point.x = Millimetres(point.x.0 + by.x.0);
     point.y = Millimetres(point.y.0 + by.y.0);
+}
+
+/// Moves a wire's points by an offset.
+fn shift_wire(wire: &mut Wire, by: Point) {
+    for point in &mut wire.points {
+        shift(point, by);
+    }
+}
+
+/// Moves a symbol's placement by an offset.
+fn shift_symbol(symbol: &mut SymbolInstance, by: Point) {
+    shift(&mut symbol.at.position, by);
 }
 
 /// The nets and unconnected pins of `document`, grouped by the root of each
