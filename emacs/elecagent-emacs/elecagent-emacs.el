@@ -36,6 +36,7 @@
 ;; Actually: write the circuit in Python (elecagent.core), then:
 ;;
 ;;   M-x elecagent-build      RET circuit.py   -> .kicad_sch + BOM
+;;   M-x elecagent-view       RET circuit.py   -> interactive viewer (elec-agent)
 ;;   M-x elecagent-render     RET circuit.py   -> schematic SVG
 ;;   M-x elecagent-sim        RET circuit.py   -> ngspice op point
 ;;   M-x elecagent-thermal    RET circuit.py   -> junction temps
@@ -44,9 +45,10 @@
 ;; Key bindings in `elecagent-mode' (Python files defining circuits):
 ;;
 ;;   C-c C-b   build (schematic + BOM)
-;;   C-c C-v   render schematic SVG
+;;   C-c C-v   view schematic (interactive elec-agent viewer)
+;;   C-c C-r   render schematic SVG
 ;;   C-c C-s   generate SPICE netlist
-;;   C-c C-r   run SPICE (ngspice)
+;;   C-c C-p   run SPICE (ngspice)
 ;;   C-c C-t   thermal estimate
 ;;   C-c C-a   ask the AI assistant (OpenAI-compatible / Anthropic)
 ;;   C-c C-d   AI: propose a diff edit
@@ -231,9 +233,10 @@ Returns (exit-code . output-string)."
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map prog-mode-map)
     (define-key map (kbd "C-c C-b") #'elecagent-build)
-    (define-key map (kbd "C-c C-v") #'elecagent-render)
+    (define-key map (kbd "C-c C-v") #'elecagent-view)
+    (define-key map (kbd "C-c C-r") #'elecagent-render)
     (define-key map (kbd "C-c C-s") #'elecagent-spice-generate)
-    (define-key map (kbd "C-c C-r") #'elecagent-spice-run)
+    (define-key map (kbd "C-c C-p") #'elecagent-spice-run)
     (define-key map (kbd "C-c C-t") #'elecagent-thermal)
     (define-key map (kbd "C-c C-a") #'elecagent-ai-ask)
     (define-key map (kbd "C-c C-d") #'elecagent-ai-propose-edit)
@@ -246,7 +249,8 @@ Returns (exit-code . output-string)."
   "Elecagent menu."
   '("Elecagent"
     ["Build" elecagent-build t]
-    ["Render schematic" elecagent-render t]
+    ["View schematic" elecagent-view t]
+    ["Render schematic (SVG)" elecagent-render t]
     ["Generate SPICE" elecagent-spice-generate t]
     ["Run SPICE" elecagent-spice-run t]
     ["Thermal" elecagent-thermal t]
@@ -333,6 +337,23 @@ Returns (exit-code . output-string)."
            (find-file svg)
            (when (and (fboundp 'image-mode) (display-graphic-p))
              (image-mode)))))
+     (when-let* ((pp (elecagent--python-path-env)))
+       (list (cons "PYTHONPATH" pp))))))
+
+;;;###autoload
+(defun elecagent-view (&optional file)
+  "Open the circuit in FILE in the interactive schematic viewer (elec-agent)."
+  (interactive)
+  (let ((file (or file (elecagent--circuit-file))))
+    (elecagent--run-async
+     (elecagent--python)
+     (elecagent--cli-args "view" file)
+     "*elecagent view*"
+     (lambda (proc _event)
+       (let ((out (with-current-buffer (process-buffer proc)
+                    (buffer-substring-no-properties (point-min) (point-max)))))
+         (when (string-match "\"ok\": true" out)
+           (message "elecagent: opened interactive viewer"))))
      (when-let* ((pp (elecagent--python-path-env)))
        (list (cons "PYTHONPATH" pp))))))
 

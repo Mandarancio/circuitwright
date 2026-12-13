@@ -1,10 +1,11 @@
-"""elecagent CLI: build / sim / bom / render / part / thermal / parts.
+"""elecagent CLI: build / sim / bom / render / view / part / thermal / parts.
 
 Usage:
     elecagent build <circuit.py>      -> out/<name>.kicad_sch + bom.csv
     elecagent sim <circuit.py>        -> SPICE netlist + ngspice result
     elecagent bom <circuit.py>        -> CSV BOM to stdout
     elecagent render <circuit.py>     -> kicad-cli SVG render
+    elecagent view <circuit.py>       -> interactive schematic viewer (elec-agent)
     elecagent thermal <circuit.py>    -> steady-state junction temps
     elecagent part <query>            -> search local + jlcparts (+ LCSC)
     elecagent parts import-jlcparts   -> download jlcparts SQLite dataset
@@ -56,6 +57,91 @@ def cmd_build(args: argparse.Namespace) -> int:
     print(json.dumps({"ok": True, "schematic": sch, "bom": bom,
                       "parts": len(c.parts), "nets": sorted(c.netlist())}))
     return 0
+
+
+def cmd_view(args: argparse.Namespace) -> int:
+    """Create a KiCad project from the circuit and open it in elec-agent."""
+    c = _load_circuit(args.circuit)
+    import subprocess
+    import tempfile
+    import uuid
+
+    # Create a project directory alongside the circuit file
+    circuit_dir = os.path.dirname(os.path.abspath(args.circuit)) or "."
+    project_name = c.name
+    project_dir = os.path.join(circuit_dir, f"{project_name}.kicad_project")
+    os.makedirs(project_dir, exist_ok=True)
+    elec_dir = os.path.join(project_dir, ".elec")
+    os.makedirs(elec_dir, exist_ok=True)
+
+    # Write .kicad_pro
+    kicad_pro = os.path.join(project_dir, f"{project_name}.kicad_pro")
+    sheet_uuid = str(uuid.uuid4())
+    pro_content = json.dumps({
+        "board": {},
+        "libraries": {},
+        "meta": {
+            "filename": f"{project_name}.kicad_pro",
+            "version": 3
+        },
+        "sheets": [[sheet_uuid, "Root"]],
+        "text_variables": {}
+    }, indent=2)
+    with open(kicad_pro, "w") as f:
+        f.write(pro_content)
+
+    # Write .elec/project.toml
+    sch_path = os.path.join(project_dir, f"{project_name}.kicad_sch")
+    kicad.write_schematic(c, sch_path)
+    sidecar = os.path.join(elec_dir, "project.toml")
+    with open(sidecar, "w") as f:
+        f.write(f'root_schematic = "{sch_path}"\n')
+        f.write("boards = []\n")
+
+    # Find elec-agent binary
+    elec_agent = _find_elec_agent()
+    if not elec_agent:
+        print(json.dumps({"ok": False, "error": "elec-agent binary not found. "
+                      "Build with: cargo build -p elec-app --release"}))
+        return 1
+
+    # Launch it
+    try:
+        proc = subprocess.Popen([elec_agent, project_dir])
+        print(json.dumps({"ok": True, "project": project_dir,
+                          "pid": proc.pid}))
+        return 0
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": str(e)}))
+        return 1
+
+
+def _find_elec_agent() -> str | None:
+    """Find the elec-agent binary in common locations."""
+    import shutil
+
+    # Try PATH first
+    path = shutil.which("elec-agent")
+    if path:
+        return path
+
+    # Try cargo target directory (cli.py is in python/elecagent/, so go up 3)
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    home = os.path.expanduser("~")
+    candidates = [
+        os.path.join(repo_root, "target", "debug", "elec-agent"),
+        os.path.join(repo_root, "target", "release", "elec-agent"),
+        os.path.join(home, ".local/share/cargo/target/debug/elec-agent"),
+        os.path.join(home, ".local/share/cargo/target/release/elec-agent"),
+        # Handle literal ~ in path (cargo config quirk)
+        os.path.join(home, "~/.local/share/cargo/target/debug/elec-agent"),
+        os.path.join(home, "~/.local/share/cargo/target/release/elec-agent"),
+    ]
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+
+    return None
 
 
 def cmd_sim(args: argparse.Namespace) -> int:
@@ -176,6 +262,10 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("render", help="kicad-cli SVG render")
     r.add_argument("circuit")
     r.set_defaults(func=cmd_render)
+
+    v = sub.add_parser("view", help="interactive schematic viewer (elec-agent)")
+    v.add_argument("circuit")
+    v.set_defaults(func=cmd_view)
 
     pa = sub.add_parser("part", help="search parts (local + jlcparts + LCSC)")
     pa.add_argument("query")

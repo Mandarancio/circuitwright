@@ -154,7 +154,7 @@ pub fn resolve_flattened(
     // is often empty and the symbols the sub-sheets place are named only
     // there, so every sheet's library joins the union the resolver reads.
     let mut merged = library.to_vec();
-    let flattened = flatten(document, sheet_dir, &mut merged)?;
+    let flattened = flatten(document, sheet_dir)?;
     let mut union = UnionFind::new();
     let mut nodes: BTreeMap<Key, Uuid> = BTreeMap::new();
     join_document(&mut union, &mut nodes, &flattened, &merged);
