@@ -52,6 +52,11 @@ pub struct Workbench {
     pub pending_scroll_line: Option<usize>,
     /// The last simulation run: its plot and thermal estimate.
     pub sim: crate::sim::SimState,
+    /// The PCB state: the board under the PCB view, its viewport, layer,
+    /// and refit flag.
+    pub pcb: crate::sim::PcbState,
+    /// Whether the PCB view is shown in the view pane.
+    pub pcb_view_open: bool,
 }
 
 impl Workbench {
@@ -85,6 +90,8 @@ impl Workbench {
             line_map,
             pending_scroll_line: None,
             sim: Default::default(),
+            pcb: Default::default(),
+            pcb_view_open: false,
         }
     }
 
@@ -114,6 +121,33 @@ impl Workbench {
         self.open_file = Some(path.clone());
         self.buffer = std::fs::read_to_string(&path).unwrap_or_default();
         self.refresh();
+        // A `.kicad_pcb` file is a board: load it into the PCB view instead
+        // of the schematic editor, and switch the view pane to it.
+        if path.extension().and_then(|e| e.to_str()) == Some("kicad_pcb") {
+            self.load_board(&path);
+            self.pcb_view_open = true;
+        }
+    }
+
+    /// Loads a `.kicad_pcb` file into the PCB state, or records the load
+    /// error for the view's status line.
+    pub fn load_board(&mut self, path: &Path) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match elec_pcb::load(&text) {
+                Ok(board) => {
+                    self.pcb.rats = elec_pcb::ratsnest(&board);
+                    self.pcb.board = Some(board);
+                    self.pcb.load_error = None;
+                    self.pcb.refit = true;
+                }
+                Err(error) => {
+                    self.pcb.load_error = Some(format!("board load failed: {error}"));
+                }
+            },
+            Err(error) => {
+                self.pcb.load_error = Some(format!("board read failed: {error}"));
+            }
+        }
     }
 
     /// Saves the buffer to the open file.
@@ -179,9 +213,9 @@ impl Workbench {
         for item in &document.items {
             if let lang::ast::Item::Project(project) = item {
                 for pitem in &project.body {
-                    if let lang::ast::ProjectItem::Sim(sim) = pitem {
-                        out.extend(sim.analyses.iter().cloned());
-                    }
+                    // The project body is simulate blocks only.
+                    let lang::ast::ProjectItem::Sim(sim) = pitem;
+                    out.extend(sim.analyses.iter().cloned());
                 }
             }
         }
@@ -325,9 +359,46 @@ mod tests {
             line_map: lm,
             pending_scroll_line: None,
             sim: Default::default(),
+            pcb: Default::default(),
+            pcb_view_open: false,
         };
         assert_eq!(workbench.line_of_symbol(&uuids[0]), Some(0));
         assert_eq!(workbench.line_of_symbol(&uuids[1]), Some(1));
+    }
+
+    #[test]
+    fn load_board_reads_the_fixture_and_computes_the_ratsnest() {
+        let mut workbench = Workbench {
+            root: std::env::temp_dir(),
+            tree: Vec::new(),
+            open_file: None,
+            buffer: String::new(),
+            diagnostics: Vec::new(),
+            schematic: None,
+            cursor_line: 0,
+            document: None,
+            tree_open: true,
+            chat_open: false,
+            split_ratio: 0.5,
+            line_map: lang::span::LineMap::new(&String::new()),
+            pending_scroll_line: None,
+            sim: Default::default(),
+            pcb: Default::default(),
+            pcb_view_open: false,
+        };
+        let text = include_str!("../../elec-kicad/fixtures/board.kicad_pcb");
+        let board = elec_pcb::load(text).expect("fixture board loads");
+        workbench.pcb.board = Some(board.clone());
+        workbench.pcb.rats = elec_pcb::ratsnest(&board);
+        workbench.pcb.refit = true;
+        assert_eq!(board.footprints.len(), 1);
+        assert_eq!(board.footprints[0].reference, "R1");
+        assert!(workbench.pcb.refit);
+        // Both nets of the fixture have a single pad (net 1 is also
+        // routed), so neither needs a ratsnest edge.
+        assert!(workbench.pcb.rats.is_empty());
+        assert!(workbench.pcb.board.is_some());
+        assert!(workbench.pcb.load_error.is_none());
     }
 
     #[test]

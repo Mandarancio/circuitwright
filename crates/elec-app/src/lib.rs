@@ -18,6 +18,7 @@ pub mod sim;
 pub mod key;
 pub mod keymap;
 pub mod settings;
+pub mod pcb;
 pub mod workbench;
 pub mod launch;
 pub mod palette;

@@ -679,6 +679,7 @@ dependencies = [
  "elec-kicad",
  "elec-lang",
  "elec-netlist",
+ "elec-pcb",
  "elec-sim",
  "elec-thermal",
  "png 0.17.16",

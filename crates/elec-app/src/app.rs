@@ -282,7 +282,26 @@ fn workbench_ui(
             egui::vec2(width, (total - editor_height - 6.0).max(0.0)),
         );
         let mut view_ui = ui.new_child(egui::UiBuilder::new().max_rect(view_rect));
-        if let Some(schematic) = &workbench.schematic {
+        if workbench.pcb_view_open {
+            if let Some(board) = workbench.pcb.board.clone() {
+                let rats = workbench.pcb.rats.clone();
+                let thermal = workbench.sim.thermal.as_ref();
+                elec_app::pcb::pcb(
+                    &mut view_ui,
+                    view_rect,
+                    &board,
+                    &mut workbench.pcb.viewport,
+                    workbench.pcb.layer,
+                    Some(&rats),
+                    thermal,
+                    &mut workbench.pcb.refit,
+                );
+            } else if let Some(error) = &workbench.pcb.load_error {
+                view_ui.colored_label(egui::Color32::RED, error);
+            } else {
+                view_ui.label("No board loaded. Open a .kicad_pcb file.");
+            }
+        } else if let Some(schematic) = &workbench.schematic {
             let mut clicks: Vec<uuid::Uuid> = Vec::new();
             let thermal = workbench.sim.thermal.as_ref();
             elec_app::canvas::schematic(
@@ -354,6 +373,9 @@ fn tabs(ui: &mut egui::Ui, workbench: &mut Workbench) {
             }
             if ui.button("Thermal").clicked() {
                 workbench.sim.thermal_shown = !workbench.sim.thermal_shown;
+            }
+            if ui.button("PCB").clicked() {
+                workbench.pcb_view_open = !workbench.pcb_view_open;
             }
         });
     } else {

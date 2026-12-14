@@ -13,6 +13,7 @@ elec-thermal = { path = "../elec-thermal" }
 egui_extras = { version = "0.32", features = ["syntect"] }
 syntect = "5.3"
 elec-kicad = { path = "../elec-kicad" }
+elec-pcb = { path = "../elec-pcb" }
 toml = "0.9"
 serde = { version = "1", features = ["derive"] }
 uuid = "1"

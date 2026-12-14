@@ -435,6 +435,7 @@ fn as_list(item: &Sexp) -> Option<&[Sexp]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ratsnest;
 
     const BOARD: &str = include_str!("../../elec-kicad/fixtures/board.kicad_pcb");
 
@@ -500,5 +501,24 @@ mod tests {
         assert_eq!(pad.rotation, 90.0);
         assert_eq!(pad.drill, Some(0.8));
         assert_eq!(pad.layers, vec![Layer::Fcu, Layer::Bcu]);
+    }
+
+    #[test]
+    fn demo_board_loads_with_ratsnest_and_clean_drc() {
+        let text = include_str!("../../elec-kicad/fixtures/demo_board.kicad_pcb");
+        let board = load(text).expect("demo board loads");
+        assert_eq!(board.footprints.len(), 3);
+        assert_eq!(board.footprints[0].reference, "R1");
+        assert_eq!(board.segments.len(), 1);
+        assert_eq!(board.vias.len(), 1);
+        // Vout (net 3) has three pads and no copper: two ratsnest edges.
+        let rats = ratsnest(&board);
+        assert_eq!(rats.len(), 2);
+        assert!(rats.iter().all(|rat| rat.net == 3));
+        // GND pads carry copper (segment + via), so no rats for it.
+        assert!(board.segments.iter().any(|s| s.net == 1));
+        assert!(board.vias.iter().any(|v| v.net == 1));
+        let drc = crate::drc::run_drc(&board, 0.2, 0.2);
+        assert!(drc.iter().all(|c| c.clean()), "demo board DRC clean");
     }
 }

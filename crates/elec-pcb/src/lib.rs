@@ -16,4 +16,4 @@ pub use board::{
 };
 pub use drc::{DrcCheck, Violation, run_drc};
 pub use load::load;
-pub use ratsnest::ratsnest;
+pub use ratsnest::{Rat, ratsnest};

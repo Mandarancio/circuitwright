@@ -7,6 +7,7 @@
 //! and draws them as a plot with draggable cursors.
 use std::path::PathBuf;
 use elec_thermal::{self as thermal, OpPoint, ThermalReport};
+use elec_pcb::Layer;
 
 use eframe::egui;
 use elec_lang::ast::{Analysis, AnalysisParam, ParamValue};
@@ -36,6 +37,25 @@ pub struct SimState {
     pub thermal_shown: bool,
 }
 
+/// The PCB view's state: the board under the view, its viewport, the
+/// active copper layer, and a flag the canvas sets when the pane is
+/// resized and the view should re-fit.
+#[derive(Debug, Clone, Default)]
+pub struct PcbState {
+    /// The loaded board, when a `.kicad_pcb` file is open.
+    pub board: Option<elec_pcb::Board>,
+    /// The view's pan/zoom state, kept between frames.
+    pub viewport: crate::viewport::Viewport,
+    /// Which copper layer is on top.
+    pub layer: Layer,
+    /// Whether the view should re-fit to the board on the next frame.
+    pub refit: bool,
+    /// The ratsnest lines, recomputed when the board changes.
+    pub rats: Vec<elec_pcb::Rat>,
+    /// The last load error, shown in the view's status line.
+    pub load_error: Option<String>,
+}
+
 /// One plotted result: the series and the raw run that produced it.
 #[derive(Debug, Clone)]
 pub struct Plot {
@@ -55,9 +75,8 @@ pub fn analyses_of(document: &elec_lang::Document) -> Vec<Analysis> {
         if let elec_lang::ast::Item::Project(project) = item {
             for pitem in &project.body {
                 // The project body is simulate blocks only.
-                if let elec_lang::ast::ProjectItem::Sim(sim) = pitem {
-                    out.extend(sim.analyses.iter().cloned());
-                }
+                let elec_lang::ast::ProjectItem::Sim(sim) = pitem;
+                out.extend(sim.analyses.iter().cloned());
             }
         }
     }

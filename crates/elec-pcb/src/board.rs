@@ -1,8 +1,9 @@
 //! The board data model: what a `.kicad_pcb` is made of, in millimetres.
 
 /// A copper layer of the board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum Layer {
+    #[default]
     Fcu,
     Bcu,
 }
