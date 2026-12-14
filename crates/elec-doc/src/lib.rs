@@ -9,6 +9,8 @@
 
 pub mod lower;
 pub mod serialize;
+pub mod tests;
 
 pub use lower::{LowerError, Lowered, lower};
 pub use serialize::serialize;
+pub use tests::{Outcome, TestResult, all_passed};

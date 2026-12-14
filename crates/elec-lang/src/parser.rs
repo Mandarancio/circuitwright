@@ -43,6 +43,14 @@ impl Parser {
         self.tokens.get(self.pos).cloned().unwrap_or(Token::Eof)
     }
 
+    /// The identifier at the cursor without consuming it, else `None`.
+    fn peek_ident_name(&self) -> Option<String> {
+        match self.peek() {
+            Token::Ident { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
     fn peek_at(&self, n: usize) -> Token {
         self.tokens.get(self.pos + n).cloned().unwrap_or(Token::Eof)
     }
@@ -172,6 +180,8 @@ impl Parser {
                 "board" => self.parse_board().map(Item::Board),
                 "circuit" => self.parse_circuit().map(Item::Circuit),
                 "net" => self.parse_net_decl().map(Item::NetDecl),
+                "import" => self.parse_import().map(Item::Import),
+                "test" => self.parse_test().map(Item::Test),
                 _ => self.parse_assign_or_connect().map(|a| match a {
                     Stmt::Assign(a) => Item::Assign(a),
                     Stmt::Connect(c) => Item::Connect(c),
@@ -236,6 +246,107 @@ impl Parser {
             name: name.0,
             name_span: name.1,
             body,
+            span: Span::new(start.start, self.last_span_end()),
+        })
+    }
+
+    // ---------------------------------------------------------------- import
+
+    /// `import "blocks.ecl"` — pull another file's items into this one.
+    fn parse_import(&mut self) -> Option<Import> {
+        let start = self.peek().span()?;
+        self.advance(); // 'import'
+        let path = match self.peek().clone() {
+            Token::Str { value, span } => {
+                self.advance();
+                (value, span)
+            }
+            other => {
+                let found = other.describe();
+                self.error_here(format!("expected import path string, found {found}"));
+                return None;
+            }
+        };
+        Some(Import {
+            path: path.0,
+            span: Span::new(start.start, path.1.end),
+        })
+    }
+
+    // ------------------------------------------------------------------- test
+
+    /// `test "name" { <check> }` where the check is one of:
+    ///
+    /// - `node <name> = <value> [tolerance = <frac>]`
+    /// - `value <part> = <value>`
+    /// - `current <part> = <value>`
+    fn parse_test(&mut self) -> Option<TestBlock> {
+        let start = self.peek().span()?;
+        self.advance(); // 'test'
+        let name = match self.peek().clone() {
+            Token::Str { value, span } => {
+                self.advance();
+                (value, span)
+            }
+            other => {
+                let found = other.describe();
+                self.error_here(format!("expected test name string, found {found}"));
+                return None;
+            }
+        };
+        self.skip_newlines();
+        if !self.expect(&Token::LBrace) {
+            return None;
+        }
+        self.skip_newlines();
+        let kind = match self.eat_ident() {
+            Some(id) if id.name == "node" => TestKind::Node,
+            Some(id) if id.name == "value" => TestKind::Value,
+            Some(id) if id.name == "current" => TestKind::Current,
+            Some(id) => {
+                self.error_span(id.span, format!("unknown test kind `{}`", id.name));
+                return None;
+            }
+            None => {
+                let found = self.peek().describe();
+                self.error_here(format!("expected `node`, `value` or `current`, found {found}"));
+                return None;
+            }
+        };
+        // The target: a node name or a part reference.
+        let target = match self.eat_ident() {
+            Some(id) => id.name,
+            None => {
+                let found = self.peek().describe();
+                self.error_here(format!("expected test target, found {found}"));
+                return None;
+            }
+        };
+        if !self.expect(&Token::Eq) {
+            return None;
+        }
+        let expected = self.expect_number()?;
+        // An optional relative tolerance: `tolerance = 0.1`.
+        let mut tolerance = None;
+        self.skip_newlines();
+        if self.peek_ident_name().as_deref() == Some("tolerance") {
+            self.advance(); // 'tolerance'
+            if !self.expect(&Token::Eq) {
+                return None;
+            }
+            let t = self.expect_number()?;
+            tolerance = Some(t.scaled());
+        }
+        self.skip_newlines();
+        if !self.expect(&Token::RBrace) {
+            return None;
+        }
+        Some(TestBlock {
+            name: name.0,
+            kind,
+            target,
+            expected,
+            tolerance,
             span: Span::new(start.start, self.last_span_end()),
         })
     }
@@ -1279,5 +1390,63 @@ mod tests {
         assert!(has_error, "{diags:?}");
         let _ = doc;
         let _ = lm;
+    }
+
+    #[test]
+    fn parse_import() {
+        let (doc, diags, _lm) = parse("import \"blocks.ecl\"\nR1 = res \"10k\"\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        match &doc.items[0] {
+            Item::Import(i) => assert_eq!(i.path, "blocks.ecl"),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn parse_test_node_with_tolerance() {
+        let src = "test \"divider output\" {\n  node Vout = 2.5 tolerance = 0.1\n}\n";
+        let (doc, diags, _lm) = parse(src);
+        assert!(diags.is_empty(), "{diags:?}");
+        match &doc.items[0] {
+            Item::Test(t) => {
+                assert_eq!(t.name, "divider output");
+                assert_eq!(t.kind, TestKind::Node);
+                assert_eq!(t.target, "Vout");
+                assert!((t.expected.scaled() - 2.5).abs() < 1e-12);
+                assert_eq!(t.tolerance, Some(0.1));
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn parse_test_value_and_current() {
+        let src = "test \"R1 value\" { value R1 = 10k }\ntest \"supply\" { current Vs = -0.005 }\n";
+        let (doc, diags, _lm) = parse(src);
+        assert!(diags.is_empty(), "{diags:?}");
+        match &doc.items[0] {
+            Item::Test(t) => {
+                assert_eq!(t.kind, TestKind::Value);
+                assert_eq!(t.target, "R1");
+                assert!((t.expected.scaled() - 1e4).abs() < 1e-6);
+                assert_eq!(t.tolerance, None);
+            }
+            _ => panic!(),
+        }
+        match &doc.items[1] {
+            Item::Test(t) => {
+                assert_eq!(t.kind, TestKind::Current);
+                assert!((t.expected.scaled() + 0.005).abs() < 1e-12);
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn parse_test_unknown_kind_errors() {
+        let (doc, diags, _lm) = parse("test \"bad\" { power Vcc = 5 }\n");
+        assert!(!diags.is_empty(), "{diags:?}");
+        assert!(diags[0].message.contains("unknown test kind"), "{:?}", diags[0]);
+        let _ = doc;
     }
 }

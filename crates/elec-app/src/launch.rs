@@ -14,7 +14,8 @@ pub const USAGE: &str = "usage: elec-agent [<dir|.ecl|.kicad_pro>]
        elec-agent --screenshot <scene> --out <png> [<dir|.ecl|.kicad_pro>]
 
 Opens the elec project in <dir>, or the .ecl / .kicad_pro file named.
-With no argument, the project in the current directory. A pure .ecl project
+With no argument, the project in the current directory. A directory with
+no project gets a starter `main.ecl` written into it. A pure .ecl project
 needs no .kicad_pro; KiCad files are read and exported when present.
 
 --screenshot renders <scene> of the project to <png> and exits, without
@@ -165,7 +166,8 @@ fn open(path: PathBuf) -> Result<Launched, LoadError> {
 }
 
 /// Opens the project inside `dir`: a `.kicad_pro` if present, otherwise
-/// the first `.ecl` file found recursively.
+/// the first `.ecl` file found recursively. A directory with no project
+/// gets a starter `main.ecl` written into it and opens that.
 fn open_in(dir: &Path) -> Result<Launched, LoadError> {
     // Prefer .kicad_pro for full KiCad interop.
     if let Ok(kicad_pro) = files::find(dir) {
@@ -173,13 +175,26 @@ fn open_in(dir: &Path) -> Result<Launched, LoadError> {
         return Ok(Launched { root: kicad_pro, project: Some(project) });
     }
     // Fall back to .ecl files.
-    let root = find_ecl(dir).ok_or_else(|| {
-        LoadError::Project(ProjectError::NoProject(
-            std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
-        ))
+    if let Some(root) = find_ecl(dir) {
+        return Ok(Launched { root, project: None });
+    }
+    // No project yet: create a starter file so the app opens instead of
+    // erroring. A write failure is a real error, reported as such.
+    let root = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let starter = root.join("main.ecl");
+    std::fs::write(&starter, STARTER_ECL).map_err(|error| {
+        LoadError::Project(ProjectError::Io(error))
     })?;
-    Ok(Launched { root, project: None })
+    Ok(Launched { root: starter, project: None })
 }
+
+/// The starter project written into an empty directory.
+pub const STARTER_ECL: &str = "# New elecagent project: one line per part.\n\
+R1 = res \"10k\" ref=R1\n\
+R2 = res \"20k\" ref=R2\n\
+\n\
+# Wire R1 to R2, then add parts, simulate blocks, or a board block.\n\
+R1.pin1 -- R2.pin1\n";
 
 /// Finds the first `.ecl` file in `dir`, recursively.
 fn find_ecl(dir: &Path) -> Option<PathBuf> {
@@ -276,21 +291,27 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_project_is_an_error() {
+    fn a_missing_project_file_is_an_error() {
         let dir = scratch();
-        let error = load(&args(&[dir.to_str().unwrap()]), cwd()).unwrap_err();
+        let error = load(&args(&[dir.join("robot.txt").to_str().unwrap()]), cwd()).unwrap_err();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(matches!(
             error,
             LoadError::Project(ProjectError::NoProject(_))
         ));
         assert!(error.to_string().starts_with("no .kicad_pro file in "));
+    }
 
-        let error = load(&[], &dir).unwrap_err();
-        assert!(matches!(
-            error,
-            LoadError::Project(ProjectError::NoProject(_))
-        ));
+    #[test]
+    fn an_empty_directory_gets_a_starter_project() {
+        let dir = scratch();
+        let launched = load(&[], &dir).unwrap();
+        assert!(launched.project.is_none(), "a starter is pure .ecl");
+        assert_eq!(launched.root, dir.join("main.ecl"));
+        let text = std::fs::read_to_string(&launched.root).unwrap();
+        assert!(text.contains("R1 = res"));
+        assert!(text.contains("R1.pin1 -- R2.pin1"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

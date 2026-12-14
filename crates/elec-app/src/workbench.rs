@@ -101,9 +101,13 @@ impl Workbench {
     }
 
     /// Re-parses the buffer and updates diagnostics, schematic and the
-    /// parsed document.
+    /// parsed document. When a file is open, `import`s are resolved across
+    /// the project files; a buffer with no file open parses alone.
     pub fn refresh(&mut self) {
-        let (diagnostics, schematic, document, line_map, board) = parse_buffer(&self.buffer);
+        let (diagnostics, schematic, document, line_map, board) = match &self.open_file {
+            Some(path) => parse_project(path, &self.root),
+            None => parse_buffer(&self.buffer),
+        };
         self.diagnostics = diagnostics;
         self.schematic = schematic;
         self.document = document;
@@ -262,6 +266,47 @@ fn parse_buffer(
             )],
             None,
             Some(doc),
+            lm,
+            None,
+        ),
+    }
+}
+
+/// Parses the project rooted at `path` and resolves its `import`s across
+/// the project files. The buffer text is ignored: the file on disk is the
+/// source of truth for imports, while the editor keeps showing `buffer`.
+/// Returns the same shape as [`parse_buffer`].
+fn parse_project(
+    path: &Path,
+    root: &Path,
+) -> (
+    Vec<Diagnostic>,
+    Option<Schematic>,
+    Option<lang::Document>,
+    lang::span::LineMap,
+    Option<elec_pcb::Board>,
+) {
+    let files = lang::project::resolve(path, root);
+    let diags = files.diagnostics;
+    let lm = lang::span::LineMap::new(&String::new());
+    if !diags.is_empty() {
+        return (diags, None, Some(files.document), lm, None);
+    }
+    match elec_doc::lower(&files.document) {
+        Ok(lowered) => (
+            diags,
+            Some(lowered.schematic),
+            Some(files.document),
+            lm,
+            lowered.board,
+        ),
+        Err(e) => (
+            vec![Diagnostic::error(
+                elec_lang::span::Span::new(0, 0),
+                format!("lowering error: {e}"),
+            )],
+            None,
+            Some(files.document),
             lm,
             None,
         ),
@@ -533,5 +578,43 @@ board "demo" {
         assert!(!board.segments.is_empty(), "route stub produced");
         assert!(workbench.pcb.refit, "view refits on board load");
         assert!(workbench.pcb.load_error.is_none());
+    }
+
+    #[test]
+    fn parse_project_resolves_imports_across_files() {
+        let dir = std::env::temp_dir().join(format!("wb-project-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("blocks.ecl"),
+            "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\nR1.pin1 -- R2.pin1\n",
+        )
+        .unwrap();
+        let entry = dir.join("main.ecl");
+        std::fs::write(&entry, "import \"blocks.ecl\"\nR3 = res \"1k\" ref=R3\n").unwrap();
+        let (diags, sch, doc, _lm, _board) = parse_project(&entry, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(diags.is_empty(), "diags: {diags:?}");
+        let schematic = sch.expect("schematic from imports");
+        assert!(doc.is_some(), "document produced");
+        // The merged document carries all four items; the schematic has
+        // three symbols (R1, R2, R3).
+        let symbols = schematic
+            .items
+            .iter()
+            .filter(|i| matches!(i, elec_core::schematic::Item::Symbol(_)))
+            .count();
+        assert_eq!(symbols, 3, "symbols: {symbols}");
+    }
+
+    #[test]
+    fn parse_project_missing_import_reports_an_error() {
+        let dir = std::env::temp_dir().join(format!("wb-project-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("main.ecl");
+        std::fs::write(&entry, "import \"nope.ecl\"\n").unwrap();
+        let (diags, sch, _doc, _lm, _board) = parse_project(&entry, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!diags.is_empty(), "error diagnostic produced");
+        assert!(sch.is_none(), "no schematic on a broken import");
     }
 }

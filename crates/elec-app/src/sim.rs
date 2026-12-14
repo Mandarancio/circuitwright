@@ -35,6 +35,10 @@ pub struct SimState {
     pub thermal_status: ThermalStatus,
     /// Whether the thermal table is shown in the bottom panel.
     pub thermal_shown: bool,
+    /// The outcomes of the last `test` check run, shown in the Tests tab.
+    pub test_outcomes: Vec<elec_doc::Outcome>,
+    /// Whether the tests table is shown in the bottom panel.
+    pub tests_shown: bool,
 }
 
 /// The PCB view's state: the board under the view, its viewport, the
@@ -370,6 +374,32 @@ pub fn thermal_ui(ui: &mut egui::Ui, report: Option<&ThermalReport>) {
         }
     } else {
         ui.label("Run a simulation to estimate thermal behaviour.");
+    }
+}
+
+/// The tests pane: one row per `test` block in the project, colour-coded
+/// by verdict: pass, fail, or skipped.
+pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[elec_doc::Outcome]) {
+    ui.heading("Tests");
+    if outcomes.is_empty() {
+        ui.label("No test blocks found in the project.");
+        return;
+    }
+    let passed = outcomes.iter().filter(|o| matches!(o.result, elec_doc::TestResult::Pass(_))).count();
+    let failed = outcomes.iter().filter(|o| matches!(o.result, elec_doc::TestResult::Fail { .. })).count();
+    let skipped = outcomes.len() - passed - failed;
+    ui.label(format!("{} passed · {} failed · {} skipped", passed, failed, skipped));
+    ui.separator();
+    for outcome in outcomes {
+        let (colour, label) = match &outcome.result {
+            elec_doc::TestResult::Pass(got) => (egui::Color32::LIGHT_GREEN, format!("PASS ({got})")),
+            elec_doc::TestResult::Fail { expected, got, tolerance } => {
+                let tol = tolerance.map(|t| format!(" ±{:.1}%", t * 100.0)).unwrap_or_default();
+                (egui::Color32::LIGHT_RED, format!("FAIL (expected {expected}{tol}, got {got})"))
+            }
+            elec_doc::TestResult::Skipped(reason) => (egui::Color32::LIGHT_GRAY, format!("SKIPPED: {reason}")),
+        };
+        ui.colored_label(colour, format!("{}: {}", outcome.name, label));
     }
 }
 

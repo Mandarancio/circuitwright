@@ -4,6 +4,7 @@ pub mod change;
 pub mod command;
 pub mod geometry;
 pub mod history;
+pub mod oppoint;
 pub mod placement;
 pub mod project;
 pub mod schematic;

@@ -82,6 +82,18 @@ impl Value {
 pub fn parse_value(text: &str, span: Span) -> Option<Value> {
     let bytes = text.as_bytes();
     let mut i = 0;
+    // optional leading sign: -0.5, +12k
+    let mut negative = false;
+    match bytes.first() {
+        Some(b'-') => {
+            i += 1;
+            negative = true;
+        }
+        Some(b'+') => {
+            i += 1;
+        }
+        _ => {}
+    }
     // number part: digits + at most one dot
     let mut dots = 0;
     let num_start = i;
@@ -107,6 +119,7 @@ pub fn parse_value(text: &str, span: Span) -> Option<Value> {
         return None;
     }
     let magnitude: f64 = num_str.parse().ok()?;
+    let magnitude = if negative { -magnitude } else { magnitude };
     let suffix = &text[i..];
     let (prefix, base) = parse_suffix(suffix)?;
     Some(Value {

@@ -163,6 +163,20 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<LexError>) {
                 tokens.push(Token::RParen);
                 i += 1;
             }
+            b'-' if i + 1 < bytes.len() && (bytes[i + 1].is_ascii_digit() || bytes[i + 1] == b'.') => {
+                // A leading minus starts a negative number: -0.5, -12k.
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                    i += 1;
+                }
+                while i < bytes.len() && (bytes[i].is_ascii_alphabetic()) {
+                    i += 1;
+                }
+                tokens.push(Token::Number {
+                    span: Span::new(start, i),
+                });
+            }
             b'0'..=b'9' => {
                 let start = i;
                 // number: digits, optional decimal point, optional unit suffix

@@ -53,10 +53,10 @@ impl std::fmt::Display for LowerError {
 
 impl std::error::Error for LowerError {}
 
-/// A lowered document: the schematic, the project name, and the typed
-/// board built from `board` blocks (when the document has one). The
-/// serializer rebuilds the board's DSL text from the AST it came from, so
-/// no board text is carried here.
+/// A lowered document: the schematic, the project name, the typed board
+/// built from `board` blocks (when the document has one), and the declared
+/// `test` blocks. The serializer rebuilds the board's DSL text from the
+/// AST it came from, so no board text is carried here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lowered {
     /// The typed schematic: symbols, wires, labels.
@@ -66,6 +66,8 @@ pub struct Lowered {
     /// The typed board: net table, footprints from `place`, tracks from
     /// the schematic. `None` when the document holds no `board` block.
     pub board: Option<PcbBoard>,
+    /// The document's `test` blocks, in source order.
+    pub tests: Vec<ast::TestBlock>,
 }
 
 /// A placed part: its symbol and its DSL name.
@@ -86,6 +88,7 @@ pub fn lower(document: &ast::Document) -> Result<Lowered, LowerError> {
             schematic: Schematic::new("elecagent"),
             project: None,
             board: None,
+            tests: Vec::new(),
             board_items: Vec::new(),
             parts: Vec::new(),
             rails: Vec::new(),
@@ -101,6 +104,8 @@ struct Lowering {
     schematic: Schematic,
     project: Option<String>,
     board: Option<PcbBoard>,
+    /// The document's `test` blocks, in source order.
+    tests: Vec<ast::TestBlock>,
     /// The board block's AST items, kept verbatim for the serializer.
     board_items: Vec<ast::BoardItem>,
     /// Placed parts by DSL name, in insertion order.
@@ -134,6 +139,9 @@ impl Lowering {
                 ast::Item::Board(block) => {
                     self.board_items = block.items.clone();
                 }
+                ast::Item::Test(t) => {
+                    self.tests.push(t.clone());
+                }
                 _ => {}
             }
         }
@@ -143,7 +151,8 @@ impl Lowering {
                 ast::Item::Assign(assign) => self.lower_assign(assign)?,
                 ast::Item::Connect(connect) => self.lower_connect(&connect.chain)?,
                 ast::Item::NetDecl(decl) => self.lower_net_decl(decl)?,
-                ast::Item::Circuit(_) | ast::Item::Project(_) | ast::Item::Board(_) => {}
+                ast::Item::Circuit(_) | ast::Item::Project(_) | ast::Item::Board(_)
+                | ast::Item::Import(_) | ast::Item::Test(_) => {}
             }
         }
         // Pass 3: flush the collected parts and rails into the schematic,
@@ -187,6 +196,7 @@ impl Lowering {
             schematic: self.schematic,
             project: self.project,
             board: self.board,
+            tests: self.tests,
         }
     }
 

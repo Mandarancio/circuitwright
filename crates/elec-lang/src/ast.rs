@@ -20,12 +20,60 @@ pub struct Document {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
+    Import(Import),
     Project(ProjectBlock),
     Board(BoardBlock),
     Circuit(CircuitDef),
     NetDecl(NetDecl),
+    Test(TestBlock),
     Assign(Assign),
     Connect(Connect),
+}
+
+// ---------------------------------------------------------------- import
+
+/// `import "path.ecl"`: another file of the same project, whose items are
+/// lowered into this document's scope. The path is relative to the
+/// importing file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    pub path: String,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------- test
+
+/// A `test` block: a named check over the design.
+///
+/// ```text
+/// test "divider output" { node Vout = 2.5 tolerance = 0.1 }
+/// test "R1 value" { value R1 = 10k }
+/// test "supply current" { current Vs = 0.1 }
+/// ```
+///
+/// A `node` check runs against the op-point simulation result; a `value`
+/// check is a static constraint on a part's `Value` property; a `current`
+/// check is the branch current of a part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestBlock {
+    pub name: String,
+    pub kind: TestKind,
+    pub target: String,
+    pub expected: Value,
+    /// Relative tolerance, as a fraction (0.1 = 10%). `None` = exact.
+    pub tolerance: Option<f64>,
+    pub span: Span,
+}
+
+/// What a test checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestKind {
+    /// `node <net> = <value>`: a node's op-point voltage.
+    Node,
+    /// `value <part> = <value>`: a part's `Value` property.
+    Value,
+    /// `current <part> = <value>`: the current through a part.
+    Current,
 }
 
 // ---------------------------------------------------------------- project

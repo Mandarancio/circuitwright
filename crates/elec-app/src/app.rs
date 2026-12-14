@@ -247,6 +247,18 @@ fn workbench_ui(
             });
     }
 
+    // Bottom: the test results, once a test run has been asked for.
+    if workbench.sim.tests_shown {
+        egui::TopBottomPanel::bottom("tests")
+            .resizable(true)
+            .default_height(160.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    elec_app::sim::tests_ui(ui, &workbench.sim.test_outcomes);
+                });
+            });
+    }
+
     // Middle: the code editor on top, canvas below, with an explicit
     // drag handle between them. egui's own panel resize state would
     // override the ratio every frame, so the ratio is the single source
@@ -377,6 +389,9 @@ fn tabs(ui: &mut egui::Ui, workbench: &mut Workbench) {
             if ui.button("Thermal").clicked() {
                 workbench.sim.thermal_shown = !workbench.sim.thermal_shown;
             }
+            if ui.button("Tests").clicked() {
+                run_tests(workbench);
+            }
             if ui.button("PCB").clicked() {
                 workbench.pcb_view_open = !workbench.pcb_view_open;
             }
@@ -421,6 +436,42 @@ fn run_sim(workbench: &mut Workbench) {
         error: plot_error,
         stdout,
     };
+}
+
+/// Runs every `test` block in the project. The checks that need a
+/// simulation result reuse the last op run (the thermal estimate parses
+/// the same stdout); a fresh `op` run is done only when none exists yet.
+/// The verdicts land in [`SimState::test_outcomes`] for the Tests panel.
+fn run_tests(workbench: &mut Workbench) {
+    let lowered = match workbench.document.as_ref().and_then(|d| elec_doc::lower(d).ok()) {
+        Some(l) => l,
+        None => return,
+    };
+    if lowered.tests.is_empty() {
+        workbench.sim.test_outcomes = Vec::new();
+        return;
+    }
+    // Reuse the last op run's stdout when it came from a real run.
+    let op = if workbench.sim.thermal_status.stdout.contains("No. of DUT")
+        || workbench.sim.thermal_status.stdout.contains("v(")
+    {
+        let point = elec_thermal::parse_op(&workbench.sim.thermal_status.stdout);
+        if point.voltages.is_empty() && point.currents.is_empty() {
+            None
+        } else {
+            Some(point)
+        }
+    } else {
+        None
+    };
+    let op = op.or_else(|| {
+        let exe = elec_app::settings::Settings::load()
+            .map(|s| s.ngspice_path)
+            .unwrap_or_else(|_| "ngspice-47".into());
+        elec_app::sim::run_op(workbench.schematic.as_ref(), &exe).0
+    });
+    workbench.sim.test_outcomes = elec_doc::tests::run(&lowered, op.as_ref());
+    workbench.sim.tests_shown = true;
 }
 
 /// Exports the loaded board as Gerbers next to the open file, in a

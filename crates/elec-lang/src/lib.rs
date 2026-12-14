@@ -9,6 +9,7 @@ pub mod ast;
 pub mod diagnostic;
 pub mod lexer;
 pub mod parser;
+pub mod project;
 pub mod span;
 pub mod units;
 
