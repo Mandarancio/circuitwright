@@ -7,4 +7,6 @@ edition.workspace = true
 elec-core = { path = "../elec-core" }
 elec-kicad = { path = "../elec-kicad" }
 elec-lang = { path = "../elec-lang" }
+elec-netlist = { path = "../elec-netlist" }
+elec-pcb = { path = "../elec-pcb" }
 uuid = "1"

@@ -718,6 +718,8 @@ dependencies = [
  "elec-core",
  "elec-kicad",
  "elec-lang",
+ "elec-netlist",
+ "elec-pcb",
  "uuid",
 ]
 

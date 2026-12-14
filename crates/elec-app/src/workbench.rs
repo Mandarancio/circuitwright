@@ -74,7 +74,7 @@ impl Workbench {
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .unwrap_or_default();
-        let (diagnostics, schematic, document, line_map) = parse_buffer(&buffer);
+        let (diagnostics, schematic, document, line_map, _board) = parse_buffer(&buffer);
         Self {
             root,
             tree,
@@ -103,11 +103,19 @@ impl Workbench {
     /// Re-parses the buffer and updates diagnostics, schematic and the
     /// parsed document.
     pub fn refresh(&mut self) {
-        let (diagnostics, schematic, document, line_map) = parse_buffer(&self.buffer);
+        let (diagnostics, schematic, document, line_map, board) = parse_buffer(&self.buffer);
         self.diagnostics = diagnostics;
         self.schematic = schematic;
         self.document = document;
         self.line_map = line_map;
+        // A lowered `board` block is the live board; a `.kicad_pcb` file
+        // loaded earlier stays until the next `.ecl` edit.
+        if let Some(board) = board {
+            self.pcb.rats = elec_pcb::ratsnest(&board);
+            self.pcb.board = Some(board);
+            self.pcb.load_error = None;
+            self.pcb.refit = true;
+        }
     }
 
     /// Sets the buffer text and refreshes.
@@ -224,16 +232,29 @@ impl Workbench {
 }
 
 /// Parses `text` and returns diagnostics, the lowered schematic (if clean),
-/// the parsed document, and the line map for the source.
+/// the parsed document, the line map for the source, and the typed board
+/// when the document lowers one.
 fn parse_buffer(
     text: &str,
-) -> (Vec<Diagnostic>, Option<Schematic>, Option<lang::Document>, lang::span::LineMap) {
+) -> (
+    Vec<Diagnostic>,
+    Option<Schematic>,
+    Option<lang::Document>,
+    lang::span::LineMap,
+    Option<elec_pcb::Board>,
+) {
     let (doc, diags, lm) = lang::parse(text);
     if !diags.is_empty() {
-        return (diags, None, Some(doc), lm);
+        return (diags, None, Some(doc), lm, None);
     }
     match elec_doc::lower(&doc) {
-        Ok(lowered) => (diags, Some(lowered.schematic), Some(doc), lm),
+        Ok(lowered) => (
+            diags,
+            Some(lowered.schematic),
+            Some(doc),
+            lm,
+            lowered.board,
+        ),
         Err(e) => (
             vec![Diagnostic::error(
                 elec_lang::span::Span::new(0, 0),
@@ -242,6 +263,7 @@ fn parse_buffer(
             None,
             Some(doc),
             lm,
+            None,
         ),
     }
 }
@@ -302,7 +324,7 @@ mod tests {
     #[test]
     fn parse_buffer_clean_produces_schematic() {
         let text = "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\nR1.pin1 -- R2.pin1\n";
-        let (diags, sch, _doc, _lm) = parse_buffer(text);
+        let (diags, sch, _doc, _lm, _board) = parse_buffer(text);
         assert!(diags.is_empty(), "diags: {diags:?}");
         assert!(sch.is_some(), "schematic produced");
     }
@@ -310,7 +332,7 @@ mod tests {
     #[test]
     fn parse_buffer_bad_produces_diagnostic() {
         let text = "R1 = = =\n";
-        let (diags, sch, _doc, _lm) = parse_buffer(text);
+        let (diags, sch, _doc, _lm, _board) = parse_buffer(text);
         assert!(!diags.is_empty(), "diagnostic produced");
         assert!(sch.is_none(), "no schematic on error");
     }
@@ -320,7 +342,7 @@ mod tests {
         // Two assigns on lines 1 and 2; the second symbol's source span
         // must map back to line 2 (0-based: 1).
         let text = "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\n";
-        let (diags, sch, _doc, lm) = parse_buffer(text);
+        let (diags, sch, _doc, lm, _board) = parse_buffer(text);
         assert!(diags.is_empty(), "diags: {diags:?}");
         let schematic = sch.expect("schematic");
         let symbols: Vec<_> = schematic
@@ -450,5 +472,66 @@ mod tests {
         workbench.set_split_ratio(2.0);
         assert_eq!(workbench.split_ratio, 1.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ecl_board_block_loads_into_the_pcb_view() {
+        let text = r#"
+project "sketch" {
+    simulate {
+        analysis dc
+    }
+}
+
+VCC = rail("VCC", 5V)
+GND = gnd()
+
+R1 = res "10k" ref=R1 pkg=R_0402
+R2 = res "20k" ref=R2 pkg=R_0402
+
+VCC -- R1.pin1
+R1.pin2 -- R2.pin1
+R2.pin2 -- GND
+
+net n1 { R1.pin2  R2.pin1 }
+
+board "demo" {
+    stackup 2 {
+        layer F.Cu { thickness = 35um }
+        layer B.Cu { thickness = 35um }
+    }
+    rules { clearance 199um  track_width 250um }
+    place R1 at (10, 10) on F.Cu rot = 90
+    place R2 at (30, 10) on F.Cu rot = 90
+    route {
+        n1 width = 250um
+    }
+}
+"#;
+        let mut workbench = Workbench {
+            root: std::env::temp_dir(),
+            tree: Vec::new(),
+            open_file: None,
+            buffer: String::new(),
+            diagnostics: Vec::new(),
+            schematic: None,
+            cursor_line: 0,
+            document: None,
+            tree_open: true,
+            chat_open: false,
+            split_ratio: 0.5,
+            line_map: lang::span::LineMap::new(&String::new()),
+            pending_scroll_line: None,
+            sim: Default::default(),
+            pcb: Default::default(),
+            pcb_view_open: false,
+        };
+        workbench.set_buffer(text.to_string());
+        assert!(workbench.pcb.board.is_some(), "board loaded into pcb view");
+        let board = workbench.pcb.board.as_ref().unwrap();
+        assert_eq!(board.footprints.len(), 2, "two footprints placed");
+        assert!(!board.segments.is_empty(), "route stub produced");
+        assert!(workbench.pcb.refit, "view refits on board load");
+        assert!(workbench.pcb.load_error.is_none());
     }
 }

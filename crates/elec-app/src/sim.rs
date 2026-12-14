@@ -54,6 +54,8 @@ pub struct PcbState {
     pub rats: Vec<elec_pcb::Rat>,
     /// The last load error, shown in the view's status line.
     pub load_error: Option<String>,
+    /// The last export or load status, shown in the view's status line.
+    pub status: Option<String>,
 }
 
 /// One plotted result: the series and the raw run that produced it.

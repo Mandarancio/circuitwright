@@ -1,6 +1,6 @@
 //! S-expressions, KiCad file I/O, library tables and the `kicad-cli` wrapper.
-
 pub mod erc;
+pub mod gerber;
 pub mod library;
 pub mod library_symbol;
 pub mod project;

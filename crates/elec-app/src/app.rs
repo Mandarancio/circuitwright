@@ -296,6 +296,9 @@ fn workbench_ui(
                     thermal,
                     &mut workbench.pcb.refit,
                 );
+                if let Some(status) = &workbench.pcb.status {
+                    view_ui.colored_label(egui::Color32::GRAY, status);
+                }
             } else if let Some(error) = &workbench.pcb.load_error {
                 view_ui.colored_label(egui::Color32::RED, error);
             } else {
@@ -377,6 +380,9 @@ fn tabs(ui: &mut egui::Ui, workbench: &mut Workbench) {
             if ui.button("PCB").clicked() {
                 workbench.pcb_view_open = !workbench.pcb_view_open;
             }
+            if workbench.pcb_view_open && ui.button("Gerbers").clicked() {
+                export_gerbers(workbench);
+            }
         });
     } else {
         ui.strong("No file open");
@@ -415,6 +421,37 @@ fn run_sim(workbench: &mut Workbench) {
         error: plot_error,
         stdout,
     };
+}
+
+/// Exports the loaded board as Gerbers next to the open file, in a
+/// `<stem>-gerbers` directory: the board text comes from the lowering
+/// (`elec_pcb::write_board`), the plot comes from `kicad-cli`.
+fn export_gerbers(workbench: &mut Workbench) {
+    let Some(board) = &workbench.pcb.board else {
+        return;
+    };
+    let Some(open_file) = &workbench.open_file else {
+        return;
+    };
+    let stem = open_file.file_stem().unwrap_or_default().to_string_lossy();
+    let dir = open_file.parent().unwrap_or(std::path::Path::new(".")).join(format!("{stem}-gerbers"));
+    let text = elec_pcb::write_board(board);
+    match elec_kicad::gerber::export_gerbers(&text, &dir) {
+        Ok(files) => {
+            let names: Vec<String> = files
+                .iter()
+                .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
+                .collect();
+            workbench.pcb.status = Some(format!(
+                "Gerbers exported to {}: {}",
+                dir.display(),
+                names.join(", ")
+            ));
+        }
+        Err(error) => {
+            workbench.pcb.status = Some(format!("Gerber export failed: {error}"));
+        }
+    }
 }
 
 /// The code editor: a [`egui::TextEdit::multiline`] with syntax

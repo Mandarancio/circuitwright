@@ -62,6 +62,19 @@ impl Value {
             None => self.magnitude,
         }
     }
+
+    /// The value as a length in millimetres, the board model's unit.
+    ///
+    /// A bare number (`10`) is already millimetres. A prefixed number is an
+    /// SI length: the prefix scales the magnitude to metres (`250um` →
+    /// 2.5e-4 m), and metres convert to millimetres by ×1000, so `250um`
+    /// reads as 0.25 mm. Board geometry only writes `um` and bare numbers.
+    pub fn length_mm(&self) -> f64 {
+        match self.prefix {
+            Some(p) => self.magnitude * p.factor() * 1e3,
+            None => self.magnitude,
+        }
+    }
 }
 
 /// Parse a numeric token's text (e.g. "35um", "10k", "1.5", "100nF") into a

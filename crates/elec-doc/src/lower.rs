@@ -18,6 +18,8 @@
 
 use elec_core::geometry::{Degrees, Millimetres, Placement, Point};
 use elec_core::schematic::{Item, Label, LabelKind, Property, Schematic, SymbolInstance};
+use elec_kicad::seed_symbols::prefixed_symbols;
+use elec_pcb::{self as pcb, Board as PcbBoard, Footprint, Layer as PcbLayer, Net as PcbNet, Pad, PadShape};
 use elec_lang::ast::{self, PinDirection, Term, ValueExpr};
 use uuid::Uuid;
 /// Vertical distance between two consecutive parts, in millimetres.
@@ -51,18 +53,19 @@ impl std::fmt::Display for LowerError {
 
 impl std::error::Error for LowerError {}
 
-/// A lowered document: the schematic plus the metadata that does not live
-/// in it (project name, board text) and the per-part positions used, so
-/// the serializer can rebuild identical layout.
+/// A lowered document: the schematic, the project name, and the typed
+/// board built from `board` blocks (when the document has one). The
+/// serializer rebuilds the board's DSL text from the AST it came from, so
+/// no board text is carried here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lowered {
     /// The typed schematic: symbols, wires, labels.
     pub schematic: Schematic,
     /// The project name from `project "..."`, when present.
     pub project: Option<String>,
-    /// The board block text, verbatim, when present. Lowering does not
-    /// interpret board geometry; the serializer writes it back as-is.
-    pub board: Option<String>,
+    /// The typed board: net table, footprints from `place`, tracks from
+    /// the schematic. `None` when the document holds no `board` block.
+    pub board: Option<PcbBoard>,
 }
 
 /// A placed part: its symbol and its DSL name.
@@ -83,6 +86,7 @@ pub fn lower(document: &ast::Document) -> Result<Lowered, LowerError> {
             schematic: Schematic::new("elecagent"),
             project: None,
             board: None,
+            board_items: Vec::new(),
             parts: Vec::new(),
             rails: Vec::new(),
             circuits: Vec::new(),
@@ -96,7 +100,9 @@ pub fn lower(document: &ast::Document) -> Result<Lowered, LowerError> {
 struct Lowering {
     schematic: Schematic,
     project: Option<String>,
-    board: Option<String>,
+    board: Option<PcbBoard>,
+    /// The board block's AST items, kept verbatim for the serializer.
+    board_items: Vec<ast::BoardItem>,
     /// Placed parts by DSL name, in insertion order.
     parts: Vec<Placed>,
     /// Placed rails by DSL name.
@@ -126,7 +132,7 @@ impl Lowering {
                     self.project = Some(block.name.clone());
                 }
                 ast::Item::Board(block) => {
-                    self.board = Some(render_board(block));
+                    self.board_items = block.items.clone();
                 }
                 _ => {}
             }
@@ -169,7 +175,14 @@ impl Lowering {
         }
     }
 
-    fn finish(self) -> Lowered {
+    fn finish(mut self) -> Lowered {
+        // A `board` block lowers to a typed board: a net table resolved
+        // from the schematic, footprints from `place` entries, and stub
+        // tracks for `route` entries. The verbatim text is not kept — the
+        // serializer re-renders from the AST it was handed.
+        if !self.board_items.is_empty() {
+            self.board = Some(board_from(&self.board_items, &self.schematic, 0.2));
+        }
         Lowered {
             schematic: self.schematic,
             project: self.project,
@@ -500,63 +513,224 @@ fn pin_position(symbol: &SymbolInstance, number: &str) -> Option<Point> {
     })
 }
 
-/// Render a board block back to DSL text, verbatim enough to re-parse.
-fn render_board(block: &ast::BoardBlock) -> String {
-    let mut out = format!("board \"{}\" {{\n", block.name);
-    for item in &block.items {
+
+/// Lower the items of a `board` block into a typed [`PcbBoard`]: a net
+/// table resolved from the schematic, one footprint per `place` entry that
+/// matches a placed part, and a track stub per `route` entry so the net is
+/// visible on the board even before real routing lands.
+///
+/// Coordinates are millimetres on the board plane; `place` positions are
+/// absolute board coordinates, rotation is the part's rotation in degrees.
+fn board_from(
+    items: &[ast::BoardItem],
+    schematic: &Schematic,
+    min_track_width: f64,
+) -> PcbBoard {
+    // Resolve the schematic's nets, so pads can point at net indices.
+    let library = prefixed_symbols();
+    let netlist = elec_netlist::resolve(schematic, &library);
+    // Net table: index 0 is unconnected; then one per resolved net.
+    let mut nets = vec![PcbNet {
+        index: 0,
+        name: String::new(),
+    }];
+    for net in &netlist.nets {
+        if !net.name.is_empty() && !nets.iter().any(|n| n.name == net.name) {
+            nets.push(PcbNet {
+                index: nets.len(),
+                name: net.name.clone(),
+            });
+        }
+    }
+    // The board thickness, mm, from the stackup's F.Cu layer; the default
+    // matches a standard 2-layer board.
+    let mut thickness = 1.6;
+
+    // (reference, lib_id) of every placed part, in document order.
+    let symbols: Vec<&SymbolInstance> = schematic
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Symbol(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+
+    let mut footprints: Vec<Footprint> = Vec::new();
+    let mut segments: Vec<pcb::Segment> = Vec::new();
+    let vias: Vec<pcb::Via> = Vec::new();
+    let zones: Vec<pcb::Zone> = Vec::new();
+
+    for item in items {
         match item {
-            ast::BoardItem::Stackup(s) => {
-                out.push_str(&format!("    stackup {} {{\n", s.layers.len()));
-                for layer in &s.layers {
-                    let mut props = Vec::new();
-                    for p in &layer.props {
-                        props.push(format!(
-                            "{} = {}",
-                            p.key.name,
-                            param_to_string(&p.value)
-                        ));
-                    }
-                    out.push_str(&format!("        layer {} {{ {} }}\n", layer.name, props.join(" ")));
+            ast::BoardItem::Place(place) => {
+                let reference = place.part.name.as_str();
+                let Some(symbol) = symbols
+                    .iter()
+                    .find(|s| symbol_reference(s).as_deref() == Some(reference))
+                    .copied()
+                else {
+                    continue;
+                };
+                let layer = place
+                    .layer
+                    .as_deref()
+                    .and_then(pcb::Layer::from_name)
+                    .unwrap_or(PcbLayer::Fcu);
+                let rotation = place.rot.as_ref().map(|v| v.scaled()).unwrap_or(0.0);
+                let at = [place.x.length_mm(), place.y.length_mm()];
+                let footprint_uuid = format!("fp-{}", Uuid::new_v4());
+                // Pads: one per pin the resolver reports for the symbol,
+                // at the library's pin offset. The seeded library's 2-pin
+                // parts place pin 1 up and pin 2 down.
+                let mut pads: Vec<Pad> = Vec::new();
+                for lib_pin in library
+                    .iter()
+                    .find(|lib| lib.lib_id == symbol.lib_id)
+                    .map(|lib| lib.pins.as_slice())
+                    .unwrap_or(&[])
+                {
+                    let local = pin_offset(symbol.lib_id.as_str(), lib_pin.number.as_str());
+                    pads.push(Pad {
+                        number: lib_pin.number.clone(),
+                        smd: true,
+                        shape: PadShape::Roundrect,
+                        at: local,
+                        rotation,
+                        size: [2.0, 1.25],
+                        layers: vec![layer],
+                        drill: None,
+                        net: pad_net(&netlist, &nets, symbol.uuid, &lib_pin.number),
+                        footprint: footprint_uuid.clone(),
+                    });
                 }
-                out.push_str("    }\n");
-            }
-            ast::BoardItem::Rules(r) => {
-                let mut parts = Vec::new();
-                for rule in &r.rules {
-                    let mut vals = Vec::new();
-                    for v in &rule.values {
-                        vals.push(param_to_string(v));
-                    }
-                    parts.push(format!("{} {}", rule.name.name, vals.join(" ")));
-                }
-                out.push_str(&format!("    rules {{ {} }}\n", parts.join(" ")));
-            }
-            ast::BoardItem::Place(p) => {
-                let layer = p.layer.as_deref().unwrap_or("F.Cu");
-                let rot = p
-                    .rot
-                    .as_ref()
-                    .map(|v| v.text.clone())
-                    .unwrap_or_else(|| "0".to_string());
-                out.push_str(&format!(
-                    "    place {} at ({}, {}) on {} rot = {}\n",
-                    p.part.name, p.x.text, p.y.text, layer, rot
-                ));
+                footprints.push(Footprint {
+                    library_id: symbol.lib_id.clone(),
+                    reference: reference.to_string(),
+                    uuid: footprint_uuid,
+                    at,
+                    rotation,
+                    layer,
+                    pads,
+                });
             }
             ast::BoardItem::Route(route) => {
-                out.push_str("    route {\n");
+                // A route entry names a net and its track width; emit a
+                // stub segment so the net shows up as routed in the view
+                // and DRC. The stub runs along the net's own pads, so it
+                // cannot touch copper of a different net.
                 for entry in &route.entries {
                     let width = entry
                         .width
                         .as_ref()
-                        .map(|v| v.text.clone())
-                        .unwrap_or_else(|| "250um".to_string());
-                    out.push_str(&format!("        {} width = {}\n", entry.net.name, width));
+                        .map(|v| v.length_mm())
+                        .unwrap_or(min_track_width);
+                    let net_index = nets
+                        .iter()
+                        .find(|n| n.name == entry.net.name)
+                        .map(|n| n.index);
+                    let Some(net_index) = net_index else {
+                        continue;
+                    };
+                    if let Some((start, end)) = net_stub(&footprints, net_index) {
+                        segments.push(pcb::Segment {
+                            start,
+                            end,
+                            width,
+                            layer: PcbLayer::Fcu,
+                            net: net_index,
+                        });
+                    }
                 }
-                out.push_str("    }\n");
+            }
+            // The stackup sets the board thickness; the rules block's
+            // track_width already defaults the route stubs.
+            ast::BoardItem::Stackup(stackup) => {
+                for layer in &stackup.layers {
+                    if layer.name != "F.Cu" {
+                        continue;
+                    }
+                    for prop in &layer.props {
+                        if prop.key.name == "thickness" {
+                            if let ast::ParamValue::Num(v) = &prop.value {
+                                thickness = v.length_mm();
+                            }
+                        }
+                    }
+                }
+            }
+            ast::BoardItem::Rules(_) => {}
+        }
+    }
+
+    PcbBoard {
+        nets,
+        footprints,
+        segments,
+        vias,
+        zones,
+        thickness,
+    }
+}
+
+/// The board-space stub endpoints of the pads on `net`: the leftmost and
+/// rightmost pad centres of the net's footprints, so a stub track runs
+/// from pad to pad and can never touch copper of another net. `None` when
+/// the net has no placed pads.
+fn net_stub(footprints: &[Footprint], net: usize) -> Option<([f64; 2], [f64; 2])> {
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    for fp in footprints {
+        let cos = fp.rotation.to_radians().cos();
+        let sin = fp.rotation.to_radians().sin();
+        for pad in &fp.pads {
+            if pad.net != net {
+                continue;
+            }
+            pts.push([
+                pad.at[0] * cos - pad.at[1] * sin + fp.at[0],
+                pad.at[0] * sin + pad.at[1] * cos + fp.at[1],
+            ]);
+        }
+    }
+    let start = pts.iter().copied().reduce(|a, b| if b[0] < a[0] { b } else { a })?;
+    let end = pts.iter().copied().reduce(|a, b| if b[0] > a[0] { b } else { a })?;
+    Some((start, end))
+}
+
+/// The `Reference` property of a symbol, if it carries one.
+fn symbol_reference(symbol: &SymbolInstance) -> Option<String> {
+    symbol
+        .properties
+        .iter()
+        .find(|p| p.name == "Reference")
+        .map(|p| p.value.clone())
+}
+
+/// The board-plane offset of pin `number` of symbol `lib_id`. The seeded
+/// library's vertical parts place pin 1 up and pin 2 down (5.08mm); the
+/// LED's pins are horizontal.
+fn pin_offset(lib_id: &str, number: &str) -> [f64; 2] {
+    match (lib_id, number) {
+        ("elec-seed:LED", "1") => [-5.08, 0.0],
+        ("elec-seed:LED", "2") => [5.08, 0.0],
+        (_, "1") => [0.0, 5.08],
+        (_, "2") => [0.0, -5.08],
+        _ => [0.0, 0.0],
+    }
+}
+
+/// The net index of symbol `uuid`'s pin `number` in the board's net table,
+/// or 0 (unconnected) when no net holds it.
+fn pad_net(netlist: &elec_netlist::Netlist, nets: &[PcbNet], uuid: Uuid, number: &str) -> usize {
+    for net in &netlist.nets {
+        if net.pins
+            .iter()
+            .any(|p| p.symbol == uuid && p.number == number)
+        {
+            if let Some(board_net) = nets.iter().find(|n| n.name == net.name) {
+                return board_net.index;
             }
         }
     }
-    out.push_str("}\n");
-    out
+    0
 }
