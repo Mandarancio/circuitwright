@@ -50,10 +50,8 @@ pub struct Workbench {
     /// A scroll request from the canvas: the 0-based line to scroll to,
     /// taken by the editor on the next frame.
     pub pending_scroll_line: Option<usize>,
-    /// The last simulation plot, shown in the bottom panel when set.
-    pub plot: Option<crate::sim::Plot>,
-    /// The ngspice binary the last run used, for the status line.
-    pub last_ngspice: String,
+    /// The last simulation run: its plot and thermal estimate.
+    pub sim: crate::sim::SimState,
 }
 
 impl Workbench {
@@ -86,8 +84,7 @@ impl Workbench {
             split_ratio: settings.split_ratio,
             line_map,
             pending_scroll_line: None,
-            plot: None,
-            last_ngspice: String::new(),
+            sim: Default::default(),
         }
     }
 
@@ -327,8 +324,7 @@ mod tests {
             split_ratio: 0.5,
             line_map: lm,
             pending_scroll_line: None,
-            plot: None,
-            last_ngspice: String::new(),
+            sim: Default::default(),
         };
         assert_eq!(workbench.line_of_symbol(&uuids[0]), Some(0));
         assert_eq!(workbench.line_of_symbol(&uuids[1]), Some(1));

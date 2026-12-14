@@ -40,11 +40,16 @@ const HIT_TOLERANCE: f32 = 8.0;
 ///
 /// Clicks on a symbol are pushed onto `clicks`: the UUID of the item that
 /// was hit. The caller maps them back to the buffer.
+///
+/// `thermal`, when given, tints each symbol's body with its heat colour
+/// (the same ramp the Thermal table's swatches use), so a hot part reads
+/// hot on the canvas at a glance.
 pub fn schematic(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     schematic: &elec_core::schematic::Schematic,
     clicks: &mut Vec<uuid::Uuid>,
+    thermal: Option<&elec_thermal::ThermalReport>,
 ) {
     let canvas: Canvas = [rect.width(), rect.height()];
 
@@ -86,6 +91,55 @@ pub fn schematic(
         let [x, y] = viewport.to_canvas(point, canvas);
         egui::pos2(rect.left() + x, rect.top() + y)
     };
+    // The thermal tint: a translucent heat-coloured rect over every
+    // symbol's body, drawn before the elements so the wires and text stay
+    // crisp on top. The colour is the same ramp the Thermal table's
+    // swatches use, so canvas and table always agree.
+    if let Some(report) = thermal {
+        let colours: std::collections::HashMap<String, elec_thermal::Color> = report
+            .parts
+            .iter()
+            .map(|part| (part.reference.clone(), report.colour_for(part)))
+            .collect();
+        for symbol in &schematic.items {
+            let elec_core::schematic::Item::Symbol(symbol) = symbol else {
+                continue;
+            };
+            let colour = colours.get(&elec_thermal::reference_of(symbol)).copied();
+            let Some(colour) = colour else {
+                continue;
+            };
+            let body = drawing
+                .elements()
+                .iter()
+                .find(|element| element.item == symbol.uuid && element.ink == Ink::Symbol);
+            let extent = body.map(|b| b.bounds).unwrap_or_else(|| {
+                crate::viewport::Bounds::around(symbol.at.position, 2.54, 2.54)
+            });
+            if extent.is_empty() {
+                continue;
+            }
+            let [x0, y0] = viewport.to_canvas(
+                elec_core::geometry::Point {
+                    x: elec_core::geometry::Millimetres(extent.min.x.0),
+                    y: elec_core::geometry::Millimetres(extent.min.y.0),
+                },
+                canvas,
+            );
+            let [x1, y1] = viewport.to_canvas(
+                elec_core::geometry::Point {
+                    x: elec_core::geometry::Millimetres(extent.max.x.0),
+                    y: elec_core::geometry::Millimetres(extent.max.y.0),
+                },
+                canvas,
+            );
+            let tint = egui::Rect::from_two_pos(
+                egui::pos2(rect.left() + x0, rect.top() + y0),
+                egui::pos2(rect.left() + x1, rect.top() + y1),
+            );
+            painter.rect_filled(tint, 2.0, heat_alpha(colour));
+        }
+    }
 
     for element in drawing.visible(view) {
         let ink = colour(element.ink);
@@ -191,6 +245,12 @@ fn fill_colour(fill: Option<elec_kicad::sch::Fill>) -> egui::Color32 {
         Some(Fill::Outline) => OUTLINE_FILL,
         Some(Fill::Background) => BACKGROUND_FILL,
     }
+}
+
+/// A heat colour made translucent, so a symbol's body still reads through
+/// the tint.
+fn heat_alpha(colour: elec_thermal::Color) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(colour.r, colour.g, colour.b, 110)
 }
 
 /// The colour of an element's ink, as KiCad's dark sheet has them.

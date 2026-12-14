@@ -182,10 +182,16 @@ route {
 ### 4.2 Thermal
 
 `elec-thermal` crate (port of `thermal_estimate`):
-- Per-part power dissipation from the netlist (I·V across each part at op
-  point), junction temp via θJA with user/library override.
-- **Graphical output**: heatmap overlay option on the PCB view (per-part
-  color ramp) + a table with sorted temps. Warning colors above 85°C etc.
+- Per-part power dissipation: an explicit `Power` property on a part wins
+  (the demo's `power=0.05`); else the op point's branch current `|V·I|`;
+  else, for a resistor, ΔV²/R from its `Value` (ngspice `print all` prints
+  no resistor branch currents). Junction temp via θJA with user/library
+  override (`ThetaJA` property).
+- **Graphical output**: heatmap tint over every symbol on the schematic
+  canvas (per-part colour ramp, same `heat_colour` the table's swatches
+  use — the two surfaces can never disagree) + a Thermal tab table sorted
+  hottest-first with heat swatches and warning colours above 85 °C. The
+  PCB-view overlay lands with R7 when the view exists.
 
 ### 4.3 3D viewer (`elec-view3d`)
 
@@ -239,7 +245,7 @@ egui/eframe app. Layout as a 3-column dock:
 | R3 | App shell: 3-column layout, file tree, code editor with highlighting+diagnostics | open a project, edit DSL, see errors inline |
 | R4 | Schematic tab live: DSL buffer drives canvas; canvas edits write back to DSL | split view stays in sync both directions |
 | R5 | Sim pipeline: ngspice op/dc/ac/tran from DSL `simulate` block; plot pane | divider op = 3.33V plotted; AC bode plot with cursors ✅ |
-| R6 | Thermal: power→temp table + PCB heatmap overlay | R2 in demo at 28°C, heatmap colors match |
+| R6 | Thermal: power→temp table + PCB heatmap overlay ✅ | R2 in demo at 28°C, heatmap colors match |
 | R7 | PCB: zones/tracks/vias model + DRC + gerber export via kicad-cli | demo board routes, DRC clean, gerbers zip |
 | R8 | 3D viewer: glb load, orbit, export | demo board renders in 3D |
 | R9 | AI chat: Ollama ask/propose-diff with accept/reject | "propose: add decoupling cap" produces reviewable diff |

@@ -1,0 +1,13 @@
+[package]
+name = "elec-thermal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+elec-core = { path = "../elec-core" }
+elec-doc = { path = "../elec-doc" }
+elec-kicad = { path = "../elec-kicad" }
+elec-lang = { path = "../elec-lang" }
+elec-netlist = { path = "../elec-netlist" }
+elec-sim = { path = "../elec-sim" }
+uuid = "1"

@@ -9,6 +9,7 @@ elec-lang = { path = "../elec-lang" }
 elec-doc = { path = "../elec-doc" }
 elec-netlist = { path = "../elec-netlist" }
 elec-sim = { path = "../elec-sim" }
+elec-thermal = { path = "../elec-thermal" }
 egui_extras = { version = "0.32", features = ["syntect"] }
 syntect = "5.3"
 elec-kicad = { path = "../elec-kicad" }

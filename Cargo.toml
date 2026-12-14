@@ -10,6 +10,7 @@ members = [
     "crates/elec-lang",
     "crates/elec-doc",
     "crates/elec-cli",
+    "crates/elec-thermal",
     "crates/elec-app",
     "crates/xtask",
 ]

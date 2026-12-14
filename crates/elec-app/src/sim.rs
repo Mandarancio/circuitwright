@@ -6,10 +6,36 @@
 //! runs ngspice in a temp workdir, parses the `.raw` back into series,
 //! and draws them as a plot with draggable cursors.
 use std::path::PathBuf;
+use elec_thermal::{self as thermal, OpPoint, ThermalReport};
 
 use eframe::egui;
 use elec_lang::ast::{Analysis, AnalysisParam, ParamValue};
 use elec_sim::{ngspice, raw, series::Series, spice};
+/// A thermal estimate's status: what was run and what came of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ThermalStatus {
+    /// The ngspice binary the op point came from, empty until a run.
+    pub ngspice: String,
+    /// The error of the last run, if it failed.
+    pub error: Option<String>,
+    /// The op point's stdout, kept so the thermal estimate can be rebuilt.
+    pub stdout: String,
+}
+
+/// The last simulation run: its plot, and the thermal estimate derived
+/// from the same op point.
+#[derive(Debug, Clone, Default)]
+pub struct SimState {
+    /// The plot of the last run, shown in the bottom panel.
+    pub plot: Option<Plot>,
+    /// The thermal estimate of the last run, shown in the Thermal tab.
+    pub thermal: Option<ThermalReport>,
+    /// The thermal status line.
+    pub thermal_status: ThermalStatus,
+    /// Whether the thermal table is shown in the bottom panel.
+    pub thermal_shown: bool,
+}
+
 /// One plotted result: the series and the raw run that produced it.
 #[derive(Debug, Clone)]
 pub struct Plot {
@@ -113,6 +139,37 @@ pub fn run(
         None => op_series(&result.stdout),
     };
     Plot { series, result, cursor: None }
+}
+
+/// Run an `op` analysis for the thermal estimate: the schematic is
+/// resolved to a netlist, a `DC 5`-style op deck is emitted, and ngspice
+/// prints every node voltage and device current. Returns the op point
+/// plus the raw stdout, so the thermal estimate can be rebuilt without a
+/// second run.
+pub fn run_op(
+    schematic: Option<&elec_core::schematic::Schematic>,
+    ngspice_exe: &str,
+) -> (Option<OpPoint>, String) {
+    let Some(schematic) = schematic else {
+        return (None, String::new());
+    };
+    let netlist = elec_netlist::resolve(schematic, &elec_kicad::seed_symbols::prefixed_symbols());
+    // The emitter needs an analysis spec; `op` writes no raw, so a bare
+    // `op` deck is all that is required.
+    let specs = vec![spice::AnalysisSpec {
+        kind: "op".into(),
+        params: Vec::new(),
+    }];
+    let emitted = spice::emit(&netlist, &specs);
+    let workdir = workdir();
+    let result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30);
+    let stdout = result.stdout.clone();
+    let point = thermal::parse_op(&stdout);
+    if point.voltages.is_empty() && point.currents.is_empty() {
+        (None, stdout)
+    } else {
+        (Some(point), stdout)
+    }
 }
 
 /// The single-point voltage series of an `op` run, parsed from ngspice's
@@ -261,6 +318,37 @@ pub fn status_line(plot: &Plot) -> String {
     match &plot.result.error {
         Some(error) => format!("ngspice error: {error}"),
         None => format!("ngspice ok — {} series", plot.series.len()),
+    }
+}
+
+/// The thermal pane: a table of every part's dissipation and estimated
+/// junction temperature, hottest first, with a colour swatch per row.
+/// This is the port of the python `thermal_estimate` table.
+pub fn thermal_ui(ui: &mut egui::Ui, report: Option<&ThermalReport>) {
+    ui.heading("Thermal");
+    if let Some(report) = report {
+        ui.label(format!(
+            "Ambient {:.0} °C · max Tj {:.1} °C · {} parts",
+            report.ambient_c,
+            report.max_tj_c,
+            report.parts.len()
+        ));
+        ui.separator();
+        for part in &report.parts {
+            let colour = report.colour_for(part);
+            let (r, g, b) = (colour.r, colour.g, colour.b);
+            ui.horizontal(|ui| {
+                // The heat swatch: a filled square in the part's colour.
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
+                ui.label(&part.reference);
+                ui.label(format!("{:.3} mW", part.power_w * 1000.0));
+                ui.label(format!("θJA {:.0} °C/W", part.theta_ja));
+                ui.label(format!("Tj {:.1} °C", part.tj_c));
+            });
+        }
+    } else {
+        ui.label("Run a simulation to estimate thermal behaviour.");
     }
 }
 

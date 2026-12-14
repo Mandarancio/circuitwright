@@ -209,19 +209,19 @@ fn workbench_ui(
     });
 
     // Bottom: the simulation plot, once a run has been asked for.
-    if workbench.plot.is_some() {
+    if workbench.sim.plot.is_some() {
         egui::TopBottomPanel::bottom("plot")
             .resizable(true)
             .default_height(240.0)
             .show(ctx, |ui| {
-                if let Some(plot) = &mut workbench.plot {
+                if let Some(plot) = &mut workbench.sim.plot {
                     ui.horizontal(|ui| {
                         ui.strong("Simulation");
                         ui.separator();
                         ui.label(elec_app::sim::status_line(plot));
-                        if !workbench.last_ngspice.is_empty() {
+                        if !workbench.sim.thermal_status.ngspice.is_empty() {
                             ui.separator();
-                            ui.label(format!("ngspice: {}", workbench.last_ngspice));
+                            ui.label(format!("ngspice: {}", workbench.sim.thermal_status.ngspice));
                         }
                     });
                     ui.separator();
@@ -229,6 +229,21 @@ fn workbench_ui(
                         elec_app::sim::plot_ui(ui, plot);
                     });
                 }
+            });
+    }
+
+    // Bottom: the thermal table, once a run has been asked for.
+    if workbench.sim.thermal_shown {
+        egui::TopBottomPanel::bottom("thermal")
+            .resizable(true)
+            .default_height(180.0)
+            .show(ctx, |ui| {
+                if let Some(error) = &workbench.sim.thermal_status.error {
+                    ui.colored_label(egui::Color32::RED, format!("ngspice error: {error}"));
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    elec_app::sim::thermal_ui(ui, workbench.sim.thermal.as_ref());
+                });
             });
     }
 
@@ -269,7 +284,14 @@ fn workbench_ui(
         let mut view_ui = ui.new_child(egui::UiBuilder::new().max_rect(view_rect));
         if let Some(schematic) = &workbench.schematic {
             let mut clicks: Vec<uuid::Uuid> = Vec::new();
-            elec_app::canvas::schematic(&mut view_ui, view_rect, schematic, &mut clicks);
+            let thermal = workbench.sim.thermal.as_ref();
+            elec_app::canvas::schematic(
+                &mut view_ui,
+                view_rect,
+                schematic,
+                &mut clicks,
+                thermal,
+            );
             // A canvas click on a symbol jumps the editor to the line that
             // defines it: the write-back half of the split.
             if let Some(uuid) = clicks.first() {
@@ -315,7 +337,7 @@ fn tree_entry(ui: &mut egui::Ui, entry: &elec_app::workbench::FileEntry, workben
     }
 }
 
-/// The tab bar on top: one tab per open file.
+/// The tab bar on top: the open file's name, plus the actions.
 fn tabs(ui: &mut egui::Ui, workbench: &mut Workbench) {
     if let Some(path) = &workbench.open_file {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -330,6 +352,9 @@ fn tabs(ui: &mut egui::Ui, workbench: &mut Workbench) {
             if ui.button("Sim").clicked() {
                 run_sim(workbench);
             }
+            if ui.button("Thermal").clicked() {
+                workbench.sim.thermal_shown = !workbench.sim.thermal_shown;
+            }
         });
     } else {
         ui.strong("No file open");
@@ -337,8 +362,8 @@ fn tabs(ui: &mut egui::Ui, workbench: &mut Workbench) {
 }
 
 /// Runs the document's simulate analyses through ngspice and stores the
-/// plot. The ngspice path comes from the settings file; a missing binary
-/// shows up as a plot error instead of a crash.
+/// plot and the thermal estimate. The ngspice path comes from the settings
+/// file; a missing binary shows up as a plot error instead of a crash.
 fn run_sim(workbench: &mut Workbench) {
     let analyses = workbench.sim_analyses();
     if analyses.is_empty() {
@@ -348,8 +373,26 @@ fn run_sim(workbench: &mut Workbench) {
         .map(|s| s.ngspice_path)
         .unwrap_or_else(|_| "ngspice-47".into());
     let plot = elec_app::sim::run(workbench.schematic.as_ref(), &analyses, &exe);
-    workbench.last_ngspice = exe;
-    workbench.plot = Some(plot);
+    let stdout = plot.result.stdout.clone();
+    let plot_error = plot.result.error.clone();
+    workbench.sim.plot = Some(plot);
+    // The thermal estimate reuses the same op run: the emitter already
+    // saves every node, so the op point is parsed from the plot run's
+    // stdout rather than a second ngspice invocation. A schematic-less
+    // or failed run leaves the thermal table empty.
+    let report = workbench
+        .schematic
+        .as_ref()
+        .map(|s| {
+            let point = elec_thermal::parse_op(&stdout);
+            elec_thermal::report(s, &point, elec_thermal::AMBIENT_C)
+        });
+    workbench.sim.thermal = report;
+    workbench.sim.thermal_status = elec_app::sim::ThermalStatus {
+        ngspice: exe,
+        error: plot_error,
+        stdout,
+    };
 }
 
 /// The code editor: a [`egui::TextEdit::multiline`] with syntax
