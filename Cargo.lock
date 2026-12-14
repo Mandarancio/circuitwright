@@ -748,6 +748,9 @@ dependencies = [
 [[package]]
 name = "elec-pcb"
 version = "0.1.0"
+dependencies = [
+ "elec-kicad",
+]
 
 [[package]]
 name = "elec-sim"
