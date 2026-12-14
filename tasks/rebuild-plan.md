@@ -19,13 +19,19 @@ Everything open-source; KiCad 10 is the canonical interchange format.
 
 - **Left sidebar**: file/project tree, open files, project settings, parts
   library browser, simulation runs list.
-- **Center**: split view. Left half = DSL editor (syntax-highlighted,
-  live-error underlines). Right half = interactive view (schematic canvas /
-  PCB canvas / 3D viewer / plot pane) with tabs. The split ratio is
-  user-draggable; either half can be maximized.
+- **Center**: Blender-like **viewport manager** (§6.5). A tree of
+  user-created panes — text editor (syntax-highlighted DSL, LSP-powered),
+  schematic canvas, PCB canvas, 3D viewer, simulation plots, thermal, netlist
+  — that the user splits/joins/resizes and arranges freely; per-project
+  layout presets. Default: editor left, schematic right, draggable ratio.
+
 - **Right sidebar**: AI chat (ask, propose-edit-as-diff, explain netlist,
   generate circuit stubs). Local models (Ollama) or OpenAI-compatible
   endpoints; no cloud dependency required.
+
+Language server: the DSL has a proper LSP (`elec-lsp`, §3.4) —
+cross-references, completion, hover, rename — usable both embedded in the
+app and standalone (`elec lsp`) from any LSP editor.
 
 ## 2. Architecture
 
@@ -33,7 +39,7 @@ Everything open-source; KiCad 10 is the canonical interchange format.
 
 ```
 crates/
-  elec-lang/      NEW  DSL: lexer, parser, AST, formatter, LSP-free diagnostics
+  elec-lang/      NEW  DSL: lexer, parser, AST, formatter, diagnostics
   elec-doc/       NEW  Document model: Schematic/PCB/Project as a single
                        undoable document (evolve elec-core)
   elec-sch/       RENAME elec-kicad  (sexpr read/write, ERC, library)
@@ -46,6 +52,9 @@ crates/
   elec-ai/        GROW: chat client (OpenAI-compatible + Ollama), diff proposal
   elec-app/       THE application (egui), restructured around the layout above
   elec-cli/       headless CLI: build/sim/bom/thermal/render/gerber/view
+  elec-lsp/       NEW  LSP server for the DSL (tower-lsp): cross-refs,
+                       completion, hover, diagnostics, rename — runs both
+                       standalone (`elec lsp`) and embedded in elec-app
 elec-python/      EXISTING python core — stays as scripting/automation layer,
                   eventually deprecated once DSL covers its features
 ```
@@ -68,7 +77,8 @@ Dependency direction: `elec-app` → all crates; `elec-lang` → `elec-doc`;
 
 A small, declarative, indentation-optional language (`.ecl` files). Goals:
 readable, diffable, one construct per concept, no semicolon noise, designed
-for IDE support (diagnostics with spans, completions, hover).
+for IDE support (diagnostics with spans, completions, hover — served by the
+`elec-lsp` server, §3.4).
 
 ### 3.1 Syntax sketch
 
@@ -164,6 +174,40 @@ route {
 - No external parser frameworks — keeps the build simple and the error
   messages ours.
 
+### 3.4 LSP (`elec-lsp`)
+
+A proper language server for the DSL, built on `tower-lsp` (the Rust LSP
+server library), decoupled from the app so it runs both **standalone** and
+**integrated**:
+
+- **Standalone**: `elec lsp` binary — speaks LSP over stdio (and later TCP)
+  for any editor (Emacs eglot, Neovim, VS Code via a shim). One server
+  process per workspace root.
+- **Integrated**: `elec-app` embeds the same server core in-process (no
+  stdio round-trip); the editor pane talks to it directly.
+- **Cross-references**: `textDocument/definition` (go to the definition of
+  a part, net, or circuit), `textDocument/references` (find all uses),
+  `textDocument/documentHighlight` (highlight all occurrences of the symbol
+  under the cursor).
+- **Completion**: `textDocument/completion` — kinds (`res`, `cap`, `led`,
+  …), net names, pin names, param names (`vf=`, `if=`, `pkg=`, `power=`),
+  and circuit/sub-circuit names; context-aware (after `.` suggest pins,
+  after `=` suggest params).
+- **Hover**: `textDocument/hover` — part value, pin net, simulation block
+  summary, thermal estimate at the cursor.
+- **Diagnostics**: push diagnostics on edit (span-based errors from
+  `elec-lang`, plus semantic ones — unknown pin, duplicate ref, net
+  conflict).
+- **Symbol outline**: `textDocument/documentSymbol` — project/board
+  hierarchy, parts, nets, circuits.
+- **Rename**: `textDocument/rename` — rename a part/net/circuit and update
+  all references in the file (and across files in the project).
+- **Formatting**: `textDocument/formatting` — delegates to `elec fmt`.
+- **Implementation**: `elec-lang` gains a semantic index (symbol table:
+  parts, nets, circuits, pins) built from the AST. The LSP server is a thin
+  adapter over that index + `elec-doc` lowering. No new parser — the same
+  parser the app uses.
+
 ## 4. Analysis & simulation
 
 ### 4.1 SPICE (ngspice)
@@ -219,15 +263,17 @@ egui/eframe app. Layout as a 3-column dock:
 - **Left panel** (`file tree`): project root, file list with icons, open
   files highlighted; context menu (new/open/rename/delete); parts library
   browser tab; simulation runs list (click → re-open plot).
-- **Center split** (`code | view`):
-  - Code side: egui `CodeEditor` (egui_extras) with DSL syntax
-    highlighting, live diagnostics (gutter markers from `elec-lang`),
-    completion on `.`/`=` (pins, kinds, params), go-to-definition within
-    the file.
-  - View side: tab bar — Schematic / PCB / 3D / Plots / Netlist. Schematic
-    tab reuses the existing interactive canvas (select, move, wire-draw,
-    property edit, undo/redo). PCB tab: pad/track rendering, layer toggle,
-    ratsnest lines, DRC markers. Plot tab: analysis plots with cursors.
+- **Center area** (viewport manager — see §6.5): the center is NOT a fixed
+  "editor | view" split. It is a tree of user-arranged viewports
+  (Blender-like split/join/resize, §6.5). The default layout is two panes:
+  - **Code pane** (`text-editor` viewport): egui `CodeEditor`
+    (egui_extras) with DSL syntax highlighting, live diagnostics (gutter
+    markers from `elec-lang`), and LSP-driven completion (pins, kinds,
+    params, nets), go-to-definition, hover, and rename (§3.4).
+  - **View pane**: a `schematic` viewport by default, reusing the existing
+    interactive canvas (select, move, wire-draw, property edit, undo/redo).
+    The user can add/swap view kinds — `pcb`, `3d`, `simulation`,
+    `thermal`, `netlist`, `ai-chat`, `console` — from a picker.
 - **Right panel** (`ai chat`): message list, input box, provider picker,
   diff-proposal cards with accept/reject.
 - **Keybindings** (modal, vim-like like the user's helix setup): normal /
@@ -235,6 +281,44 @@ egui/eframe app. Layout as a 3-column dock:
   `space f f` file, `space s` simulation menu, `space v` view tabs.
 - **Status bar**: document path, cursor pos, analysis status, DRC status.
 - Settings: ngspice path, ai provider/url, theme, split ratio persistence.
+
+### 6.5 Viewport system (Blender-like)
+
+A **viewport** is a user-arranged pane that shows one visualisation. The
+center area is not a fixed "editor | view" split but a **viewport manager**
+the user shapes freely, Blender-style:
+
+- **View types** (each a viewport "kind"): `text-editor` (DSL source),
+  `schematic` (canvas), `pcb` (board), `3d` (glb viewer), `simulation`
+  (plots/analysis results), `thermal` (power→temp table + heatmap),
+  `netlist`, `ai-chat`, `file-tree`, `console` (build/log output).
+- **Create / edit / remove views**: the user adds a viewport (split
+  horizontally or vertically), removes one (close), and chooses its kind
+  from a picker. Views are **arranged in a tree** (Blender-style
+  `split`/`join`/`resize`), not a flat tab row.
+- **Per-view content**: each viewport holds its own state — the text
+  editor keeps its buffer + cursor, the schematic keeps its zoom/pan/
+  selection, the 3D viewer keeps its camera, the simulation view keeps its
+  plot selection. Switching a view's kind resets that state (or keeps it if
+  compatible).
+- **Layout persistence**: the viewport tree (which views exist, their
+  sizes, their kinds, their positions) is saved per-project and restored on
+  open. Presets: "default" (editor | schematic), "sim" (editor | plot),
+  "debug" (editor | schematic | console).
+- **Linked vs unlinked**: by default every viewport sees the **same
+  document** (the DSL buffer drives all views). A viewport can be
+  **detached** to show a different document/sheet (e.g. two schematics side
+  by side) or a different revision (git history view).
+- **Keybindings**: `space v n` new viewport (then pick kind), `space v x`
+  close viewport, `space v <1..9>` switch focus, `space v <arrow>` resize,
+  `space v s` split, `space v j` join. Matches the leader-key scheme in
+  §6.
+- **Implementation**: `elec-app` gains a `ViewManager` holding a
+  `ViewportTree` (enum: `Leaf(Viewport)` | `Split { direction, ratio,
+  children }`), rendered recursively in the center panel. Each `Viewport`
+  is `{ id, kind, state }`. The existing `workbench` state (schematic,
+  sim, plot) becomes per-viewport state keyed by view id. This replaces the
+  current fixed 2-pane split and the tab bar.
 
 ## 7. Milestones
 
@@ -249,7 +333,9 @@ egui/eframe app. Layout as a 3-column dock:
 | R7 | PCB: zones/tracks/vias model + DRC + gerber export via kicad-cli | demo board routes, DRC clean, gerbers zip |
 | R8 | 3D viewer: glb load, orbit, export | demo board renders in 3D |
 | R9 | AI chat: Ollama ask/propose-diff with accept/reject | "propose: add decoupling cap" produces reviewable diff |
-| R10 | Polish: keybindings, settings persistence, CLI parity (`elec build/sim/...`) | CLI and app share one core |
+| R10 | LSP: `elec-lsp` server — cross-refs, completion, hover, diagnostics, rename; standalone (`elec lsp`) + embedded in app | eglot in Emacs gets completions + go-to-def on a `.ecl` file |
+| R11 | Viewport system: Blender-like view manager — create/edit/remove views, pick kind, persist layout | user splits center into 3 panes (editor + schematic + plot), closes one, reopens it |
+| R12 | Polish: keybindings, settings persistence, CLI parity (`elec build/sim/...`) | CLI and app share one core |
 
 ## 8. Non-goals (for now)
 
