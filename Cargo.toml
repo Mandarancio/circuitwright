@@ -11,6 +11,7 @@ members = [
     "crates/elec-doc",
     "crates/elec-cli",
     "crates/elec-thermal",
+    "crates/elec-view3d",
     "crates/elec-app",
     "crates/xtask",
 ]
@@ -18,3 +19,10 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+
+# The rasteriser and the sheet's layout run while the user drags and types:
+# too slow unoptimised, even to work on the rest.
+[profile.dev.package.elec-view3d]
+opt-level = 2
+[profile.dev.package.elec-doc]
+opt-level = 2

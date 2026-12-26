@@ -1,0 +1,322 @@
+//! The egui widget: a camera on a model, and the pointer.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use glam::Vec3;
+
+use crate::{Camera, DrawMode, Model, raster};
+
+/// How much a point of scrolling zooms.
+const ZOOM_SPEED: f32 = 0.005;
+/// How long a frame may take before the view is drawn coarser while it
+/// moves, so that turning a big board stays smooth.
+const FRAME_BUDGET: Duration = Duration::from_millis(16);
+
+/// A view of a model in a pane. Several can look at one model.
+pub struct Viewer {
+    model: Arc<Model>,
+    bounds: Option<(Vec3, Vec3)>,
+    /// The camera state.
+    pub camera: Camera,
+    /// Draw mode.
+    pub mode: DrawMode,
+    /// Whether the camera keeps the whole model in view; until the user
+    /// moves it.
+    fitted: bool,
+    /// The last image drawn and what it shows; the model is only drawn
+    /// again when one of these changes.
+    drawn: Option<(View, egui::TextureHandle)>,
+    /// How long the last image at full resolution took.
+    cost: Duration,
+}
+
+/// Everything but the model that an image depends on.
+#[derive(Clone, Copy, PartialEq)]
+struct View {
+    camera: Camera,
+    mode: DrawMode,
+    size: [usize; 2],
+    background: egui::Color32,
+}
+
+impl Default for Viewer {
+    fn default() -> Self {
+        Self {
+            model: Arc::default(),
+            bounds: None,
+            camera: Camera::default(),
+            mode: DrawMode::default(),
+            fitted: true,
+            drawn: None,
+            cost: Duration::ZERO,
+        }
+    }
+}
+
+impl std::fmt::Debug for Viewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Viewer")
+            .field("triangles", &self.model.triangles.len())
+            .field("camera", &self.camera)
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Viewer {
+    /// Looks at `model`. A new version of a model takes the place of the
+    /// old one under the same camera.
+    pub fn set_model(&mut self, model: &Arc<Model>) {
+        if !Arc::ptr_eq(&self.model, model) {
+            self.model = Arc::clone(model);
+            self.bounds = model.bounds();
+            self.drawn = None;
+        }
+    }
+
+    /// Keeps the whole model in view, until the user moves the camera.
+    pub fn fit(&mut self) {
+        self.fitted = true;
+    }
+
+    /// Looks from `yaw` and `pitch`, the whole model in view.
+    pub fn look_from(&mut self, yaw: f32, pitch: f32) {
+        self.camera.yaw = yaw;
+        self.camera.pitch = pitch;
+        self.fitted = true;
+    }
+
+    /// Draws the model in `rect`. A drag orbits; a drag with shift, or the
+    /// right or middle button, pans; the wheel zooms; a double click fits.
+    pub fn show(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let background = ui.visuals().extreme_bg_color;
+        ui.painter().rect_filled(rect, 0.0, background);
+        let Some((min, max)) = self.bounds else {
+            return;
+        };
+        if rect.width() < 1.0 || rect.height() < 1.0 {
+            return;
+        }
+
+        let response = ui.interact(rect, ui.id().with("view3d"), egui::Sense::click_and_drag());
+        let shift = ui.input(|input| input.modifiers.shift);
+        let before = self.camera;
+        if response.dragged() {
+            if response.dragged_by(egui::PointerButton::Primary) && !shift {
+                // Turning keeps a fitted model fitted.
+                self.camera.orbit(response.drag_delta());
+            } else {
+                self.camera.pan(response.drag_delta(), rect.height());
+                self.fitted &= response.drag_delta() == egui::Vec2::ZERO;
+            }
+        }
+        if response.hovered() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if scroll != 0.0 || pinch != 1.0 {
+                self.camera.zoom((scroll * ZOOM_SPEED).exp() * pinch);
+                self.fitted = false;
+            }
+        }
+        if response.double_clicked() {
+            self.fitted = true;
+        }
+        if self.fitted {
+            self.camera.frame(min, max, rect.aspect_ratio());
+        }
+
+        let moving = self.camera != before && self.drawn.is_some();
+        let coarse = moving && self.cost > FRAME_BUDGET;
+        let detail = ui.ctx().pixels_per_point() * if coarse { 0.5 } else { 1.0 };
+        let view = View {
+            camera: self.camera,
+            mode: self.mode,
+            size: [
+                (rect.width() * detail).round().max(1.0) as usize,
+                (rect.height() * detail).round().max(1.0) as usize,
+            ],
+            background,
+        };
+        if self.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != view) {
+            let start = Instant::now();
+            let image =
+                raster::render(&self.model, &view.camera, view.mode, view.size, background);
+            if coarse {
+                // The next frame, if still, is drawn in full.
+                ui.ctx().request_repaint();
+            } else {
+                self.cost = start.elapsed();
+            }
+            let options = egui::TextureOptions::LINEAR;
+            let texture = match self.drawn.take() {
+                Some((_, mut texture)) => {
+                    texture.set(image, options);
+                    texture
+                }
+                None => ui.ctx().load_texture("view3d", image, options),
+            };
+            self.drawn = Some((view, texture));
+        }
+        if let Some((_, texture)) = &self.drawn {
+            let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+            ui.painter().image(texture.id(), rect, uv, egui::Color32::WHITE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
+
+    /// A triangle one metre large, `x` metres along.
+    fn model(x: f32) -> Arc<Model> {
+        Arc::new(Model::from_glb(&crate::model::tests::glb([x, 0.0, 0.0], &[0, 1, 2])).unwrap())
+    }
+
+    fn viewer() -> Viewer {
+        let mut viewer = Viewer::default();
+        viewer.set_model(&model(0.0));
+        viewer
+    }
+
+    /// Runs one 400 x 300 frame with `events` and says whether an image
+    /// was painted.
+    fn frame(ctx: &egui::Context, viewer: &mut Viewer, events: Vec<Event>) -> bool {
+        frame_with(ctx, viewer, events, Modifiers::NONE)
+    }
+
+    fn frame_with(
+        ctx: &egui::Context,
+        viewer: &mut Viewer,
+        events: Vec<Event>,
+        modifiers: Modifiers,
+    ) -> bool {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+            events,
+            modifiers,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                viewer.show(ui, rect);
+            });
+        });
+        ctx.tessellate(output.shapes, 1.0).iter().any(|primitive| {
+            matches!(&primitive.primitive, egui::epaint::Primitive::Mesh(mesh)
+                if mesh.texture_id != egui::TextureId::default())
+        })
+    }
+
+    fn drag(ctx: &egui::Context, viewer: &mut Viewer, button: PointerButton, modifiers: Modifiers) {
+        let press = |pressed, pos| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        };
+        let (from, to) = (pos2(200.0, 150.0), pos2(240.0, 150.0));
+        for event in [
+            Event::PointerMoved(from),
+            press(true, from),
+            Event::PointerMoved(to),
+            press(false, to),
+        ] {
+            frame_with(ctx, viewer, vec![event], modifiers);
+        }
+    }
+
+    #[test]
+    fn a_new_model_is_painted_and_framed() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        assert!(frame(&ctx, &mut viewer, vec![]));
+        assert_eq!(viewer.camera.target, glam::Vec3::new(500.0, 500.0, 0.0));
+    }
+
+    #[test]
+    fn an_empty_viewer_paints_no_image() {
+        let ctx = egui::Context::default();
+        assert!(!frame(&ctx, &mut Viewer::default(), vec![]));
+    }
+
+    #[test]
+    fn a_drag_orbits() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        frame(&ctx, &mut viewer, vec![]);
+        let before = viewer.camera;
+        drag(&ctx, &mut viewer, PointerButton::Primary, Modifiers::NONE);
+        assert_ne!(viewer.camera.yaw, before.yaw);
+        assert_eq!(viewer.camera.target, before.target);
+    }
+
+    #[test]
+    fn a_right_drag_pans() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        frame(&ctx, &mut viewer, vec![]);
+        let before = viewer.camera;
+        drag(&ctx, &mut viewer, PointerButton::Secondary, Modifiers::NONE);
+        assert_eq!(viewer.camera.yaw, before.yaw);
+        assert_ne!(viewer.camera.target, before.target);
+    }
+
+    #[test]
+    fn a_shift_drag_pans() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        frame(&ctx, &mut viewer, vec![]);
+        let before = viewer.camera;
+        drag(&ctx, &mut viewer, PointerButton::Primary, Modifiers::SHIFT);
+        assert_eq!(viewer.camera.yaw, before.yaw);
+        assert_ne!(viewer.camera.target, before.target);
+    }
+
+    #[test]
+    fn a_new_version_of_the_model_keeps_the_users_camera() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        frame(&ctx, &mut viewer, vec![]);
+        drag(&ctx, &mut viewer, PointerButton::Secondary, Modifiers::NONE);
+        let camera = viewer.camera;
+        viewer.set_model(&model(3.0));
+        frame(&ctx, &mut viewer, vec![]);
+        assert_eq!(viewer.camera, camera);
+    }
+
+    #[test]
+    fn an_untouched_view_follows_the_model() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        frame(&ctx, &mut viewer, vec![]);
+        viewer.set_model(&model(3.0));
+        frame(&ctx, &mut viewer, vec![]);
+        assert_eq!(viewer.camera.target.x, 3500.0);
+    }
+
+    #[test]
+    fn the_wheel_zooms_in() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        frame(
+            &ctx,
+            &mut viewer,
+            vec![Event::PointerMoved(pos2(200.0, 150.0))],
+        );
+        let before = viewer.camera.distance;
+        frame(
+            &ctx,
+            &mut viewer,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 50.0),
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        frame(&ctx, &mut viewer, vec![]);
+        assert!(viewer.camera.distance < before);
+    }
+}
