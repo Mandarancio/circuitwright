@@ -652,6 +652,16 @@ fn placed_pins(symbol: &SymbolInstance, library: &[LibSymbol]) -> Vec<PlacedPin>
         .collect()
 }
 
+/// Where the pin `number` of a placed symbol is on the sheet.
+pub fn pin_at(symbol: &SymbolInstance, library: &[LibSymbol], number: &str) -> Option<Point> {
+    let pins = placed_pins(symbol, library);
+    // To the micrometre, for points computed apart to compare equal.
+    let round = |v: Millimetres| Millimetres((v.0 * 1000.0).round() / 1000.0);
+    pins.into_iter()
+        .find(|pin| pin.number == number)
+        .map(|pin| Point { x: round(pin.at.x), y: round(pin.at.y) })
+}
+
 /// A pin's library position carried to the sheet: library `y` grows upwards,
 /// the placement turns it counter-clockwise and then mirrors it.
 fn place_pin(pin: &LibPin, placement: elec_core::geometry::Placement) -> Point {

@@ -205,9 +205,12 @@ pub fn report(
         // so a resistor's power comes from its own value: ΔV²/R, with ΔV
         // the pin spread. A current the op point does carry (a source's
         // branch current) still wins.
+        // The value of any other part is not in ohms.
+        let kind = elec_sim::spice::SymbolInstanceKind::from_lib_id(&symbol.lib_id);
         let resistance = symbol
             .properties
             .iter()
+            .filter(|_| kind == Some(elec_sim::spice::SymbolInstanceKind::Resistor))
             .find(|p| p.name == "Value")
             .and_then(|p| value_ohms(&p.value));
         let power_w = match explicit_power {

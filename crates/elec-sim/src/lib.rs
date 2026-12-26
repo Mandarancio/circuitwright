@@ -12,4 +12,4 @@ pub mod series;
 pub mod spice;
 
 pub use series::Series;
-pub use spice::{AnalysisSpec, emit, emit_analyses, OPTIONS};
+pub use spice::{AnalysisSpec, emit, OPTIONS};

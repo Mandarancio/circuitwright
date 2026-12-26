@@ -10,6 +10,8 @@
 use elec_core::geometry::Point;
 use elec_core::schematic::{Item, Label, LabelKind, Schematic, SymbolInstance};
 
+use crate::library;
+
 /// Serialise `schematic` as `.ecl` DSL text.
 pub fn serialize(schematic: &Schematic) -> String {
     let mut out = String::new();
@@ -20,7 +22,10 @@ pub fn serialize(schematic: &Schematic) -> String {
             out.push_str("GND = gnd()\n");
         } else if symbol.lib_id.ends_with(":PWR_FLAG") {
             let name = prop(symbol, "Value").unwrap_or_else(|| "VCC".to_string());
-            out.push_str(&format!("{name} = rail(\"{name}\")\n"));
+            match prop(symbol, "Voltage") {
+                Some(volts) => out.push_str(&format!("{name} = rail(\"{name}\", {volts}V)\n")),
+                None => out.push_str(&format!("{name} = rail(\"{name}\")\n")),
+            }
         }
     }
 
@@ -48,11 +53,9 @@ pub fn serialize(schematic: &Schematic) -> String {
         let mut pins: Vec<String> = Vec::new();
         for symbol in symbols(schematic) {
             let Some(reference) = prop(symbol, "Reference") else { continue };
-            for (index, number) in ["1", "2"].iter().enumerate() {
-                if let Some(at) = pin_at(symbol, number) {
-                    if at.x.0 == label.at.x.0 && at.y.0 == label.at.y.0 {
-                        pins.push(format!("{reference}.pin{}", index + 1));
-                    }
+            for (number, at) in self::pins(symbol) {
+                if at.x.0 == label.at.x.0 && at.y.0 == label.at.y.0 {
+                    pins.push(format!("{reference}.pin{number}"));
                 }
             }
         }
@@ -121,11 +124,9 @@ fn name_at(schematic: &Schematic, point: Point) -> Option<String> {
     // Pins first: `R1.pin1`, `R1.pin2`.
     for symbol in symbols(schematic) {
         let Some(reference) = prop(symbol, "Reference") else { continue };
-        for (index, number) in ["1", "2"].iter().enumerate() {
-            if let Some(at) = pin_at(symbol, number) {
-                if at.x.0 == point.x.0 && at.y.0 == point.y.0 {
-                    return Some(format!("{reference}.pin{}", index + 1));
-                }
+        for (number, at) in pins(symbol) {
+            if at.x.0 == point.x.0 && at.y.0 == point.y.0 {
+                return Some(format!("{reference}.pin{number}"));
             }
         }
     }
@@ -146,20 +147,15 @@ fn labels(schematic: &Schematic) -> impl Iterator<Item = &Label> {
     })
 }
 
-/// The placed position of a symbol's pin `number`.
-fn pin_at(symbol: &SymbolInstance, number: &str) -> Option<Point> {
-    use elec_core::geometry::{Millimetres, Point};
-    let (dx, dy) = match (symbol.lib_id.as_str(), number) {
-        ("elec-seed:LED", "1") => (-5.08, 0.0),
-        ("elec-seed:LED", "2") => (5.08, 0.0),
-        (_, "1") => (0.0, 5.08),
-        (_, "2") => (0.0, -5.08),
-        _ => return None,
-    };
-    Some(Point {
-        x: Millimetres(symbol.at.position.x.0 + dx),
-        y: Millimetres(symbol.at.position.y.0 - dy),
-    })
+/// Every pin of a symbol: its number and where it is placed.
+fn pins(symbol: &SymbolInstance) -> Vec<(String, Point)> {
+    let lib = library().iter().find(|lib| lib.lib_id == symbol.lib_id);
+    lib.iter()
+        .flat_map(|lib| &lib.pins)
+        .filter_map(|pin| {
+            Some((pin.number.clone(), elec_netlist::pin_at(symbol, library(), &pin.number)?))
+        })
+        .collect()
 }
 
 /// The value of a symbol property by name.

@@ -10,6 +10,7 @@ pub mod board;
 pub mod drc;
 pub mod load;
 pub mod ratsnest;
+mod route;
 pub mod write;
 
 pub use board::{
@@ -18,4 +19,5 @@ pub use board::{
 pub use drc::{DrcCheck, Violation, run_drc};
 pub use load::load;
 pub use ratsnest::{Rat, ratsnest};
-pub use write::{PCB_VERSION, write_board};
+pub use route::route;
+pub use write::{PCB_VERSION, write_board, write_board_outlined};

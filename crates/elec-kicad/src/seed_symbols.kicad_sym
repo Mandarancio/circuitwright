@@ -1,5 +1,5 @@
 (kicad_symbol_lib (version 20240912) (generator elecagent)
-  (symbol "R" (pin_names (offset 0)) (in_bom yes) (on_board yes)
+  (symbol "R" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes)) (in_bom yes) (on_board yes)
     (property "Reference" "R" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (property "Value" "R" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (property "Footprint" "~" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
@@ -39,7 +39,7 @@
         (name "~" (effects (font (size 1.27 1.27)))) (number "8" (effects (font (size 1.27 1.27)))))
     )
   )
-  (symbol "C" (pin_names (offset 0.762)) (in_bom yes) (on_board yes)
+  (symbol "C" (pin_numbers (hide yes)) (pin_names (offset 0.762) (hide yes)) (in_bom yes) (on_board yes)
     (property "Reference" "C" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (property "Value" "C" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (symbol "C_0_1"
@@ -57,7 +57,7 @@
         (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
     )
   )
-  (symbol "L" (pin_names (offset 0)) (in_bom yes) (on_board yes)
+  (symbol "L" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes)) (in_bom yes) (on_board yes)
     (property "Reference" "L" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (property "Value" "L" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (symbol "L_0_1"
@@ -79,7 +79,7 @@
         (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
     )
   )
-  (symbol "LED" (pin_names (offset 0.762)) (in_bom yes) (on_board yes)
+  (symbol "LED" (pin_numbers (hide yes)) (pin_names (offset 0.762) (hide yes)) (in_bom yes) (on_board yes)
     (property "Reference" "D" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (property "Value" "LED" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (symbol "LED_0_1"
@@ -145,7 +145,7 @@
         (name "E" (effects (font (size 1.27 1.27)))) (number "3" (effects (font (size 1.27 1.27)))))
     )
   )
-  (symbol "D_Schottky" (pin_names (offset 0)) (in_bom yes) (on_board yes)
+  (symbol "D_Schottky" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes)) (in_bom yes) (on_board yes)
     (property "Reference" "D" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (property "Value" "D_Schottky" (at 0 0 0) (effects (font (size 1.27 1.27))))
     (symbol "D_Schottky_0_1"

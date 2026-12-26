@@ -187,3 +187,13 @@ board "demo" {
     let violations: Vec<_> = drc.iter().flat_map(|c| &c.violations).collect();
     assert!(violations.is_empty(), "DRC clean: {violations:?}");
 }
+
+#[test]
+fn copper_thickness_is_not_the_board_thickness() {
+    let (doc, diags, _) = elec_lang::parse(
+        "board \"b\" {\n    stackup 2 {\n        layer F.Cu { thickness = 35um }\n    }\n}\n",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let board = elec_doc::lower(&doc).unwrap().board.expect("board");
+    assert_eq!(board.thickness, 1.6);
+}

@@ -103,6 +103,40 @@ pub struct Footprint {
     pub pads: Vec<Pad>,
 }
 
+impl Footprint {
+    /// The centre of `pad`, one of this footprint's, in board coordinates.
+    pub fn pad_centre(&self, pad: &Pad) -> [f64; 2] {
+        let [x, y] = rotated(pad.at, self.rotation);
+        [self.at[0] + x, self.at[1] + y]
+    }
+}
+
+impl Pad {
+    /// The corners of the pad's box around its centre, turned as the pad
+    /// is. The pad's rotation is absolute: KiCad's files have the
+    /// footprint's already in it.
+    pub fn corners(&self) -> [[f64; 2]; 4] {
+        let [w, h] = [self.size[0] / 2.0, self.size[1] / 2.0];
+        [[-w, -h], [w, -h], [w, h], [-w, h]].map(|corner| rotated(corner, self.rotation))
+    }
+
+    /// The width and height the turned pad takes up on the board.
+    pub fn extent(&self) -> [f64; 2] {
+        let corners = self.corners();
+        [0, 1].map(|axis| 2.0 * corners.iter().map(|c| c[axis]).fold(0.0, f64::max))
+    }
+}
+
+/// `point` turned by `degrees` as KiCad turns things: counter-clockwise as
+/// seen, with y pointing down.
+fn rotated(point: [f64; 2], degrees: f64) -> [f64; 2] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [
+        point[0] * cos + point[1] * sin,
+        point[1] * cos - point[0] * sin,
+    ]
+}
+
 /// A copper track segment on one layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {

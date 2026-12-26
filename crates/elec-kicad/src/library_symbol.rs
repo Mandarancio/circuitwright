@@ -251,6 +251,32 @@ fn radius_of(list: &[Sexp]) -> Option<f64> {
 fn hidden_flag(node: &[Sexp], name: &str) -> bool {
     node.iter()
         .find(|node| head(node) == Some(name))
-        .map(|flag| text(items(flag), 1) == Ok("yes"))
-        .unwrap_or(false)
+        .is_some_and(|flag| {
+            let flag = items(flag);
+            // `(pin_numbers hide)` up to KiCad 8, `(hide yes)` within since.
+            (1..flag.len()).any(|index| {
+                matches!(text(flag, index), Ok("yes" | "hide"))
+                    || (head(&flag[index]) == Some("hide")
+                        && text(items(&flag[index]), 1) == Ok("yes"))
+            })
+        })
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    #[test]
+    fn hidden_pin_texts_are_recognised_in_every_form() {
+        for (form, shown) in [
+            ("(pin_names hide)", false),
+            ("(pin_names (hide yes))", false),
+            ("(pin_names (offset 0) hide)", false),
+            ("(pin_names (offset 0) (hide yes))", false),
+            ("(pin_names (offset 0) (hide no))", true),
+            ("(pin_names (offset 0))", true),
+        ] {
+            let parsed = crate::sexpr::parse(&format!("(symbol \"R\" {form})")).unwrap();
+            let symbol = super::parse(crate::sch::items(&parsed[0])).unwrap();
+            assert_eq!(symbol.pin_names, shown, "{form}");
+        }
+    }
 }

@@ -1,0 +1,218 @@
+//! What the code says must be what the sheet and the board show: parts
+//! joined where they are joined, and nothing drawn or routed as if it were.
+
+use elec_core::geometry::Point;
+use elec_core::schematic::{Item, Schematic, SymbolInstance, Wire};
+use elec_doc::Lowered;
+use std::collections::BTreeSet;
+
+const FILTER: &str = "VCC = rail(\"VCC\", 5V)
+GND = gnd()
+R1 = res \"10k\"
+R2 = res \"20k\"
+C1 = cap \"100n\"
+L1 = ind \"10u\"
+D1 = led \"red\"
+VCC -- R1.pin1
+R1.pin2 -- R2.pin1
+R1.pin2 -- C1.pin1
+R2.pin2 -- GND
+C1.pin2 -- GND
+VCC -- L1.pin1
+L1.pin2 -- D1.pin1
+D1.pin2 -- GND
+net n1 { R1.pin2 }
+";
+
+fn lowered(code: &str) -> Lowered {
+    let (document, problems, _) = elec_lang::parse(code);
+    assert!(problems.is_empty(), "{problems:?}");
+    elec_doc::lower(&document).expect("lowers")
+}
+
+fn symbols(sheet: &Schematic) -> Vec<&SymbolInstance> {
+    let symbols = sheet.items.iter().filter_map(|item| match item {
+        Item::Symbol(symbol) => Some(symbol),
+        _ => None,
+    });
+    symbols.collect()
+}
+
+fn wires(sheet: &Schematic) -> Vec<&Wire> {
+    let wires = sheet.items.iter().filter_map(|item| match item {
+        Item::Wire(wire) => Some(wire),
+        _ => None,
+    });
+    wires.collect()
+}
+
+fn reference(symbol: &SymbolInstance) -> &str {
+    symbol.properties.iter().find(|p| p.name == "Reference").map_or("", |p| &p.value)
+}
+
+fn named<'a>(sheet: &'a Schematic, name: &str) -> &'a SymbolInstance {
+    symbols(sheet).into_iter().find(|s| reference(s) == name).expect("placed")
+}
+
+/// The nets as sets of `R1.1`.
+fn nets(sheet: &Schematic) -> BTreeSet<BTreeSet<String>> {
+    let library = elec_kicad::seed_symbols::prefixed_symbols();
+    let name = |uuid| reference(symbols(sheet).into_iter().find(|s| s.uuid == uuid).unwrap());
+    let netlist = elec_netlist::resolve(sheet, &library);
+    let pins = |net: &elec_netlist::Net| {
+        net.pins.iter().map(|pin| format!("{}.{}", name(pin.symbol), pin.number)).collect()
+    };
+    netlist.nets.iter().map(pins).filter(|net: &BTreeSet<String>| !net.is_empty()).collect()
+}
+
+fn set(pins: &[&str]) -> BTreeSet<String> {
+    pins.iter().map(|pin| pin.to_string()).collect()
+}
+
+#[test]
+fn every_part_kind_connects_where_the_code_says() {
+    for kind in ["res", "cap", "ind", "led", "diode"] {
+        let sheet = lowered(&format!(
+            "R1 = res \"1k\"\nX1 = {kind} \"1\"\nR1.pin2 -- X1.pin1\nX1.pin2 -- R1.pin1\n"
+        ))
+        .schematic;
+        let expected = BTreeSet::from([set(&["R1.2", "X1.1"]), set(&["X1.2", "R1.1"])]);
+        assert_eq!(nets(&sheet), expected, "{kind}");
+    }
+}
+
+#[test]
+fn the_nets_are_those_of_the_code() {
+    let expected = BTreeSet::from([
+        set(&["R1.1", "L1.1"]),
+        set(&["R1.2", "R2.1", "C1.1"]),
+        set(&["R2.2", "C1.2", "D1.2"]),
+        set(&["L1.2", "D1.1"]),
+    ]);
+    assert_eq!(nets(&lowered(FILTER).schematic), expected);
+}
+
+#[test]
+fn a_chain_reads_from_its_supply_down_to_ground() {
+    let sheet = lowered(FILTER).schematic;
+    let at = |name| named(&sheet, name).at.position;
+    let rail = |id: &str| {
+        symbols(&sheet).into_iter().find(|s| s.lib_id.ends_with(id)).unwrap().at.position
+    };
+    assert!(rail("PWR_FLAG").y.0 < at("R1").y.0);
+    assert!(at("R1").y.0 < at("R2").y.0);
+    assert!(at("R2").y.0 < rail("GND").y.0);
+    assert_eq!(at("R1").x.0, at("R2").x.0, "in one line");
+    assert_eq!(at("R2").y.0, at("C1").y.0, "parallel parts side by side");
+}
+
+#[test]
+fn wires_run_along_the_sheet_and_around_the_parts() {
+    let sheet = lowered(FILTER).schematic;
+    for wire in wires(&sheet) {
+        for pair in wire.points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert!(a.x.0 == b.x.0 || a.y.0 == b.y.0, "slanted: {a:?} {b:?}");
+            for symbol in symbols(&sheet).iter().filter(|s| !reference(s).is_empty()) {
+                let centre = symbol.at.position;
+                let within = |from: f64, to: f64, at: f64| from.min(to) < at + 2.0 && from.max(to) > at - 2.0;
+                let through = within(a.x.0, b.x.0, centre.x.0) && within(a.y.0, b.y.0, centre.y.0);
+                assert!(!through, "a wire runs through {}", reference(symbol));
+            }
+        }
+    }
+}
+
+#[test]
+fn no_wire_runs_along_or_ends_on_one_of_another_net() {
+    let sheet = lowered(FILTER).schematic;
+    let library = elec_kicad::seed_symbols::prefixed_symbols();
+    let netlist = elec_netlist::resolve(&sheet, &library);
+    let net = |wire: &Wire| netlist.nets.iter().position(|n| n.items.contains(&wire.uuid));
+    let on = |p: Point, a: Point, b: Point| {
+        let within = |v: f64, a: f64, b: f64| v >= a.min(b) - 1e-6 && v <= a.max(b) + 1e-6;
+        within(p.x.0, a.x.0, b.x.0) && within(p.y.0, a.y.0, b.y.0)
+    };
+    for wire in wires(&sheet) {
+        for other in wires(&sheet).into_iter().filter(|other| net(other) != net(wire)) {
+            for point in &wire.points {
+                assert!(!other.points.windows(2).any(|pair| on(*point, pair[0], pair[1])));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_branch_is_marked_with_a_dot() {
+    let sheet = lowered(FILTER).schematic;
+    assert!(sheet.items.iter().any(|item| matches!(item, Item::Junction(_))));
+}
+
+#[test]
+fn a_part_entered_by_its_second_pin_is_turned_over() {
+    let sheet = lowered("V = rail(\"V\", 5V)\nR1 = res \"1k\"\nV -- R1.pin2\n").schematic;
+    assert!(named(&sheet, "R1").at.mirror.is_some());
+    assert_eq!(nets(&sheet), BTreeSet::from([set(&["R1.2"])]));
+}
+
+#[test]
+fn a_large_circuit_is_laid_out_in_good_time_and_keeps_its_nets() {
+    let mut code = String::from("VCC = rail(\"VCC\", 5V)\nGND = gnd()\n");
+    let mut expected = BTreeSet::new();
+    let (mut top, mut bottom) = (BTreeSet::new(), BTreeSet::new());
+    for i in 0..40 {
+        let (a, b) = (format!("RA{i}"), format!("CB{i}"));
+        code += &format!("{a} = res \"1k\"\n{b} = cap \"1n\"\nVCC -- {a}.pin1\n{a}.pin2 -- {b}.pin1\n{b}.pin2 -- GND\n");
+        expected.insert(set(&[&format!("{a}.2"), &format!("{b}.1")]));
+        top.insert(format!("{a}.1"));
+        bottom.insert(format!("{b}.2"));
+    }
+    expected.extend([top, bottom]);
+    let start = std::time::Instant::now();
+    let sheet = lowered(&code).schematic;
+    let took = start.elapsed();
+    assert_eq!(nets(&sheet), expected);
+    let slanted = wires(&sheet).iter().any(|wire| {
+        wire.points.windows(2).any(|p| p[0].x.0 != p[1].x.0 && p[0].y.0 != p[1].y.0)
+    });
+    assert!(!slanted);
+    assert!(took.as_millis() < 3000, "{took:?}, unoptimised");
+    // Another value moves nothing, and costs next to nothing.
+    let start = std::time::Instant::now();
+    let again = lowered(&code.replacen("1k", "2k", 1)).schematic;
+    assert!(start.elapsed() < took / 3, "{:?} after {took:?}", start.elapsed());
+    assert_eq!(nets(&again), expected);
+    let places = |sheet: &Schematic| symbols(sheet).iter().map(|s| s.at).collect::<Vec<_>>();
+    assert_eq!(places(&again), places(&sheet));
+    println!("laid out 80 parts in {took:?}");
+}
+
+#[test]
+fn a_track_from_the_code_never_crosses_the_pads_of_another_net() {
+    let board = lowered(
+        "VCC = rail(\"VCC\", 5V)
+GND = gnd()
+R1 = res \"10k\"
+R2 = res \"20k\"
+VCC -- R1.pin1
+R1.pin2 -- R2.pin1
+R2.pin2 -- GND
+net n1 { R1.pin2 }
+board \"b\" {
+    place R1 at (10, 10) on F.Cu rot = 90
+    place R2 at (30, 10) on F.Cu rot = 90
+    route { n1 width = 250um }
+}
+",
+    )
+    .board
+    .expect("a board");
+    assert!(!board.segments.is_empty(), "the net is routed");
+    let shorts: Vec<_> = elec_pcb::run_drc(&board, 0.1, 0.1)
+        .into_iter()
+        .flat_map(|check| check.violations)
+        .collect();
+    assert!(shorts.is_empty(), "{shorts:?}");
+    let n1 = board.nets.iter().find(|net| net.name == "n1").unwrap().index;
+    assert!(elec_pcb::ratsnest(&board).iter().all(|rat| rat.net != n1), "n1 is complete");
+}

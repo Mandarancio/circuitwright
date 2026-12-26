@@ -1,25 +1,23 @@
 //! The ngspice raw-file parser: binary and ASCII raws into typed series.
 //!
-//! ngspice's rawfile format (see ngspice's `src/frontend/rawfile.c`) is a
-//! NUL-terminated `key: value` header followed by the data:
+//! A raw file is a text header, then the data (see ngspice's
+//! `src/frontend/rawfile.c`):
 //!
 //! ```text
-//! title: * ...
-//! date: ...
-//! plotname: ...
-//! flags: real
-//! no. variables: 2
-//! variables:
-//! 0       time    time
-//! 1       v(n1)   voltage
-//! no. points: 3
-//! values:
-//! 0.000000000000e+00 5.000000000000e+00
+//! Title: * elecagent
+//! Plotname: Transient Analysis
+//! Flags: real
+//! No. Variables: 2
+//! No. Points: 59
+//! Variables:
+//!     0  time   time
+//!     1  v(n1)  voltage
+//! Binary:
 //! ```
 //!
-//! In binary raws (`flags: binary`) every value is an IEEE-754 double and
-//! the header keys/values are separated from the data by NUL bytes; in ASCII
-//! raws the values are text. Both parse here.
+//! After `Binary:` every value is a double, two for `Flags: complex`, as
+//! an `ac` analysis has; after `Values:` they are text, each point led by
+//! its number. A complex value is plotted by its magnitude.
 
 use crate::series::{Series, Unit};
 use std::path::Path;
@@ -33,36 +31,76 @@ struct Var {
     kind: String,
 }
 
-/// The parsed raw header.
-#[derive(Debug)]
-struct Header {
-    /// The variables, in column order; index 0 is the x axis.
-    vars: Vec<Var>,
-    /// The number of data points.
-    points: usize,
-    /// Whether the data is binary (IEEE-754 doubles).
-    binary: bool,
-    /// The byte offset where the data starts, past the `values:` line.
-    data_offset: usize,
-}
-
 /// Parse a raw file into one series per non-x variable.
 pub fn parse(path: &Path) -> Result<Vec<Series>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read raw: {e}"))?;
-    let header = parse_header(&bytes)?;
-    if header.vars.len() < 2 {
+    parse_bytes(&bytes)
+}
+
+fn parse_bytes(bytes: &[u8]) -> Result<Vec<Series>, String> {
+    let mut vars: Vec<Var> = Vec::new();
+    let (mut complex, mut points) = (false, 0usize);
+    let mut in_vars = false;
+    let mut rest = bytes;
+    let binary = loop {
+        let end = rest.iter().position(|b| *b == b'\n').ok_or("the raw file has no data")?;
+        let line = String::from_utf8_lossy(&rest[..end]).trim().to_string();
+        rest = &rest[end + 1..];
+        let (key, value) = line.split_once(':').unwrap_or((&line, ""));
+        match key.to_ascii_lowercase().as_str() {
+            "binary" => break true,
+            "values" => break false,
+            "flags" => complex = value.contains("complex"),
+            "no. points" => points = value.trim().parse().unwrap_or(0),
+            "variables" => in_vars = true,
+            _ if in_vars => {
+                let mut cols = line.split_whitespace().skip(1);
+                if let Some(name) = cols.next() {
+                    let kind = cols.next().unwrap_or("").to_string();
+                    vars.push(Var { name: name.to_string(), kind });
+                }
+            }
+            _ => {}
+        }
+    };
+    if vars.len() < 2 {
         return Ok(Vec::new());
     }
-    let x = read_x(&bytes, &header)?;
-    let mut series = Vec::new();
-    for (i, var) in header.vars.iter().enumerate().skip(1) {
-        let y = read_column(&bytes, &header, i)?;
-        let mut s = Series::new(var.name.clone(), unit_of(var));
-        s.x = x.clone();
-        s.y = y;
-        series.push(s);
+    let values = if binary { doubles(rest, complex) } else { texts(rest, vars.len()) };
+    let rows: Vec<&[(f64, f64)]> = values.chunks_exact(vars.len()).take(points).collect();
+    let x: Vec<f64> = rows.iter().map(|row| row[0].0).collect();
+    let series = vars.iter().enumerate().skip(1).map(|(column, var)| {
+        let mut series = Series::new(var.name.clone(), unit_of(var));
+        series.x = x.clone();
+        let value = |(re, im): (f64, f64)| if complex { re.hypot(im) } else { re };
+        series.y = rows.iter().map(|row| value(row[column])).collect();
+        series
+    });
+    Ok(series.collect())
+}
+
+/// The values of a binary file, with their imaginary parts.
+fn doubles(data: &[u8], complex: bool) -> Vec<(f64, f64)> {
+    let double = |bytes: &[u8]| f64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+    if complex {
+        data.chunks_exact(16).map(|b| (double(&b[..8]), double(&b[8..]))).collect()
+    } else {
+        data.chunks_exact(8).map(|b| (double(b), 0.0)).collect()
     }
-    Ok(series)
+}
+
+/// The values of an ASCII file, with their imaginary parts, the points'
+/// numbers left out.
+fn texts(data: &[u8], columns: usize) -> Vec<(f64, f64)> {
+    String::from_utf8_lossy(data)
+        .split_whitespace()
+        .enumerate()
+        .filter(|(index, _)| index % (columns + 1) != 0)
+        .map(|(_, text)| {
+            let (re, im) = text.split_once(',').unwrap_or((text, "0"));
+            (re.parse().unwrap_or(f64::NAN), im.parse().unwrap_or(0.0))
+        })
+        .collect()
 }
 
 /// The unit of a variable by its name and header kind.
@@ -75,121 +113,6 @@ fn unit_of(var: &Var) -> Unit {
         Unit::Watts
     } else {
         Unit::Unitless
-    }
-}
-
-/// Split the file into header bytes and the rest.
-///
-/// The header is a NUL-terminated text block: everything up to and
-/// including the NUL that ends the `values:` line.
-fn split(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
-    // Find the "values:" key, then the NUL that ends the header.
-    let values = find_key(bytes, b"values:")
-        .ok_or_else(|| "no `values:` key in raw header".to_string())?;
-    // The header ends at the first NUL after `values:`; the data follows it.
-    let end = bytes[values..]
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or("unterminated values line")?;
-    let data_start = values + end + 1;
-    Ok((&bytes[..values], &bytes[data_start..]))
-}
-
-/// Find the byte offset of a header key at the start of a line.
-fn find_key(bytes: &[u8], key: &[u8]) -> Option<usize> {
-    if bytes.starts_with(key) {
-        return Some(0);
-    }
-    bytes
-        .windows(key.len())
-        .enumerate()
-        .find(|(i, w)| *w == key && (*i == 0 || bytes[*i - 1] == 0 || bytes[*i - 1] == b'\n'))
-        .map(|(i, _)| i)
-}
-
-/// Parse the header.
-fn parse_header(bytes: &[u8]) -> Result<Header, String> {
-    let (head, _rest) = split(bytes)?;
-    let head = std::str::from_utf8(head).map_err(|_| "raw header is not UTF-8")?;
-    let mut binary = false;
-    let mut points = 0usize;
-    let mut vars: Vec<Var> = Vec::new();
-    let mut in_vars = false;
-    for line in head.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once(':') {
-            match key.trim() {
-                "flags" => binary = value.trim() == "binary",
-                "no. points" => points = value.trim().parse().unwrap_or(0),
-                "variables" => in_vars = true,
-                "no. variables" => in_vars = false,
-                _ => {}
-            }
-            continue;
-        }
-        // Inside the variables block, a line is `<idx> <name> <kind>`.
-        if in_vars {
-            let mut cols = line.split_whitespace();
-            if let (Some(_idx), Some(name)) = (cols.next(), cols.next()) {
-                let kind = cols.next().unwrap_or("").to_string();
-                vars.push(Var {
-                    name: name.to_string(),
-                    kind,
-                });
-            }
-        }
-    }
-    if vars.is_empty() {
-        return Err("no variables in raw header".to_string());
-    }
-    Ok(Header {
-        vars,
-        points,
-        binary,
-        data_offset: bytes.len() - _rest.len(),
-    })
-}
-
-/// Read the x-axis column.
-fn read_x(bytes: &[u8], header: &Header) -> Result<Vec<f64>, String> {
-    read_column(bytes, header, 0)
-}
-
-/// Read one column of the data section.
-fn read_column(bytes: &[u8], header: &Header, column: usize) -> Result<Vec<f64>, String> {
-    let data = &bytes[header.data_offset..];
-    let nvars = header.vars.len();
-    let count = header.points.max(data.len() / (nvars * 8).max(1));
-    if header.binary {
-        // Binary: IEEE-754 doubles, one row of nvars per point.
-        let row = nvars * 8;
-        let mut out = Vec::with_capacity(count);
-        for i in 0..count {
-            let off = i * row + column * 8;
-            if off + 8 > data.len() {
-                break;
-            }
-            let buf: [u8; 8] = data[off..off + 8].try_into().unwrap();
-            out.push(f64::from_le_bytes(buf));
-        }
-        Ok(out)
-    } else {
-        // ASCII: whitespace-separated text, one row per point.
-        let text = std::str::from_utf8(data).map_err(|_| "raw data is not UTF-8")?;
-        let mut out = Vec::with_capacity(count);
-        for line in text.lines() {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.len() <= column {
-                continue;
-            }
-            if let Ok(v) = cols[column].parse::<f64>() {
-                out.push(v);
-            }
-        }
-        Ok(out)
     }
 }
 
@@ -207,65 +130,45 @@ mod tests {
         assert_eq!(unit_of(&t), Unit::Unitless);
     }
 
-    /// Build a tiny ASCII raw: time + v(n1), 3 points. The header ends with
-    /// a NUL right after the `values:` line, per ngspice's rawfile.c.
-    fn ascii_raw() -> String {
-        let mut s = String::new();
-        s.push_str("title: * test\n");
-        s.push_str("flags: ascii\n");
-        s.push_str("no. variables: 2\n");
-        s.push_str("variables:\n");
-        s.push_str("0\ttime\ttime\n");
-        s.push_str("1\tv(n1)\tvoltage\n");
-        s.push_str("no. points: 3\n");
-        s.push_str("values:\n\0");
-        s.push_str("0.000000000000e+00\t5.000000000000e+00\n");
-        s.push_str("1.000000000000e-03\t2.500000000000e+00\n");
-        s.push_str("2.000000000000e-03\t1.250000000000e+00\n");
-        s
+    const HEADER: &str = "Title: * t\nDate: Sun Dec 27 00:38:34  2026\nPlotname: P\n\
+        Flags: FLAGS\nNo. Variables: 2\nNo. Points: 2\nVariables:\n\
+        \t0\ttime\ttime\n\t1\tv(n1)\tvoltage\n";
+
+    fn binary(flags: &str, values: &[f64]) -> Vec<Series> {
+        let mut bytes = HEADER.replace("FLAGS", flags).into_bytes();
+        bytes.extend(b"Binary:\n");
+        bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+        parse_bytes(&bytes).unwrap()
     }
 
     #[test]
-    fn ascii_raw_parses_into_series() {
-        let dir = std::env::temp_dir().join("elec-sim-raw-test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("circuit.raw");
-        std::fs::write(&path, ascii_raw()).unwrap();
-        let series = parse(&path).unwrap();
+    fn binary_values_are_read_point_by_point() {
+        // The first value holds a newline byte, which ends no line here.
+        let odd = f64::from_le_bytes([10, 10, 0, 0, 0, 0, 0xf0, 0x3f]);
+        let series = binary("real", &[0.0, odd, 1e-3, 2.5]);
         assert_eq!(series.len(), 1);
-        assert_eq!(series[0].name, "v(n1)");
-        assert_eq!(series[0].unit, Unit::Volts);
-        assert_eq!(series[0].len(), 3);
-        assert_eq!(series[0].x[1], 1e-3);
-        assert_eq!(series[0].y[1], 2.5);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((series[0].name.as_str(), series[0].unit), ("v(n1)", Unit::Volts));
+        assert_eq!(series[0].x, [0.0, 1e-3]);
+        assert_eq!(series[0].y, [odd, 2.5]);
     }
 
     #[test]
-    fn binary_raw_parses_into_series() {
-        let dir = std::env::temp_dir().join("elec-sim-raw-bin-test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("circuit.raw");
-        let mut s = String::new();
-        s.push_str("title: * test\n");
-        s.push_str("flags: binary\n");
-        s.push_str("no. variables: 2\n");
-        s.push_str("variables:\n");
-        s.push_str("0\ttime\ttime\n");
-        s.push_str("1\tv(n1)\tvoltage\n");
-        s.push_str("no. points: 2\n");
-        s.push_str("values:\n\0");
-        // Two rows of two little-endian doubles.
-        let mut bytes = s.into_bytes();
-        for v in [0.0f64, 5.0, 1e-3, 2.5] {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        std::fs::write(&path, &bytes).unwrap();
-        let series = parse(&path).unwrap();
-        assert_eq!(series.len(), 1);
-        assert_eq!(series[0].len(), 2);
-        assert_eq!(series[0].x[1], 1e-3);
-        assert_eq!(series[0].y[1], 2.5);
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn complex_values_are_read_as_magnitudes() {
+        let series = binary("complex", &[10.0, 0.0, 3.0, 4.0, 20.0, 0.0, 0.0, -2.0]);
+        assert_eq!(series[0].x, [10.0, 20.0]);
+        assert_eq!(series[0].y, [5.0, 2.0]);
+    }
+
+    #[test]
+    fn text_values_are_read_without_the_points_numbers() {
+        let text = HEADER.replace("FLAGS", "real") + "Values:\n 0\t0.0e0\n\t5.0e0\n\n 1\t1.0e-3\n\t2.5e0\n\n";
+        let series = parse_bytes(text.as_bytes()).unwrap();
+        assert_eq!(series[0].x, [0.0, 1e-3]);
+        assert_eq!(series[0].y, [5.0, 2.5]);
+    }
+
+    #[test]
+    fn a_file_cut_short_is_an_error() {
+        assert!(parse_bytes(b"Title: * t\nFlags: real\n").is_err());
     }
 }

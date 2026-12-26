@@ -5,7 +5,7 @@
 //! the board's minimum. They are pure functions over the model, so the CLI,
 //! the app and the tests all see the same verdicts.
 
-use crate::board::Board;
+use crate::board::{Board, Layer, Pad};
 
 /// One kind of violation the checker can report.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,13 +73,8 @@ fn nets_check(board: &Board) -> DrcCheck {
         .footprints
         .iter()
         .flat_map(|f| {
-            let cos = f.rotation.to_radians().cos();
-            let sin = f.rotation.to_radians().sin();
             f.pads.iter().map(move |pad| {
-                // Rotate the pad offset into board space.
-                let x = pad.at[0] * cos - pad.at[1] * sin + f.at[0];
-                let y = pad.at[0] * sin + pad.at[1] * cos + f.at[1];
-                (f.reference.clone(), pad.number.clone(), pad.net, [x, y], pad.size)
+                (f.reference.clone(), pad.number.clone(), pad.net, f.pad_centre(pad), pad.extent())
             })
         })
         .collect();
@@ -104,21 +99,40 @@ fn nets_check(board: &Board) -> DrcCheck {
         }
     }
 
-    // Segment/via endpoints inside a pad of a different net.
-    for segment in &board.segments {
-        for endpoint in [segment.start, segment.end] {
-            for pad in &pads {
-                if pad.2 == segment.net {
-                    continue;
-                }
-                if point_in_rect(endpoint, pad.3, pad.4) {
+    // Tracks over pads and over tracks of a different net.
+    let name = |track: &crate::board::Segment| {
+        let ([x0, y0], [x1, y1]) = (track.start, track.end);
+        format!("track from ({x0}, {y0}) to ({x1}, {y1})")
+    };
+    for (index, track) in board.segments.iter().enumerate() {
+        for footprint in &board.footprints {
+            for pad in &footprint.pads {
+                let (centre, size) = (footprint.pad_centre(pad), pad.extent());
+                if pad.net != track.net
+                    && pad_on(pad, track.layer)
+                    && track_over_rect(track.start, track.end, track.width, centre, size)
+                {
                     violations.push(Violation::NetShort {
-                        first: format!("track({} -> {})", segment.start[0], segment.end[0]),
-                        second: format!("{}-{}", pad.0, pad.1),
-                        net_a: segment.net,
-                        net_b: pad.2,
+                        first: name(track),
+                        second: format!("{}-{}", footprint.reference, pad.number),
+                        net_a: track.net,
+                        net_b: pad.net,
                     });
                 }
+            }
+        }
+        for other in &board.segments[index + 1..] {
+            let ends = |t: &crate::board::Segment| (t.start, t.end, t.width);
+            if other.net != track.net
+                && other.layer == track.layer
+                && tracks_touch(ends(track), ends(other))
+            {
+                violations.push(Violation::NetShort {
+                    first: name(track),
+                    second: name(other),
+                    net_a: track.net,
+                    net_b: other.net,
+                });
             }
         }
     }
@@ -139,6 +153,65 @@ fn nets_check(board: &Board) -> DrcCheck {
     }
 
     DrcCheck { name: "nets", violations }
+}
+
+/// Whether a pad has copper on `layer`.
+pub(crate) fn pad_on(pad: &Pad, layer: Layer) -> bool {
+    pad.drill.is_some() || pad.layers.contains(&layer)
+}
+
+/// Whether a track `width` wide touches a rectangle. The track's round ends
+/// are taken as square.
+pub(crate) fn track_over_rect(
+    start: [f64; 2],
+    end: [f64; 2],
+    width: f64,
+    centre: [f64; 2],
+    size: [f64; 2],
+) -> bool {
+    // The part of the track within the rectangle's reach, axis by axis.
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for axis in 0..2 {
+        let reach = (size[axis] + width) / 2.0 - 1e-9;
+        let (offset, run) = (start[axis] - centre[axis], end[axis] - start[axis]);
+        if run.abs() < 1e-12 {
+            if offset.abs() >= reach {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((-reach - offset) / run, (reach - offset) / run);
+        from = from.max(a.min(b));
+        to = to.min(a.max(b));
+    }
+    from < to
+}
+
+/// Whether two tracks, as start, end and width, touch.
+pub(crate) fn tracks_touch(
+    a: ([f64; 2], [f64; 2], f64),
+    b: ([f64; 2], [f64; 2], f64),
+) -> bool {
+    let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    if side(a.0, a.1, b.0) * side(a.0, a.1, b.1) < 0.0
+        && side(b.0, b.1, a.0) * side(b.0, b.1, a.1) < 0.0
+    {
+        return true;
+    }
+    // Apart, they are nearest at an end of one of them.
+    let gap = |p: [f64; 2], from: [f64; 2], to: [f64; 2]| {
+        let run = [to[0] - from[0], to[1] - from[1]];
+        let length = run[0] * run[0] + run[1] * run[1];
+        let along = (p[0] - from[0]) * run[0] + (p[1] - from[1]) * run[1];
+        let t = if length > 0.0 { (along / length).clamp(0.0, 1.0) } else { 0.0 };
+        (p[0] - from[0] - t * run[0]).hypot(p[1] - from[1] - t * run[1])
+    };
+    let nearest = [gap(a.0, b.0, b.1), gap(a.1, b.0, b.1), gap(b.0, a.0, a.1), gap(b.1, a.0, a.1)]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    nearest < (a.2 + b.2) / 2.0 - 1e-9
 }
 
 /// Tracks narrower than the minimum.
@@ -310,6 +383,46 @@ mod tests {
         assert!(!checks[0].clean());
     }
 
+    /// A track over the middle of a pad, with both of its ends elsewhere.
+    fn crossing(layer: crate::Layer) -> Board {
+        let mut board = board_with(vec![Footprint {
+            library_id: "R".into(),
+            reference: "R1".into(),
+            uuid: "f1".into(),
+            at: [10.0, 10.0],
+            rotation: 0.0,
+            layer: crate::Layer::Fcu,
+            pads: vec![pad("R1", "1", 1, [0.0, 0.0])],
+        }]);
+        board.segments.push(crate::Segment {
+            start: [0.0, 10.0],
+            end: [20.0, 10.0],
+            width: 0.25,
+            layer,
+            net: 2,
+        });
+        board
+    }
+
+    #[test]
+    fn a_track_across_a_pad_of_another_net_shorts() {
+        assert_eq!(nets_check(&crossing(crate::Layer::Fcu)).violations.len(), 1);
+    }
+
+    #[test]
+    fn a_track_on_the_other_side_of_the_board_does_not() {
+        assert!(nets_check(&crossing(crate::Layer::Bcu)).clean());
+    }
+
+    #[test]
+    fn crossing_tracks_of_two_nets_short() {
+        let mut board = crossing(crate::Layer::Bcu);
+        let mut other = board.segments[0].clone();
+        (other.start, other.end, other.net) = ([5.0, 0.0], [5.0, 20.0], 1);
+        board.segments.push(other);
+        assert_eq!(nets_check(&board).violations.len(), 1);
+    }
+
     #[test]
     fn rotation_places_pads_in_board_space() {
         // A footprint rotated 90°: pad at local (1, 0) lands at board
@@ -323,24 +436,10 @@ mod tests {
             layer: Layer::Fcu,
             pads: vec![pad("R1", "1", 1, [1.0, 0.0])],
         }]);
-        let pads: Vec<(String, String, usize, [f64; 2], [f64; 2])> = board
-            .footprints
-            .iter()
-            .flat_map(|f| {
-                let cos = f.rotation.to_radians().cos();
-                let sin = f.rotation.to_radians().sin();
-                f.pads.iter().map(move |pad| {
-                    (
-                        f.reference.clone(),
-                        pad.number.clone(),
-                        pad.net,
-                        [pad.at[0] * cos - pad.at[1] * sin + f.at[0], pad.at[0] * sin + pad.at[1] * cos + f.at[1]],
-                        pad.size,
-                    )
-                })
-            })
-            .collect();
-        assert!((pads[0].3[0] - 10.0).abs() < 1e-9);
-        assert!((pads[0].3[1] - 11.0).abs() < 1e-9);
+        let footprint = &board.footprints[0];
+        let centre = footprint.pad_centre(&footprint.pads[0]);
+        // Counter-clockwise with y down: right turns to up.
+        assert!((centre[0] - 10.0).abs() < 1e-9);
+        assert!((centre[1] - 9.0).abs() < 1e-9);
     }
 }

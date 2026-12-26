@@ -27,12 +27,8 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
     // Net index -> pad centres in board space.
     let mut centres: BTreeMap<usize, Vec<[f64; 2]>> = BTreeMap::new();
     for footprint in &board.footprints {
-        let cos = footprint.rotation.to_radians().cos();
-        let sin = footprint.rotation.to_radians().sin();
         for pad in &footprint.pads {
-            let x = pad.at[0] * cos - pad.at[1] * sin + footprint.at[0];
-            let y = pad.at[0] * sin + pad.at[1] * cos + footprint.at[1];
-            centres.entry(pad.net).or_default().push([x, y]);
+            centres.entry(pad.net).or_default().push(footprint.pad_centre(pad));
         }
     }
     // Nets with copper: tracks and vias.
@@ -202,8 +198,8 @@ mod tests {
         });
         let rats = ratsnest(&board);
         assert_eq!(rats.len(), 1);
-        // Pad 1 lands at board (0, 1); pad 2 at (-1, 0).
-        assert!((rats[0].a[0] - 0.0).abs() < 1e-9 && (rats[0].a[1] - 1.0).abs() < 1e-9);
-        assert!((rats[0].b[0] + 1.0).abs() < 1e-9 && (rats[0].b[1]).abs() < 1e-9);
+        // Pad 1 lands at board (0, -1); pad 2 at (1, 0).
+        assert!((rats[0].a[0] - 0.0).abs() < 1e-9 && (rats[0].a[1] + 1.0).abs() < 1e-9);
+        assert!((rats[0].b[0] - 1.0).abs() < 1e-9 && (rats[0].b[1]).abs() < 1e-9);
     }
 }

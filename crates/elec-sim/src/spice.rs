@@ -8,6 +8,7 @@
 //! carry over from the original so diode stacks and steep ramps stay
 //! well-behaved.
 
+use elec_core::oppoint::{OpPoint, parse_op};
 use elec_core::schematic::SymbolInstance;
 use elec_netlist::{Netlist, PinRef};
 use std::collections::BTreeMap;
@@ -66,6 +67,43 @@ pub struct Emitted {
     pub nodes: BTreeMap<String, String>,
     /// The sources: (node, name) for every independent source emitted.
     pub sources: Vec<(String, String)>,
+    /// The diodes: (reference, SPICE name), whose currents an operating
+    /// point is asked for by name.
+    pub diodes: Vec<(String, String)>,
+}
+
+impl Emitted {
+    /// The operating point ngspice printed for this deck, in the names of
+    /// the schematic: `v(<net>)`, and currents by reference.
+    pub fn op_point(&self, stdout: &str) -> OpPoint {
+        let printed = parse_op(stdout);
+        let mut point = OpPoint { currents: printed.currents, ..OpPoint::default() };
+        for (net, node) in &self.nodes {
+            let value = printed.voltages.get(node);
+            if let Some(value) = value.or_else(|| printed.voltages.get(&format!("v({node})"))) {
+                point.voltages.insert(format!("v({net})"), *value);
+            }
+        }
+        if !point.voltages.is_empty() {
+            point.voltages.insert("v(GND)".into(), 0.0);
+        }
+        for (reference, name) in &self.diodes {
+            let asked = format!("@{}[id]", name.to_lowercase());
+            let current = stdout.lines().find_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                (name.trim() == asked).then(|| value.trim().parse::<f64>().ok())?
+            });
+            if let Some(current) = current {
+                point.currents.insert(reference.clone(), current);
+            }
+        }
+        point
+    }
+}
+
+/// The file the analysis numbered `index` writes its curves to.
+pub fn raw_name(index: usize) -> String {
+    format!("analysis-{index}.raw")
 }
 
 /// A device with its two (or more) pins resolved to net names.
@@ -74,6 +112,8 @@ struct Device {
     prefix: &'static str,
     /// The designator part after the prefix, e.g. `1` for R1.
     name: String,
+    /// The part's reference, e.g. `R1`.
+    reference: String,
     /// The pin nets, in pin-number order.
     pins: Vec<String>,
     /// The value text, e.g. `10k`.
@@ -88,19 +128,17 @@ struct Device {
 /// not errors — a partially-emitted netlist still simulates the part that
 /// did come out.
 pub fn emit(netlist: &Netlist, analyses: &[AnalysisSpec]) -> Emitted {
-    let (text, nodes, sources) = emit_inner(netlist);
-    let mut out = text;
+    let mut emitted = emit_inner(netlist);
     if !analyses.is_empty() {
-        out.push_str(&emit_analyses(&nodes, &sources, analyses));
+        let control = emit_analyses(&emitted.sources, &emitted.diodes, analyses);
+        emitted.text.push_str(&control);
     }
-    Emitted {
-        text: out,
-        nodes,
-        sources,
-    }
+    emitted.text.push_str(".end\n");
+    emitted
 }
 
-fn emit_inner(netlist: &Netlist) -> (String, BTreeMap<String, String>, Vec<(String, String)>) {
+/// The circuit itself, without its `.end`.
+fn emit_inner(netlist: &Netlist) -> Emitted {
     let mut out = String::new();
     out.push_str(&format!(
         "* elecagent\n{}\n",
@@ -164,36 +202,43 @@ fn emit_inner(netlist: &Netlist) -> (String, BTreeMap<String, String>, Vec<(Stri
         let dev = match kind {
             SymbolInstanceKind::Resistor => Device {
                 prefix: "R",
-                name: name_of(&symbol, "R"),
+                name: name_of(symbol, "R"),
+                reference: symbol_ref(symbol),
                 pins: pin_nets,
                 value,
                 model: None,
             },
             SymbolInstanceKind::Capacitor => Device {
                 prefix: "C",
-                name: name_of(&symbol, "C"),
+                name: name_of(symbol, "C"),
+                reference: symbol_ref(symbol),
                 pins: pin_nets,
                 value,
                 model: None,
             },
             SymbolInstanceKind::Inductor => Device {
                 prefix: "L",
-                name: name_of(&symbol, "L"),
+                name: name_of(symbol, "L"),
+                reference: symbol_ref(symbol),
                 pins: pin_nets,
                 value,
                 model: None,
             },
+            // Pin 1 of a diode is its cathode, as KiCad has it; SPICE wants
+            // the anode first.
             SymbolInstanceKind::Diode => Device {
                 prefix: "D",
-                name: name_of(&symbol, "D"),
-                pins: pin_nets,
+                name: name_of(symbol, "D"),
+                reference: symbol_ref(symbol),
+                pins: pin_nets.into_iter().rev().collect(),
                 value: String::new(),
-                model: Some("D".to_string()),
+                model: Some("DSCHOTTKY".to_string()),
             },
             SymbolInstanceKind::Led => Device {
                 prefix: "D",
-                name: name_of(&symbol, "DLED"),
-                pins: pin_nets,
+                name: name_of(symbol, "D"),
+                reference: symbol_ref(symbol),
+                pins: pin_nets.into_iter().rev().collect(),
                 value: String::new(),
                 model: Some("DLED".to_string()),
             },
@@ -223,9 +268,21 @@ fn emit_inner(netlist: &Netlist) -> (String, BTreeMap<String, String>, Vec<(Stri
         }
     }
 
-    // Power: a net named VCC/VDD or V<digits> (the rails the DSL declares)
-    // becomes a 5V source to ground; everything else is left device-driven.
-    // A source on an internal net would short it to the rail.
+    // Power: a net with a supply symbol is a source of the voltage the
+    // symbol states. A net named VCC/VDD or V<digits> without one is taken
+    // for a 5V supply; everything else is left device-driven, for a source
+    // on an internal net would short it to the rail.
+    let supplies: BTreeMap<&str, Option<&str>> = netlist
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.lib_id.ends_with(":PWR_FLAG"))
+        .filter_map(|symbol| {
+            let property = |name: &str| {
+                symbol.properties.iter().find(|p| p.name == name).map(|p| p.value.as_str())
+            };
+            Some((property("Value")?, property("Voltage")))
+        })
+        .collect();
     for (i, net) in netlist.nets.iter().enumerate() {
         let name = if net.name.is_empty() {
             format!("net{}", i)
@@ -237,13 +294,18 @@ fn emit_inner(netlist: &Netlist) -> (String, BTreeMap<String, String>, Vec<(Stri
             continue;
         }
         let is_rail = name == "VCC" || name == "VDD"
+            || supplies.contains_key(name.as_str())
             || (name.starts_with('V') && name[1..].chars().all(|c| c.is_ascii_digit()));
         if !is_rail {
             continue;
         }
         let node = node_of(&name, &mut node_counter, &mut nodes);
-        out.push_str(&format!("V_{name} {node} 0 DC 5\n"));
-        sources.push((node, format!("V_{name}")));
+        let volts = supplies.get(name.as_str()).copied().flatten().unwrap_or("5");
+        // An `ac` analysis needs one source to vary: the first supply.
+        let varied = if sources.is_empty() { " AC 1" } else { "" };
+        let source = source_name(&name);
+        out.push_str(&format!("{source} {node} 0 DC {volts}{varied}\n"));
+        sources.push((node, source));
     }
 
     for comment in &comments {
@@ -253,82 +315,101 @@ fn emit_inner(netlist: &Netlist) -> (String, BTreeMap<String, String>, Vec<(Stri
     if devices.iter().any(|d| d.model.as_deref() == Some("DLED")) {
         out.push_str(".model DLED D (IS=1e-15 RS=1)\n");
     }
+    if devices.iter().any(|d| d.model.as_deref() == Some("DSCHOTTKY")) {
+        out.push_str(".model DSCHOTTKY D (IS=1e-7 RS=0.1)\n");
+    }
 
-    out.push_str(".end\n");
-    (out, nodes, sources)
+    let diodes = devices
+        .iter()
+        .filter(|device| device.model.is_some())
+        .map(|device| (device.reference.clone(), format!("{}{}", device.prefix, device.name)))
+        .collect();
+    Emitted { text: out, nodes, sources, diodes }
 }
 
-/// The `.control` block for the requested analyses: `op`/`tran`/`ac`/`dc`
-/// run and print their sweeps; unsupported kinds become a comment.
-pub fn emit_analyses(
-    nodes: &BTreeMap<String, String>,
+/// The SPICE name of a supply's source: a net name may hold anything.
+fn source_name(net: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+    format!("V_{}", net.chars().map(plain).collect::<String>())
+}
+
+/// The `.control` block for the requested analyses. `op` prints its values;
+/// the others each write a file, named by [`raw_name`]. An unsupported kind
+/// becomes a comment.
+fn emit_analyses(
     sources: &[(String, String)],
+    diodes: &[(String, String)],
     analyses: &[AnalysisSpec],
 ) -> String {
-    let mut out = String::new();
-    out.push_str(".control\n");
-    for spec in analyses {
-        match spec.kind.as_str() {
+    let mut out = String::from(".control\n");
+    for (index, spec) in analyses.iter().enumerate() {
+        let command = match spec.kind.as_str() {
             "op" => {
                 // `save all` keeps the operating point of every node so the
                 // `print all` that follows prints node voltages, not just
                 // simulation parameters.
-                out.push_str("save all\n");
-                out.push_str("op\n");
-                out.push_str("print all\n");
+                out.push_str("save all\nop\nprint all\n");
+                for (_, name) in diodes {
+                    out.push_str(&format!("print @{}[id]\n", name.to_lowercase()));
+                }
+                continue;
             }
             "tran" => {
-                let (stop, step) = sweep(&spec.params, 2.0);
-                out.push_str(&format!("tran {stop} {step}\n"));
-                out.push_str(&sweep_print(nodes, "v", "time"));
+                let (step, stop) = tran_sweep(&spec.params);
+                format!("tran {step} {stop}")
             }
             "ac" => {
                 let (dec, start, stop) = dec_sweep(&spec.params, 10.0, 1.0, 1e6);
-                out.push_str(&format!("ac dec {dec} {start} {stop}\n"));
-                out.push_str(&sweep_print(nodes, "v", "frequency"));
+                format!("ac dec {dec} {start} {stop}")
             }
             "dc" => {
-                // `dc <src> <start> <stop> <step>`; default to the first source.
-                let src = spec
-                    .dc_source()
-                    .and_then(|s| sources.iter().find(|(_, n)| n == s).map(|(n, _)| n.clone()))
-                    .or_else(|| sources.first().map(|(_, n)| n.clone()))
-                    .unwrap_or_else(|| "V_1".to_string());
+                // The source is named by itself or by its net; the first
+                // supply when it is not named.
+                let wanted = spec.dc_source();
+                let named = |source: &&(String, String)| {
+                    wanted.is_some_and(|name| source.1 == name || source.1 == source_name(name))
+                };
+                let Some((_, source)) = sources.iter().find(named).or_else(|| sources.first())
+                else {
+                    out.push_str("* analysis dc has no supply to vary\n");
+                    continue;
+                };
                 let (start, stop, step) = sweep3(&spec.params, 0.0, 5.0, 0.1);
-                out.push_str(&format!("dc {src} {start} {stop} {step}\n"));
-                out.push_str(&sweep_print(nodes, "v", "sweep"));
+                format!("dc {source} {start} {stop} {step}")
             }
-            other => out.push_str(&format!("* analysis {other} not yet supported\n")),
-        }
+            other => {
+                out.push_str(&format!("* analysis {other} not yet supported\n"));
+                continue;
+            }
+        };
+        out.push_str(&format!("{command}\nwrite {} all\n", raw_name(index)));
     }
-    out.push_str("quit\n");
-    out.push_str(".endc\n");
+    out.push_str("quit\n.endc\n");
     out
 }
 
-/// The print line for a swept variable, one line per node.
-fn sweep_print(nodes: &BTreeMap<String, String>, kind: &str, label: &str) -> String {
-    let mut out = String::new();
-    if kind == "v" {
-        for name in nodes.keys() {
-            out.push_str(&format!("print v({name})\n"));
-        }
+/// The step and the stop time of a `tran`: `1u 1m`, only the stop time, or
+/// by name, `t0 = 0  t1 = 2m  steps = 1000`.
+fn tran_sweep(params: &[(String, Vec<String>)]) -> (String, String) {
+    let named = |names: &[&str]| {
+        let param = params.iter().find(|(key, _)| names.contains(&key.as_str()))?;
+        param.1.first().cloned()
+    };
+    let steps = |stop: &str, count: f64| match spice_num(stop) {
+        Ok(stop) if count >= 1.0 => format!("{:e}", stop / count),
+        _ => "1u".to_string(),
+    };
+    if let Some(stop) = named(&["t1", "stop"]) {
+        let count = named(&["steps"]).and_then(|count| spice_num(&count).ok()).unwrap_or(1000.0);
+        let step = named(&["step"]).unwrap_or_else(|| steps(&stop, count));
+        return (step, stop);
     }
-    let _ = label;
-    out
-}
-
-fn sweep(params: &[(String, Vec<String>)], default: f64) -> (String, String) {
-    // Keep the user's own suffix (`1u`, `1m`): ngspice understands them and
-    // the test/print output stays faithful to the DSL.
-    let raw: Vec<String> = params
-        .iter()
-        .flat_map(|(_, v)| v.clone())
-        .collect();
-    match raw.len() {
-        0 => (format!("{}", default), "1m".to_string()),
-        1 => (raw[0].clone(), "1m".to_string()),
-        _ => (raw[0].clone(), raw[1].clone()),
+    // The user's own text is kept: ngspice understands its suffixes.
+    let values: Vec<&String> = params.iter().flat_map(|(_, values)| values).collect();
+    match values.as_slice() {
+        [] => ("1u".into(), "1m".into()),
+        [stop] => (steps(stop, 1000.0), (*stop).clone()),
+        [step, stop, ..] => ((*step).clone(), (*stop).clone()),
     }
 }
 
@@ -339,7 +420,13 @@ fn spice_num(s: &str) -> Result<f64, String> {
     let split = s.find(|c: char| c.is_alphabetic()).unwrap_or(s.len());
     let (num, suffix) = (&s[..split], &s[split..]);
     let base: f64 = num.parse().map_err(|e| format!("{e}"))?;
-    let scale = match suffix.to_ascii_lowercase().as_str() {
+    // A unit may follow the prefix: `10kHz`.
+    let lower = suffix.to_ascii_lowercase();
+    let prefix = ["hz", "ohm", "v", "s", "a"]
+        .iter()
+        .find_map(|unit| lower.strip_suffix(unit))
+        .unwrap_or(&lower);
+    let scale = match prefix {
         "" => 1.0,
         "k" => 1e3,
         "m" => 1e-3,
@@ -361,6 +448,7 @@ fn dec_sweep(params: &[(String, Vec<String>)], default: f64, s: f64, e: f64) -> 
     match vals.len() {
         0 => (format!("{}", default), format!("{s}"), format!("{e}")),
         1 => (format!("{}", vals[0]), format!("{s}"), format!("{e}")),
+        2 => (format!("{default}"), format!("{}", vals[0]), format!("{}", vals[1])),
         _ => (
             format!("{}", vals[0]),
             format!("{}", vals[1]),
@@ -631,6 +719,28 @@ mod tests {
         let list = divider();
         let emitted = emit(&list, &[AnalysisSpec::new("tran").param("t", vec!["1u".into(), "1m".into()])]);
         assert!(emitted.text.contains("tran 1u 1m"), "{}", emitted.text);
+    }
+
+    #[test]
+    fn a_transient_takes_its_times_by_place_or_by_name() {
+        let sweep = |params: &[(&str, &[&str])]| {
+            let params: Vec<(String, Vec<String>)> = params
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.iter().map(|v| v.to_string()).collect()))
+                .collect();
+            tran_sweep(&params)
+        };
+        assert_eq!(sweep(&[("t", &["1u", "1m"])]), ("1u".into(), "1m".into()));
+        let (step, stop) = sweep(&[("t0", &["0"]), ("t1", &["2m"]), ("steps", &["1000"])]);
+        assert_eq!((spice_num(&step).is_ok() || step.contains('e'), stop.as_str()), (true, "2m"));
+        assert!((step.parse::<f64>().unwrap() - 2e-6).abs() < 1e-12);
+        assert_eq!(sweep(&[]).1, "1m");
+    }
+
+    #[test]
+    fn a_sweep_of_two_frequencies_is_from_one_to_the_other() {
+        let params = [("t".to_string(), vec!["10Hz".to_string(), "10kHz".to_string()])];
+        assert_eq!(dec_sweep(&params, 10.0, 1.0, 1e6), ("10".into(), "10".into(), "10000".into()));
     }
 
     #[test]

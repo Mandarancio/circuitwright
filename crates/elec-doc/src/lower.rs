@@ -1,8 +1,8 @@
 //! Lowering: a parsed `.ecl` [`Document`] into a typed [`Schematic`].
 //!
-//! The lowering is positional: the DSL never states coordinates, so parts
-//! are laid out automatically in a column per name, and every connection
-//! chain becomes wires whose endpoints coincide with placed pins, so
+//! The DSL never states coordinates. Parts are first put anywhere apart
+//! from each other, with every connection chain a wire between their pins;
+//! [`crate::arrange`] then lays the sheet out and runs the wires, so that
 //! elec-netlist resolves real nets from geometry plus labels.
 //!
 //! What the lowering guarantees:
@@ -18,10 +18,13 @@
 
 use elec_core::geometry::{Degrees, Millimetres, Placement, Point};
 use elec_core::schematic::{Item, Label, LabelKind, Property, Schematic, SymbolInstance};
-use elec_kicad::seed_symbols::prefixed_symbols;
 use elec_pcb::{self as pcb, Board as PcbBoard, Footprint, Layer as PcbLayer, Net as PcbNet, Pad, PadShape};
 use elec_lang::ast::{self, PinDirection, Term, ValueExpr};
 use uuid::Uuid;
+
+use crate::arrange::{arrange, pin_named};
+use crate::library;
+
 /// Vertical distance between two consecutive parts, in millimetres.
 const ROW: f64 = 12.7;
 /// Horizontal distance a chain advances per wire segment, in millimetres.
@@ -160,6 +163,7 @@ impl Lowering {
         // between two labels is a name, not geometry.
         self.flush_parts_and_rails();
         self.drop_unused_wires();
+        arrange(&mut self.schematic);
         Ok(())
     }
 
@@ -238,8 +242,7 @@ impl Lowering {
                         };
                         (net, "power:PWR_FLAG")
                     }
-                    "gnd" => ("GND".to_string(), "power:GND")
-                        .into(),
+                    "gnd" => ("GND".to_string(), "power:GND"),
                     other => {
                         return Err(LowerError::UnknownName {
                             name: other.to_string(),
@@ -248,6 +251,16 @@ impl Lowering {
                 };
                 let mut symbol = SymbolInstance::new(&format!("elec-seed:{lib_id}"), self.position());
                 symbol.source = Some((assign.span.start, assign.span.end));
+                // Told by the label at its position, not by fields.
+                let hidden = |name, value: String| Property { hidden: true, ..prop(name, &value) };
+                symbol.properties.push(hidden("Value", net.clone()));
+                let volts = args.iter().find_map(|arg| match arg {
+                    elec_lang::ast::ParamValue::Num(volts) => Some(volts.scaled()),
+                    _ => None,
+                });
+                if let Some(volts) = volts {
+                    symbol.properties.push(hidden("Voltage", volts.to_string()));
+                }
                 self.next_row += 1;
                 self.rails.push(Rail { symbol, net });
                 Ok(())
@@ -307,8 +320,8 @@ impl Lowering {
                     // label each segment with the port's net.
                     let mut segment: Vec<Term> = Vec::new();
                     for term in &connect.chain {
-                        if let Term::Net(id) = term {
-                            if pins.iter().any(|p| p.name.name == id.name) {
+                        if let Term::Net(id) = term
+                            && pins.iter().any(|p| p.name.name == id.name) {
                                 let net = port_net(&id.name);
                                 if !segment.is_empty() {
                                     self.lower_connect(&segment)?;
@@ -318,7 +331,6 @@ impl Lowering {
                                 segment.clear();
                                 continue;
                             }
-                        }
                         segment.push(term.clone());
                     }
                     if !segment.is_empty() {
@@ -389,12 +401,7 @@ impl Lowering {
                     .iter()
                     .find(|p| p.name == owner.name)
                     .ok_or_else(|| LowerError::UnknownName { name: owner.name.clone() })?;
-                let number = match pin.name.as_str() {
-                    "pin1" | "1" => "1".to_string(),
-                    "pin2" | "2" => "2".to_string(),
-                    other => other.to_string(),
-                };
-                pin_position(&part.symbol, &number)
+                pin_named(&part.symbol, &pin.name)
                     .ok_or_else(|| LowerError::BadTerm { term: format!("{}.{}", owner.name, pin.name) })
             }
             Term::Call { name, args, .. } => {
@@ -445,11 +452,10 @@ impl Lowering {
         for item in &self.schematic.items {
             match item {
                 Item::Symbol(symbol) => {
-                    for number in ["1", "2"] {
-                        if let Some(p) = pin_position(symbol, number) {
-                            used.push(p);
-                        }
-                    }
+                    let lib = library().iter().find(|lib| lib.lib_id == symbol.lib_id);
+                    used.extend(lib.iter().flat_map(|lib| &lib.pins).filter_map(|pin| {
+                        elec_netlist::pin_at(symbol, library(), &pin.number)
+                    }));
                 }
                 Item::Label(label) => used.push(label.at),
                 Item::Junction(junction) => used.push(junction.at),
@@ -507,23 +513,6 @@ fn param_value_term(value: &elec_lang::ast::ParamValue) -> String {
     }
 }
 
-/// The placed position of a symbol's pin `number`, using the seeded
-/// library's pin offsets (vertical parts: pin 1 up, pin 2 down).
-fn pin_position(symbol: &SymbolInstance, number: &str) -> Option<Point> {
-    let (dx, dy) = match (symbol.lib_id.as_str(), number) {
-        ("elec-seed:LED", "1") => (-5.08, 0.0),
-        ("elec-seed:LED", "2") => (5.08, 0.0),
-        (_, "1") => (0.0, 5.08),
-        (_, "2") => (0.0, -5.08),
-        _ => return None,
-    };
-    Some(Point {
-        x: Millimetres(symbol.at.position.x.0 + dx),
-        y: Millimetres(symbol.at.position.y.0 - dy),
-    })
-}
-
-
 /// Lower the items of a `board` block into a typed [`PcbBoard`]: a net
 /// table resolved from the schematic, one footprint per `place` entry that
 /// matches a placed part, and a track stub per `route` entry so the net is
@@ -537,8 +526,8 @@ fn board_from(
     min_track_width: f64,
 ) -> PcbBoard {
     // Resolve the schematic's nets, so pads can point at net indices.
-    let library = prefixed_symbols();
-    let netlist = elec_netlist::resolve(schematic, &library);
+    let library = library();
+    let netlist = elec_netlist::resolve(schematic, library);
     // Net table: index 0 is unconnected; then one per resolved net.
     let mut nets = vec![PcbNet {
         index: 0,
@@ -552,9 +541,8 @@ fn board_from(
             });
         }
     }
-    // The board thickness, mm, from the stackup's F.Cu layer; the default
-    // matches a standard 2-layer board.
-    let mut thickness = 1.6;
+    // The DSL has no way to state the board thickness: a standard board.
+    let thickness = 1.6;
 
     // (reference, lib_id) of every placed part, in document order.
     let symbols: Vec<&SymbolInstance> = schematic
@@ -625,10 +613,8 @@ fn board_from(
                 });
             }
             ast::BoardItem::Route(route) => {
-                // A route entry names a net and its track width; emit a
-                // stub segment so the net shows up as routed in the view
-                // and DRC. The stub runs along the net's own pads, so it
-                // cannot touch copper of a different net.
+                // A route entry names a net and its track width. What finds
+                // no way clear of the other nets is left to the ratsnest.
                 for entry in &route.entries {
                     let width = entry
                         .width
@@ -642,33 +628,14 @@ fn board_from(
                     let Some(net_index) = net_index else {
                         continue;
                     };
-                    if let Some((start, end)) = net_stub(&footprints, net_index) {
-                        segments.push(pcb::Segment {
-                            start,
-                            end,
-                            width,
-                            layer: PcbLayer::Fcu,
-                            net: net_index,
-                        });
-                    }
+                    let tracks = pcb::route(&footprints, &segments, net_index, width);
+                    segments.extend(tracks);
                 }
             }
-            // The stackup sets the board thickness; the rules block's
-            // track_width already defaults the route stubs.
-            ast::BoardItem::Stackup(stackup) => {
-                for layer in &stackup.layers {
-                    if layer.name != "F.Cu" {
-                        continue;
-                    }
-                    for prop in &layer.props {
-                        if prop.key.name == "thickness" {
-                            if let ast::ParamValue::Num(v) = &prop.value {
-                                thickness = v.length_mm();
-                            }
-                        }
-                    }
-                }
-            }
+            // The stackup states copper thicknesses only, so it says
+            // nothing about the board's; the rules block's track_width
+            // already defaults the route stubs.
+            ast::BoardItem::Stackup(_) => {}
             ast::BoardItem::Rules(_) => {}
         }
     }
@@ -681,30 +648,6 @@ fn board_from(
         zones,
         thickness,
     }
-}
-
-/// The board-space stub endpoints of the pads on `net`: the leftmost and
-/// rightmost pad centres of the net's footprints, so a stub track runs
-/// from pad to pad and can never touch copper of another net. `None` when
-/// the net has no placed pads.
-fn net_stub(footprints: &[Footprint], net: usize) -> Option<([f64; 2], [f64; 2])> {
-    let mut pts: Vec<[f64; 2]> = Vec::new();
-    for fp in footprints {
-        let cos = fp.rotation.to_radians().cos();
-        let sin = fp.rotation.to_radians().sin();
-        for pad in &fp.pads {
-            if pad.net != net {
-                continue;
-            }
-            pts.push([
-                pad.at[0] * cos - pad.at[1] * sin + fp.at[0],
-                pad.at[0] * sin + pad.at[1] * cos + fp.at[1],
-            ]);
-        }
-    }
-    let start = pts.iter().copied().reduce(|a, b| if b[0] < a[0] { b } else { a })?;
-    let end = pts.iter().copied().reduce(|a, b| if b[0] > a[0] { b } else { a })?;
-    Some((start, end))
 }
 
 /// The `Reference` property of a symbol, if it carries one.
@@ -736,11 +679,9 @@ fn pad_net(netlist: &elec_netlist::Netlist, nets: &[PcbNet], uuid: Uuid, number:
         if net.pins
             .iter()
             .any(|p| p.symbol == uuid && p.number == number)
-        {
-            if let Some(board_net) = nets.iter().find(|n| n.name == net.name) {
+            && let Some(board_net) = nets.iter().find(|n| n.name == net.name) {
                 return board_net.index;
             }
-        }
     }
     0
 }

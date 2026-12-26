@@ -7,6 +7,7 @@
 //! elec-netlist); [`serialize`] writes a schematic back out as DSL, so the
 //! two never drift apart once saved.
 
+mod arrange;
 pub mod lower;
 pub mod serialize;
 pub mod tests;
@@ -14,3 +15,10 @@ pub mod tests;
 pub use lower::{LowerError, Lowered, lower};
 pub use serialize::serialize;
 pub use tests::{Outcome, TestResult, all_passed};
+
+/// The symbols the DSL places, parsed once.
+fn library() -> &'static [elec_kicad::sch::LibSymbol] {
+    static LIBRARY: std::sync::OnceLock<Vec<elec_kicad::sch::LibSymbol>> =
+        std::sync::OnceLock::new();
+    LIBRARY.get_or_init(elec_kicad::seed_symbols::prefixed_symbols)
+}

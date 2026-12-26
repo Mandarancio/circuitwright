@@ -11,6 +11,16 @@ pub const PCB_VERSION: u32 = 20241229;
 
 /// Writes `board` as KiCad PCB text. Coordinates are millimetres.
 pub fn write_board(board: &Board) -> String {
+    write(board, None)
+}
+
+/// Writes `board` with a rectangular outline from `min` to `max`. [`Board`]
+/// holds no outline, and KiCad cannot build a 3D body without one.
+pub fn write_board_outlined(board: &Board, min: [f64; 2], max: [f64; 2]) -> String {
+    write(board, Some((min, max)))
+}
+
+fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
     let mut doc = vec![Sexp::Symbol("kicad_pcb".into())];
     doc.push(Sexp::List(vec![
         Sexp::Symbol("version".into()),
@@ -54,6 +64,9 @@ pub fn write_board(board: &Board) -> String {
         ]));
     }
     let nets = &board.nets;
+    if let Some((min, max)) = outline {
+        doc.push(outline_sexp(min, max));
+    }
     for footprint in &board.footprints {
         doc.push(footprint_sexp(footprint, nets));
     }
@@ -164,9 +177,14 @@ fn pad_sexp(pad: &Pad, nets: &[crate::board::Net]) -> Sexp {
     let mut body = vec![
         Sexp::Symbol("pad".into()),
         Sexp::String(pad.number.clone()),
-        Sexp::Symbol(if pad.smd { "smd" } else { "through_hole" }.into()),
+        Sexp::Symbol(if pad.smd { "smd" } else { "thru_hole" }.into()),
         Sexp::Symbol(shape.into()),
-        Sexp::List(vec![Sexp::Symbol("at".into()), num(pad.at[0]), num(pad.at[1])]),
+        Sexp::List(vec![
+            Sexp::Symbol("at".into()),
+            num(pad.at[0]),
+            num(pad.at[1]),
+            num(pad.rotation),
+        ]),
         Sexp::List(vec![
             Sexp::Symbol("size".into()),
             num(pad.size[0]),
@@ -190,6 +208,24 @@ fn pad_sexp(pad: &Pad, nets: &[crate::board::Net]) -> Sexp {
         Sexp::String(net_name(nets, pad.net)),
     ]));
     Sexp::List(body)
+}
+
+fn outline_sexp(min: [f64; 2], max: [f64; 2]) -> Sexp {
+    Sexp::List(vec![
+        Sexp::Symbol("gr_rect".into()),
+        point("start", min),
+        point("end", max),
+        Sexp::List(vec![
+            Sexp::Symbol("stroke".into()),
+            Sexp::List(vec![Sexp::Symbol("width".into()), num(0.1)]),
+            Sexp::List(vec![Sexp::Symbol("type".into()), Sexp::Symbol("solid".into())]),
+        ]),
+        Sexp::List(vec![Sexp::Symbol("fill".into()), Sexp::Symbol("no".into())]),
+        Sexp::List(vec![
+            Sexp::Symbol("layer".into()),
+            Sexp::String("Edge.Cuts".into()),
+        ]),
+    ])
 }
 
 fn segment_sexp(seg: &Segment) -> Sexp {
@@ -303,13 +339,13 @@ mod tests {
                     },
                     Pad {
                         number: "2".into(),
-                        smd: true,
+                        smd: false,
                         shape: PadShape::Roundrect,
                         at: [0.9125, 0.0],
-                        rotation: 0.0,
+                        rotation: 90.0,
                         size: [1.0, 1.25],
                         layers: vec![Layer::Fcu],
-                        drill: None,
+                        drill: Some(0.5),
                         net: 1,
                         footprint: "11111111-1111-1111-1111-111111111111".into(),
                     },
@@ -337,9 +373,20 @@ mod tests {
         assert_eq!(back.nets, board.nets);
         assert_eq!(back.footprints.len(), 1);
         assert_eq!(back.footprints[0].reference, "R1");
-        assert_eq!(back.footprints[0].pads.len(), 2);
+        assert_eq!(back.footprints[0].pads, board.footprints[0].pads);
         assert_eq!(back.segments.len(), 1);
         assert_eq!(back.vias.len(), 1);
         assert!((back.thickness - 1.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_outlined_board_gains_an_edge_cuts_rectangle() {
+        let board = Board { thickness: 1.6, ..Default::default() };
+        let outline = r#"(gr_rect (start 1 2) (end 30 40)"#;
+        let squash = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(!squash(write_board(&board)).contains(outline));
+        let text = squash(write_board_outlined(&board, [1.0, 2.0], [30.0, 40.0]));
+        assert!(text.contains(outline), "{text}");
+        assert!(text.contains(r#"(layer "Edge.Cuts")"#), "{text}");
     }
 }

@@ -13,16 +13,14 @@ pub struct SimResult {
     pub stdout: String,
     /// The process's stderr.
     pub stderr: String,
-    /// The `.raw` file the run wrote, when it wrote one.
-    pub raw: Option<PathBuf>,
     /// Why the run failed, when it did.
     pub error: Option<String>,
 }
 
 /// Run ngspice in batch mode over `netlist` in `workdir`.
 ///
-/// The netlist is written as `circuit.cir` in `workdir`; ngspice writes
-/// `circuit.raw` next to it when an analysis produced data. The binary is
+/// The netlist is written as `circuit.cir` in `workdir`, where the files
+/// its analyses write land too. The binary is
 /// resolved from `exe` (absolute or on PATH), falling back to the usual
 /// install locations.
 pub fn run(netlist: &str, workdir: &Path, exe: &str, _timeout_secs: u64) -> SimResult {
@@ -47,16 +45,12 @@ pub fn run(netlist: &str, workdir: &Path, exe: &str, _timeout_secs: u64) -> SimR
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let raw = workdir.join("circuit.raw");
-    // An `op` analysis writes no raw file — its data lands on stdout — so a
-    // clean exit is the success condition; the raw is optional.
     let ok = output.status.success();
     if ok {
         SimResult {
             ok: true,
             stdout,
             stderr,
-            raw: if raw.exists() { Some(raw) } else { None },
             error: None,
         }
     } else {
@@ -68,7 +62,6 @@ pub fn run(netlist: &str, workdir: &Path, exe: &str, _timeout_secs: u64) -> SimR
             ok: false,
             stdout,
             stderr,
-            raw: if raw.exists() { Some(raw) } else { None },
             error: Some(error),
         }
     }
@@ -79,7 +72,6 @@ fn failed(msg: &str) -> SimResult {
         ok: false,
         stdout: String::new(),
         stderr: String::new(),
-        raw: None,
         error: Some(msg.to_string()),
     }
 }

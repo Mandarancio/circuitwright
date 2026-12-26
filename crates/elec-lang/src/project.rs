@@ -33,6 +33,9 @@ pub struct ProjectFiles {
     /// plus one diagnostic per failed import, each anchored where it
     /// occurred.
     pub diagnostics: Vec<Diagnostic>,
+    /// Every file the document depends on, the entry first, missing
+    /// imports included: when one changes, so may the document.
+    pub files: Vec<PathBuf>,
 }
 
 /// Parses `entry` and everything it imports.
@@ -40,18 +43,30 @@ pub struct ProjectFiles {
 /// `root` is the project root; import paths resolve relative to the
 /// importing file's directory, then to `root`.
 pub fn resolve(entry: &Path, root: &Path) -> ProjectFiles {
+    resolve_from(entry, None, root)
+}
+
+/// Like [`resolve`], but the entry file's text is `text`, not what is on
+/// disk: an editor's unsaved buffer. Imports still read from disk.
+pub fn resolve_text(entry: &Path, text: &str, root: &Path) -> ProjectFiles {
+    resolve_from(entry, Some(text), root)
+}
+
+fn resolve_from(entry: &Path, text: Option<&str>, root: &Path) -> ProjectFiles {
     let mut state = State {
         root: root.to_path_buf(),
         diagnostics: Vec::new(),
         loaded: HashSet::new(),
         stack: Vec::new(),
+        files: Vec::new(),
     };
-    let document = load(entry, &mut state);
+    let document = load(entry, text, &mut state);
     ProjectFiles {
         document: Document {
             items: document.items.into_iter().filter(|i| !matches!(i, Item::Import(_))).collect(),
         },
         diagnostics: state.diagnostics,
+        files: state.files,
     }
 }
 
@@ -63,11 +78,14 @@ struct State {
     loaded: HashSet<PathBuf>,
     /// Canonical paths on the current resolution stack.
     stack: Vec<PathBuf>,
+    /// The paths read, or tried, in order.
+    files: Vec<PathBuf>,
 }
 
 /// Parses `path` (or loads its failure as a diagnostic) and returns its
-/// document with imports resolved depth-first.
-fn load(path: &Path, state: &mut State) -> Document {
+/// document with imports resolved depth-first. `text`, when given, stands in
+/// for the file's content.
+fn load(path: &Path, text: Option<&str>, state: &mut State) -> Document {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // A cycle check first: a file on the resolution stack is a circular
     // import, reported once per cycle entry point.
@@ -87,10 +105,11 @@ fn load(path: &Path, state: &mut State) -> Document {
         ));
         return Document { items: Vec::new() };
     }
+    state.files.push(path.to_path_buf());
     state.loaded.insert(canonical.clone());
     state.stack.push(canonical.clone());
 
-    let text = match std::fs::read_to_string(path) {
+    let text = match text.map_or_else(|| std::fs::read_to_string(path), |t| Ok(t.to_owned())) {
         Ok(text) => text,
         Err(error) => {
             state
@@ -121,7 +140,7 @@ fn load(path: &Path, state: &mut State) -> Document {
 /// `from`'s directory first and the project root second.
 fn load_import(import: &Import, from: &Path, state: &mut State) -> Vec<Item> {
     let path = resolve_path(&import.path, from, &state.root);
-    load(&path, state).items
+    load(&path, None, state).items
 }
 
 /// Resolves an import path: relative to the importing file's directory,
@@ -207,6 +226,7 @@ mod tests {
         fs::write(&entry, "import \"nope.ecl\"\nR1 = res \"1k\"\n").unwrap();
         let files = resolve(&entry, &dir.0);
         assert_eq!(files.diagnostics.len(), 1);
+        assert_eq!(files.files, vec![entry.clone(), dir.0.join("nope.ecl")]);
         assert!(files.diagnostics[0].message.contains("cannot read"));
         assert_eq!(files.document.items.len(), 1, "the local item survives");
     }
