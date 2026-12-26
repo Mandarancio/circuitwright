@@ -34,7 +34,7 @@ fn demo_divider_reports_r2_at_28c() {
 
     // Real ngspice op run through the same path the app's Sim button uses.
     let exe = std::env::var("ELECAGENT_NGSPICE").unwrap_or_else(|_| "ngspice".into());
-    let (op, _stdout) = sim::run_op(Some(&schematic), &exe);
+    let (op, _stdout) = sim::run_op(&schematic, &exe);
     let op = op.expect("ngspice produced an op point");
     assert!(!op.voltages.is_empty(), "op point has voltages");
 

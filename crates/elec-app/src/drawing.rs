@@ -256,9 +256,21 @@ impl Drawing {
             elements: Vec::new(),
             bounds: Bounds::EMPTY,
         };
+        // A power symbol the library lacks is drawn by its label's sign.
+        let signs: Vec<Point> = document
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Label(label) if label.kind == LabelKind::Power => Some(label.at),
+                _ => None,
+            })
+            .collect();
         for item in &document.items {
             match item {
                 Item::Sheet(sheet) => drawing.sheet(sheet),
+                Item::Symbol(symbol)
+                    if symbol.properties.iter().all(|property| property.hidden)
+                        && signs.contains(&symbol.at.position) => {}
                 Item::Symbol(symbol) => {
                     let fields: Vec<Property> = symbol
                         .properties
@@ -447,7 +459,9 @@ impl Drawing {
     fn label(&mut self, label: &Label, library: &[LibSymbol]) {
         if label.kind == LabelKind::Power {
             let lib_id = format!("power:{}", label.text);
-            let lib = library.iter().find(|lib| lib.lib_id == lib_id);
+            let Some(lib) = library.iter().find(|lib| lib.lib_id == lib_id) else {
+                return self.sign(label);
+            };
             let fields = [Property {
                 name: "Value".to_owned(),
                 value: label.text.clone(),
@@ -455,7 +469,7 @@ impl Drawing {
             }];
             let placed = Placed {
                 item: label.uuid,
-                lib: lib.map(|lib| (lib, 1, 1)),
+                lib: Some((lib, 1, 1)),
                 at: Placement {
                     position: label.at,
                     rotation: label.rotation,
@@ -498,6 +512,30 @@ impl Drawing {
         }
         element.primitive(Primitive::Text(text));
         self.push(element);
+    }
+
+    /// The sign of a power label the library has no symbol for: the bars of
+    /// ground below its point, or the bar of a supply above it.
+    fn sign(&mut self, label: &Label) {
+        let at = xy(label.at);
+        let upper = label.text.to_uppercase();
+        let ground = ["GND", "VSS", "EARTH"].iter().any(|name| upper.contains(name));
+        let mut element = self.begin(label.uuid, Part::Item, Ink::Symbol);
+        let (name_at, anchor) = if ground {
+            element.line(at, at + Xy(0.0, 1.27), SYMBOL_WIDTH);
+            for (drop, half) in [(1.27, 1.27), (1.778, 0.762), (2.286, 0.254)] {
+                element.line(at + Xy(-half, drop), at + Xy(half, drop), SYMBOL_WIDTH);
+            }
+            (at + Xy(0.0, 2.286 + TEXT_GAP), Anchor::BELOW)
+        } else {
+            element.line(at, at + Xy(0.0, -1.905), SYMBOL_WIDTH);
+            element.line(at + Xy(-1.27, -1.905), at + Xy(1.27, -1.905), SYMBOL_WIDTH);
+            (at + Xy(0.0, -1.905 - TEXT_GAP), Anchor::ABOVE)
+        };
+        self.push(element);
+        let mut name = self.begin(label.uuid, Part::Item, Ink::Field);
+        name.text(&label.text, name_at, 0.0, anchor, TEXT_SIZE);
+        self.push(name);
     }
 
     /// A placed library symbol: its body, its fields, then its pins, so that
@@ -559,6 +597,29 @@ impl Drawing {
         // A power symbol's one field is its name, put on the side of its
         // sign that is away from the pin.
         let name_away = is_power && extent.centre().y.0 < placed.at.position.y.0;
+        // Pins above and below only, as on an upright resistor: the fields
+        // go to the right, where no wire runs through them, as KiCad has
+        // them.
+        let transform = Transform::new(placed.at);
+        let upright = !is_power
+            && placed.lib.is_some_and(|(lib, ..)| {
+                !lib.pins.is_empty()
+                    && lib.pins.iter().all(|pin| {
+                        let direction = transform.direction(pin.at.rotation);
+                        direction.1.abs() > direction.0.abs()
+                    })
+            });
+        if upright {
+            let line = TEXT_SIZE * LINE_HEIGHT;
+            let first = extent.centre().y.0 - 0.5 * (placed.fields.len() as f64 - 1.0) * line;
+            for (index, field) in placed.fields.iter().enumerate() {
+                let at = Xy(extent.max.x.0 + TEXT_GAP, first + index as f64 * line);
+                let mut element = self.begin(placed.item, Part::Item, Ink::Field);
+                element.text(&field.value, at, 0.0, Anchor::START, TEXT_SIZE);
+                self.push(element);
+            }
+            return;
+        }
         for (index, field) in placed.fields.iter().enumerate() {
             // The reference leads, above the body; the rest follow below it.
             let (anchor, y) = if index == 0 {
@@ -1268,7 +1329,8 @@ mod tests {
         // numbers are hidden; names are empty: the pins are lines only
         assert_eq!(pin(&elements, "1").primitives.len(), 1);
 
-        // The reference is centred above the body, the value below it.
+        // The reference and the value are beside the body, one over the
+        // other: the pins and their wires are above and below it.
         let fields: Vec<Text> = elements
             .iter()
             .filter(|e| e.ink == Ink::Field)
@@ -1278,10 +1340,11 @@ mod tests {
             fields.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
             ["R1", "10k"]
         );
-        assert_eq!(fields[0].anchor, Anchor::ABOVE);
-        assert_eq!(fields[0].at, point(50.8, 55.88 - HALF_LINE - TEXT_GAP));
-        assert_eq!(fields[1].anchor, Anchor::BELOW);
-        assert_eq!(fields[1].at, point(50.8, 60.96 + HALF_LINE + TEXT_GAP));
+        for field in &fields {
+            assert_eq!(field.anchor, Anchor::START);
+            assert!(field.at.x.0 > 51.816, "right of the body");
+        }
+        assert!(fields[0].at.y.0 < 58.42 && fields[1].at.y.0 > 58.42);
 
         // Hidden fields are not drawn.
         let mut hidden = r.clone();
@@ -1544,7 +1607,7 @@ mod tests {
         assert_eq!(name.anchor, Anchor::ABOVE);
         sits(&name, 10.0, 7.46 - HALF_LINE - TEXT_GAP);
 
-        // without a symbol to draw: an empty body, and still the name
+        // without a symbol to draw: a plain sign, and still the name
         let mut document = Schematic::new("elecagent");
         document.items.push(Item::Label(Label::new(
             LabelKind::Power,
@@ -1554,7 +1617,9 @@ mod tests {
         )));
         let drawing = Drawing::new(&document, &[]);
         assert_eq!(drawing.elements().len(), 2);
-        assert_eq!(path(&drawing.elements()[0]).len(), 4);
+        let sign = drawing.elements()[0].bounds;
+        assert!(sign.min.y.0 < -1.0 && sign.max.y.0 < 0.5, "a supply rises: {sign:?}");
+        assert_eq!(text(&drawing.elements()[1]).text, "VDD");
     }
 
     #[test]
@@ -1819,9 +1884,9 @@ mod tests {
                 part: Part::Item
             })
         );
-        // The field is hit on its text, beside the pin's line.
+        // The field is hit on its text, beside the body and off the wire.
         assert_eq!(
-            hit(50.2, 54.5),
+            hit(53.0, 57.9),
             Some(Hit {
                 item: r.uuid,
                 part: Part::Item

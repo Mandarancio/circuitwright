@@ -1,0 +1,455 @@
+//! What is in an area: the controls its view has in the header, and the
+//! view itself.
+
+use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
+use elec_pcb::Layer;
+use elec_view3d::{DrawMode, Viewer};
+
+use super::command::Command;
+use super::editor::{self, Highlighter};
+use super::icons::{self, Icon};
+use crate::layout::View;
+use crate::nav::Nav;
+use crate::shell::Shell;
+use crate::workbench::{FileEntry, Workbench, file_name};
+use crate::{canvas, pcb, sim, theme};
+
+/// What an area remembers of each view it has shown, so that two areas can
+/// show one board from different sides.
+#[derive(Debug)]
+pub struct AreaState {
+    schematic: Nav,
+    pcb: Nav,
+    layer: Layer,
+    rats: bool,
+    heat: bool,
+    viewer: Viewer,
+}
+
+impl Default for AreaState {
+    fn default() -> Self {
+        Self {
+            schematic: Nav::default(),
+            pcb: Nav::default(),
+            layer: Layer::Fcu,
+            rats: true,
+            heat: true,
+            viewer: Viewer::default(),
+        }
+    }
+}
+
+impl AreaState {
+    /// Brings everything of `view` back on screen.
+    pub fn fit(&mut self, view: View) {
+        match view {
+            View::Schematic => self.schematic.fit(),
+            View::Pcb => self.pcb.fit(),
+            View::View3d => self.viewer.fit(),
+            _ => {}
+        }
+    }
+}
+
+/// What the views draw from and act on.
+pub struct Context<'a> {
+    pub workbench: &'a mut Workbench,
+    pub shell: Option<&'a mut Shell>,
+    pub highlighter: &'a Highlighter,
+    /// What the user asked for, done once the frame is drawn.
+    pub commands: &'a mut Vec<Command>,
+    /// The line of a file being named, when one is.
+    pub new_file: &'a mut Option<String>,
+}
+
+/// The standard views of a board, as yaw and pitch.
+const SIDES: [(&str, f32, f32); 5] = [
+    ("Corner", 0.4, 0.9),
+    ("Top", 0.0, 1.55),
+    ("Bottom", 0.0, -1.55),
+    ("Front", 0.0, 0.0),
+    ("Right", std::f32::consts::FRAC_PI_2, 0.0),
+];
+
+/// The controls of `view` in its area's header.
+pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Context) {
+    let workbench = &mut *context.workbench;
+    match view {
+        View::Editor => {
+            if let Some(path) = &workbench.open_file {
+                ui.label(file_name(path));
+                if workbench.dirty() {
+                    icons::dot(ui, theme::ACCENT).on_hover_text("Not saved (Ctrl+S)");
+                }
+            }
+        }
+        View::Files => {
+            if icons::button(ui, Icon::Add, "New file").clicked() {
+                *context.new_file = Some(String::new());
+            }
+        }
+        View::Schematic => {
+            heat_toggle(ui, state, workbench);
+            fit_button(ui, view, state);
+        }
+        View::Pcb => {
+            for (layer, name) in [(Layer::Fcu, "Top"), (Layer::Bcu, "Bottom")] {
+                if ui.selectable_label(state.layer == layer, name).clicked() {
+                    state.layer = layer;
+                }
+            }
+            ui.toggle_value(&mut state.rats, "Ratsnest")
+                .on_hover_text("Show the connections not routed yet");
+            heat_toggle(ui, state, workbench);
+            fit_button(ui, view, state);
+            if let Some(file) = workbench.pcb.file.as_deref().map(file_name) {
+                back_to_code(ui, &file, workbench);
+            }
+        }
+        View::View3d => {
+            ui.menu_button("View", |ui| {
+                for (name, yaw, pitch) in SIDES {
+                    if ui.button(name).clicked() {
+                        state.viewer.look_from(yaw, pitch);
+                        ui.close();
+                    }
+                }
+            });
+            let mut wireframe = state.viewer.mode == DrawMode::Wireframe;
+            if ui.toggle_value(&mut wireframe, "Wireframe").changed() {
+                state.viewer.mode =
+                    if wireframe { DrawMode::Wireframe } else { DrawMode::Shaded };
+            }
+            fit_button(ui, view, state);
+            if let Some(file) = workbench.view3d.file().map(str::to_owned)
+                && ui.button("Show board").on_hover_text(format!("Close {file}")).clicked() {
+                    workbench.view3d.board_changed();
+                }
+        }
+        View::Plots | View::Thermal | View::Tests => {
+            if workbench.sim.running() {
+                ui.spinner();
+            } else if ui.button("Run").on_hover_text("Run simulation and tests (F5)").clicked() {
+                context.commands.push(Command::Simulate);
+            }
+            if workbench.sim.ran && workbench.sim.outdated {
+                ui.colored_label(theme::WARN, "Older than the code");
+            }
+        }
+        View::Problems | View::Sheet => {}
+    }
+}
+
+fn fit_button(ui: &mut Ui, view: View, state: &mut AreaState) {
+    if ui.button("Fit").on_hover_text("Show everything (double click)").clicked() {
+        state.fit(view);
+    }
+}
+
+fn heat_toggle(ui: &mut Ui, state: &mut AreaState, workbench: &Workbench) {
+    if workbench.sim.thermal.is_some() {
+        ui.toggle_value(&mut state.heat, "Heat")
+            .on_hover_text("Tint the parts by their temperature");
+    }
+}
+
+fn back_to_code(ui: &mut Ui, file: &str, workbench: &mut Workbench) {
+    ui.separator();
+    ui.label(file);
+    if icons::button(ui, Icon::Close, "Close this file and show the board of the code").clicked() {
+        workbench.close_board_file();
+    }
+}
+
+/// Draws `view` over all of `ui`.
+pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Context) {
+    let rect = ui.max_rect();
+    match view {
+        View::Editor if context.workbench.open_file.is_none() => {
+            ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
+            empty(ui, rect, "No file open", "Open one from Files, or press Ctrl+N for a new one");
+        }
+        View::Editor => editor::show(ui, context.workbench, context.highlighter),
+        View::Schematic => schematic(ui, rect, state, context.workbench),
+        View::Pcb => board(ui, rect, state, context.workbench),
+        View::View3d => model(ui, rect, state, context.workbench),
+        View::Sheet => match &mut context.shell {
+            Some(shell) => crate::view::ui_inside(shell, ui),
+            None => empty(ui, rect, "No KiCad project", "Open a .kicad_pro to edit its sheet"),
+        },
+        View::Files => padded(ui, |ui| files(ui, context)),
+        View::Problems => padded(ui, |ui| problems(ui, context.workbench)),
+        View::Plots | View::Thermal | View::Tests => results(ui, rect, view, context),
+    }
+}
+
+/// Runs `add` in a scrolling body with room around it.
+fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6));
+    frame.show(ui, |ui| egui::ScrollArea::both().auto_shrink(false).show(ui, add));
+}
+
+/// What an area says when it has nothing to show, and what to do about it.
+fn empty(ui: &Ui, rect: Rect, title: &str, hint: &str) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let centre = rect.center();
+    let title_font = FontId::proportional(16.0);
+    painter.text(centre - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, title, title_font, theme::TEXT);
+    let hint = painter.layout(
+        hint.into(),
+        FontId::proportional(13.0),
+        theme::FAINT,
+        (rect.width() - 24.0).max(60.0),
+    );
+    painter.galley(centre + vec2(-hint.size().x / 2.0, 4.0), hint, theme::FAINT);
+}
+
+/// A word over a drawing, in its corner.
+fn note(ui: &Ui, rect: Rect, text: &str, colour: Color32) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let galley = painter.layout(
+        text.into(),
+        FontId::proportional(12.0),
+        colour,
+        (rect.width() - 36.0).max(40.0),
+    );
+    let at = rect.min + vec2(18.0, 12.0);
+    let plate = Rect::from_min_size(at, galley.size()).expand2(vec2(8.0, 4.0));
+    painter.rect_filled(plate, 4.0, theme::HEADER.gamma_multiply(0.92));
+    painter.galley(at, galley, colour);
+}
+
+const OLDER: &str = "Showing the last version without problems";
+
+fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, workbench: &mut Workbench) {
+    let (Some(schematic), Some(drawing)) = (&workbench.schematic, &workbench.drawing) else {
+        ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
+        if workbench.outdated() {
+            empty(ui, rect, "Nothing to draw yet", "Fix the problems in the code");
+        } else {
+            empty(ui, rect, "No schematic", "Open an .ecl file from Files");
+        }
+        return;
+    };
+    if schematic.items.is_empty() {
+        ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
+        empty(ui, rect, "An empty circuit", "Add a part in the code, such as  R1 = res \"10k\"");
+        return;
+    }
+    let scene = canvas::Scene {
+        schematic,
+        drawing,
+        thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
+        selected: workbench.selected.as_deref(),
+    };
+    let clicked = canvas::show(ui, rect, &scene, &mut state.schematic);
+    if let Some(item) = clicked {
+        let reference = item.and_then(|uuid| workbench.reference_of(&uuid));
+        workbench.select(reference);
+    }
+    if workbench.outdated() {
+        note(ui, rect, OLDER, theme::WARN);
+    }
+}
+
+fn board(ui: &mut Ui, rect: Rect, state: &mut AreaState, workbench: &mut Workbench) {
+    let Some(board) = &workbench.pcb.board else {
+        ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
+        match &workbench.pcb.load_error {
+            Some(error) => empty(ui, rect, "The board did not load", error),
+            None => empty(
+                ui,
+                rect,
+                "No board",
+                "Add a board block to the code, or open a .kicad_pcb from Files",
+            ),
+        }
+        return;
+    };
+    let scene = pcb::Scene {
+        board,
+        layer: state.layer,
+        rats: if state.rats { &workbench.pcb.rats } else { &[] },
+        thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
+        selected: workbench.selected.as_deref(),
+        body: workbench.pcb.file.is_none(),
+    };
+    if let Some(reference) = pcb::show(ui, rect, &scene, &mut state.pcb) {
+        workbench.select(reference);
+    }
+    if workbench.outdated() && workbench.pcb.file.is_none() {
+        note(ui, rect, OLDER, theme::WARN);
+    }
+}
+
+fn model(ui: &mut Ui, rect: Rect, state: &mut AreaState, workbench: &Workbench) {
+    let view3d = &workbench.view3d;
+    match view3d.model() {
+        Some(model) => {
+            state.viewer.set_model(model);
+            state.viewer.show(ui, rect);
+            if let Some(error) = view3d.error() {
+                note(ui, rect, error, theme::BAD);
+            }
+        }
+        None => {
+            ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
+            match view3d.error() {
+                _ if view3d.updating() && workbench.pcb.board.is_some() => {
+                    empty(ui, rect, "Building the 3D model", "This takes a second or two");
+                }
+                Some(error) => empty(ui, rect, "No 3D model", error),
+                None => empty(ui, rect, "No board", "The 3D model follows the board"),
+            }
+        }
+    }
+    if view3d.updating() && workbench.pcb.board.is_some() {
+        let size = vec2(16.0, 16.0);
+        let at = Rect::from_min_size(pos2(rect.right() - 26.0, rect.top() + 10.0), size);
+        egui::Spinner::new().size(16.0).paint_at(ui, at);
+    }
+}
+
+fn results(ui: &mut Ui, rect: Rect, view: View, context: &mut Context) {
+    let workbench = &mut *context.workbench;
+    if !workbench.sim.ran {
+        let title = if workbench.sim.running() { "Running" } else { "Not run yet" };
+        empty(ui, rect, title, "Press F5 to run the simulation and the tests");
+        return;
+    }
+    let mut picked = None;
+    padded(ui, |ui| {
+        if let Some(error) = &workbench.sim.error {
+            ui.colored_label(theme::BAD, error);
+            ui.add_space(4.0);
+        }
+        match view {
+            View::Plots => match &mut workbench.sim.plot {
+                Some(plot) if !plot.series.is_empty() => sim::plot_ui(ui, plot),
+                Some(_) => {}
+                None => {
+                    ui.weak("The code has no simulate block, so there is nothing to plot.");
+                }
+            },
+            View::Thermal => {
+                if let Some(report) = &workbench.sim.thermal {
+                    picked = sim::thermal_ui(ui, report, workbench.selected.as_deref());
+                }
+            }
+            _ if workbench.sim.outcomes.is_empty() => {
+                ui.weak("The code has no test blocks.");
+            }
+            _ => sim::tests_ui(ui, &workbench.sim.outcomes),
+        }
+    });
+    if picked.is_some() {
+        workbench.select(picked);
+    }
+}
+
+fn problems(ui: &mut Ui, workbench: &mut Workbench) {
+    if workbench.diagnostics.is_empty() && workbench.pcb.violations.is_empty() {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+            let icon = Icon::View(View::Tests);
+            icons::paint(ui.painter(), rect.center(), 11.0, icon, theme::GOOD);
+            ui.weak("No problems");
+        });
+        return;
+    }
+    let mut goal = None;
+    for problem in workbench.sorted_diagnostics() {
+        let colour = match problem.severity {
+            elec_lang::Severity::Error => theme::BAD,
+            elec_lang::Severity::Warning => theme::WARN,
+        };
+        let start = problem.span.start.min(workbench.buffer.len());
+        let (line, column) = workbench.line_map.line_col(start);
+        ui.horizontal(|ui| {
+            icons::dot(ui, colour);
+            ui.monospace(RichText::new(format!("{line}:{column}")).color(theme::FAINT));
+            if ui.selectable_label(false, &problem.message).clicked() {
+                goal = Some(line - 1);
+            }
+        });
+    }
+    for violation in &workbench.pcb.violations {
+        ui.horizontal(|ui| {
+            icons::dot(ui, theme::WARN);
+            ui.weak("Board");
+            ui.label(violation);
+        });
+    }
+    if let Some(line) = goal {
+        workbench.scroll_to_line(line);
+    }
+}
+
+fn files(ui: &mut Ui, context: &mut Context) {
+    if let Some(name) = context.new_file {
+        let field = egui::TextEdit::singleline(name).hint_text("name.ecl");
+        let response = ui.add(field.desired_width(160.0));
+        if response.lost_focus() {
+            let name = context.new_file.take().unwrap_or_default();
+            if ui.input(|input| input.key_pressed(egui::Key::Enter)) && !name.is_empty() {
+                context.workbench.create_file(&name);
+            }
+        } else {
+            response.request_focus();
+        }
+    }
+    let tree = std::mem::take(&mut context.workbench.tree);
+    let mut open = None;
+    for entry in &tree {
+        file_entry(ui, entry, context.workbench, &mut open);
+    }
+    if tree.is_empty() {
+        ui.weak("No files yet");
+    }
+    // Opening may read the tree again, which then is the one to keep.
+    context.workbench.tree = tree;
+    if let Some(path) = open {
+        let view = match path.extension().and_then(|e| e.to_str()) {
+            Some("kicad_pcb") => View::Pcb,
+            Some("glb") => View::View3d,
+            _ => View::Editor,
+        };
+        // The project's own sheet has an editor better than its text.
+        let is_sheet = path.extension().is_some_and(|extension| extension == "kicad_sch")
+            && path.with_extension("kicad_pro").exists();
+        if is_sheet && context.shell.is_some() {
+            context.commands.push(Command::Show(View::Sheet));
+        } else {
+            context.workbench.open_path(path);
+            context.commands.push(Command::Show(view));
+        }
+    }
+}
+
+fn file_entry(
+    ui: &mut Ui,
+    entry: &FileEntry,
+    workbench: &Workbench,
+    open: &mut Option<std::path::PathBuf>,
+) {
+    let name = file_name(&entry.path);
+    if entry.is_dir {
+        ui.collapsing(name, |ui| {
+            for child in &entry.children {
+                file_entry(ui, child, workbench, open);
+            }
+        });
+        return;
+    }
+    let shown = [&workbench.open_file, &workbench.pcb.file]
+        .into_iter()
+        .any(|file| file.as_ref() == Some(&entry.path));
+    ui.horizontal(|ui| {
+        if ui.selectable_label(shown, name).clicked() {
+            *open = Some(entry.path.clone());
+        }
+        if workbench.is_dirty(&entry.path) {
+            icons::dot(ui, theme::ACCENT).on_hover_text("Not saved");
+        }
+    });
+}

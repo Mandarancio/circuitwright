@@ -7,59 +7,123 @@
 //! and draws them as a plot with draggable cursors.
 use std::path::PathBuf;
 use elec_thermal::{self as thermal, OpPoint, ThermalReport};
-use elec_pcb::Layer;
 
 use eframe::egui;
 use elec_lang::ast::{Analysis, AnalysisParam, ParamValue};
-use elec_sim::{ngspice, raw, series::Series, spice};
-/// A thermal estimate's status: what was run and what came of it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ThermalStatus {
-    /// The ngspice binary the op point came from, empty until a run.
-    pub ngspice: String,
-    /// The error of the last run, if it failed.
-    pub error: Option<String>,
-    /// The op point's stdout, kept so the thermal estimate can be rebuilt.
-    pub stdout: String,
+use elec_sim::{ngspice, raw, series::{Series, Unit}, spice};
+
+use crate::theme;
+/// What a simulation run gives.
+#[derive(Debug, Default)]
+struct Run {
+    plot: Option<Plot>,
+    thermal: Option<ThermalReport>,
+    outcomes: Vec<elec_doc::Outcome>,
+    error: Option<String>,
 }
 
-/// The last simulation run: its plot, and the thermal estimate derived
-/// from the same op point.
-#[derive(Debug, Clone, Default)]
+/// The last simulation run, and the one under way.
+#[derive(Debug, Default)]
 pub struct SimState {
-    /// The plot of the last run, shown in the bottom panel.
+    /// The plot of the document's analyses; `None` when it has none.
     pub plot: Option<Plot>,
-    /// The thermal estimate of the last run, shown in the Thermal tab.
+    /// The thermal estimate at the operating point.
     pub thermal: Option<ThermalReport>,
-    /// The thermal status line.
-    pub thermal_status: ThermalStatus,
-    /// Whether the thermal table is shown in the bottom panel.
-    pub thermal_shown: bool,
-    /// The outcomes of the last `test` check run, shown in the Tests tab.
-    pub test_outcomes: Vec<elec_doc::Outcome>,
-    /// Whether the tests table is shown in the bottom panel.
-    pub tests_shown: bool,
+    /// The outcomes of the document's `test` blocks.
+    pub outcomes: Vec<elec_doc::Outcome>,
+    /// What went wrong in the last run.
+    pub error: Option<String>,
+    /// Whether there has been a run.
+    pub ran: bool,
+    /// Whether the circuit has changed since the last run.
+    pub outdated: bool,
+    job: Option<std::sync::mpsc::Receiver<Run>>,
 }
 
-/// The PCB view's state: the board under the view, its viewport, the
-/// active copper layer, and a flag the canvas sets when the pane is
-/// resized and the view should re-fit.
+impl SimState {
+    /// Starts a run in the background, in place of any under way.
+    pub fn start(
+        &mut self,
+        lowered: elec_doc::Lowered,
+        analyses: Vec<Analysis>,
+        ngspice_exe: String,
+    ) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The window may be gone by now.
+            let _ = sender.send(run_all(&lowered, &analyses, &ngspice_exe));
+        });
+        self.job = Some(receiver);
+        self.outdated = false;
+    }
+
+    /// Whether a run is under way.
+    pub fn running(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Takes the results of a finished run. Returns whether one is still
+    /// under way.
+    pub fn poll(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(job) = &self.job else {
+            return false;
+        };
+        let run = match job.try_recv() {
+            Ok(run) => run,
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => {
+                Run { error: Some("the simulation stopped unexpectedly".into()), ..Run::default() }
+            }
+        };
+        self.job = None;
+        self.ran = true;
+        self.plot = run.plot;
+        self.thermal = run.thermal;
+        self.outcomes = run.outcomes;
+        self.error = run.error;
+        false
+    }
+}
+
+/// The analyses, the thermal estimate and the tests of one document.
+fn run_all(lowered: &elec_doc::Lowered, analyses: &[Analysis], ngspice_exe: &str) -> Run {
+    let schematic = &lowered.schematic;
+    let plot = (!analyses.is_empty()).then(|| run(schematic, analyses, ngspice_exe));
+    // An `op` among the analyses has printed the operating point already.
+    let op = plot
+        .as_ref()
+        .map(|plot| plot.op.clone())
+        .filter(|op| !op.voltages.is_empty())
+        .or_else(|| run_op(schematic, ngspice_exe).0);
+    let error = match (&plot, &op) {
+        (Some(plot), _) if plot.result.error.is_some() => plot.result.error.clone(),
+        (_, None) => Some(format!("{ngspice_exe} gave no operating point")),
+        _ => None,
+    };
+    Run {
+        thermal: op
+            .as_ref()
+            .map(|op| thermal::report(&lowered.schematic, op, thermal::AMBIENT_C)),
+        outcomes: elec_doc::tests::run(lowered, op.as_ref()),
+        plot,
+        error,
+    }
+}
+
+/// The board under the PCB views.
 #[derive(Debug, Clone, Default)]
 pub struct PcbState {
-    /// The loaded board, when a `.kicad_pcb` file is open.
+    /// The board, lowered from the code or loaded from a file.
     pub board: Option<elec_pcb::Board>,
-    /// The view's pan/zoom state, kept between frames.
-    pub viewport: crate::viewport::Viewport,
-    /// Which copper layer is on top.
-    pub layer: Layer,
-    /// Whether the view should re-fit to the board on the next frame.
-    pub refit: bool,
-    /// The ratsnest lines, recomputed when the board changes.
+    /// The `.kicad_pcb` file `board` came from; `None` for a lowered one.
+    pub file: Option<PathBuf>,
+    /// The ratsnest lines of `board`.
     pub rats: Vec<elec_pcb::Rat>,
-    /// The last load error, shown in the view's status line.
+    /// The design rules `board` breaks, in words.
+    pub violations: Vec<String>,
+    /// Why the last file did not load.
     pub load_error: Option<String>,
-    /// The last export or load status, shown in the view's status line.
-    pub status: Option<String>,
 }
 
 /// One plotted result: the series and the raw run that produced it.
@@ -67,7 +131,9 @@ pub struct PcbState {
 pub struct Plot {
     /// The series to draw, one per traced variable.
     pub series: Vec<Series>,
-    /// The raw ngspice run, for the status line.
+    /// The operating point, when the analyses have an `op`.
+    pub op: OpPoint,
+    /// The raw ngspice run.
     pub result: ngspice::SimResult,
     /// The cursor position on the x axis, as a fraction of the range;
     /// `None` until the user drags it.
@@ -122,207 +188,319 @@ fn param_values(param: &AnalysisParam) -> Vec<String> {
         .collect()
 }
 
-/// The workdir where a run writes its circuit and raw files.
-fn workdir() -> PathBuf {
-    let dir = std::env::temp_dir().join("elecagent-sim");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+/// Runs `specs` on `schematic` with ngspice. Returns the deck, what
+/// ngspice said, and the curves of each analysis.
+fn simulate(
+    netlist: &elec_netlist::Netlist,
+    specs: &[spice::AnalysisSpec],
+    ngspice_exe: &str,
+) -> (spice::Emitted, ngspice::SimResult, Vec<Series>) {
+    let emitted = spice::emit(netlist, specs);
+    // A directory of its own: neither another window's run nor the files of
+    // the last one may be taken for this one's.
+    let workdir = std::env::temp_dir().join(format!("elecagent-sim-{}", uuid::Uuid::new_v4()));
+    let mut result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30);
+    let mut curves = Vec::new();
+    for (index, spec) in specs.iter().enumerate() {
+        let path = workdir.join(spice::raw_name(index));
+        if spec.kind == "op" || !path.exists() {
+            continue;
+        }
+        match raw::parse(&path) {
+            Ok(series) => curves.extend(series),
+            Err(error) => result.error = Some(error),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&workdir);
+    // ngspice ends well even when an analysis failed.
+    let wanted = specs.iter().any(|spec| spec.kind != "op");
+    if wanted && curves.is_empty() && result.error.is_none() {
+        let said = result.stderr.lines().chain(result.stdout.lines());
+        let reason = said.into_iter().find(|line| line.to_lowercase().contains("error"));
+        result.error = Some(match reason {
+            Some(reason) => format!("ngspice: {}", reason.trim()),
+            None => "none of the analyses gave a result".into(),
+        });
+    }
+    (emitted, result, curves)
+}
+
+/// How a net is called to the user: by its name, or, having none, by a pin
+/// on it.
+fn net_label(netlist: &elec_netlist::Netlist, name: &str) -> String {
+    let net = netlist.nets.iter().find(|net| net.name == name);
+    // A net nobody named is called by a UUID.
+    match net.and_then(|net| net.pins.first()) {
+        Some(pin) if uuid::Uuid::try_parse(name).is_ok() => {
+            let symbol = netlist.symbols.iter().find(|symbol| symbol.uuid == pin.symbol);
+            let reference = symbol.map(elec_thermal::reference_of).unwrap_or_default();
+            format!("{reference}.{}", pin.number)
+        }
+        _ => name.to_string(),
+    }
 }
 
 /// Run the analyses against `schematic`: resolve the netlist, emit SPICE,
-/// run ngspice, and parse the raw. Never returns `None`: a missing
-/// schematic or a failed run becomes a plot whose status line names the
-/// problem.
+/// run ngspice, and take in its results under the schematic's names. What
+/// went wrong is in the plot's result.
 pub fn run(
-    schematic: Option<&elec_core::schematic::Schematic>,
+    schematic: &elec_core::schematic::Schematic,
     analyses: &[Analysis],
     ngspice_exe: &str,
 ) -> Plot {
-    let Some(schematic) = schematic else {
-        return Plot {
-            series: Vec::new(),
-            result: ngspice::SimResult {
-                ok: false,
-                stdout: String::new(),
-                stderr: String::new(),
-                raw: None,
-                error: Some("no schematic to simulate".into()),
-            },
-            cursor: None,
-        };
-    };
     let specs: Vec<spice::AnalysisSpec> = analyses.iter().map(analysis_to_spec).collect();
     let library = elec_kicad::seed_symbols::prefixed_symbols();
     let netlist = elec_netlist::resolve(schematic, &library);
-    let emitted = spice::emit(&netlist, &specs);
-    let workdir = workdir();
-    let result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30);
-    let series = match &result.raw {
-        Some(path) => raw::parse(path).unwrap_or_default(),
-        // An `op` analysis writes no raw: its data lands on stdout as
-        // `v(<node>) = <value>` lines. Parse those into single-point series.
-        None => op_series(&result.stdout),
-    };
-    Plot { series, result, cursor: None }
+    let (emitted, result, curves) = simulate(&netlist, &specs, ngspice_exe);
+    let op = emitted.op_point(&result.stdout);
+
+    let mut series = Vec::new();
+    for (name, value) in &op.voltages {
+        let net = name.trim_start_matches("v(").trim_end_matches(')');
+        if net == "GND" {
+            continue;
+        }
+        let mut one = Series::new(format!("v({})", net_label(&netlist, net)), Unit::Volts);
+        one.push(0.0, *value);
+        series.push(one);
+    }
+    for mut curve in curves {
+        let node = curve.name.strip_prefix("v(").and_then(|name| name.strip_suffix(')'));
+        let source = curve.name.strip_prefix("i(").and_then(|name| name.strip_suffix(')'));
+        if let Some(node) = node {
+            let net = emitted.nodes.iter().find(|(_, n)| n.as_str() == node);
+            let Some((net, _)) = net else { continue };
+            curve.name = format!("v({})", net_label(&netlist, net));
+        } else if let Some(source) = source {
+            let supply = emitted.sources.iter().find(|(_, name)| name.eq_ignore_ascii_case(source));
+            let Some((_, name)) = supply else { continue };
+            curve.name = format!("i({})", name.trim_start_matches("V_"));
+        }
+        series.push(curve);
+    }
+    Plot { series, op, result, cursor: None }
 }
 
-/// Run an `op` analysis for the thermal estimate: the schematic is
-/// resolved to a netlist, a `DC 5`-style op deck is emitted, and ngspice
-/// prints every node voltage and device current. Returns the op point
-/// plus the raw stdout, so the thermal estimate can be rebuilt without a
-/// second run.
+/// The operating point of `schematic`, and all ngspice said.
 pub fn run_op(
-    schematic: Option<&elec_core::schematic::Schematic>,
+    schematic: &elec_core::schematic::Schematic,
     ngspice_exe: &str,
 ) -> (Option<OpPoint>, String) {
-    let Some(schematic) = schematic else {
-        return (None, String::new());
-    };
     let netlist = elec_netlist::resolve(schematic, &elec_kicad::seed_symbols::prefixed_symbols());
-    // The emitter needs an analysis spec; `op` writes no raw, so a bare
-    // `op` deck is all that is required.
-    let specs = vec![spice::AnalysisSpec {
-        kind: "op".into(),
-        params: Vec::new(),
-    }];
-    let emitted = spice::emit(&netlist, &specs);
-    let workdir = workdir();
-    let result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30);
-    let stdout = result.stdout.clone();
-    let point = thermal::parse_op(&stdout);
-    if point.voltages.is_empty() && point.currents.is_empty() {
-        (None, stdout)
-    } else {
-        (Some(point), stdout)
-    }
+    let specs = [spice::AnalysisSpec::new("op")];
+    let (emitted, result, _) = simulate(&netlist, &specs, ngspice_exe);
+    let point = emitted.op_point(&result.stdout);
+    ((!point.voltages.is_empty()).then_some(point), result.stdout)
 }
 
-/// The single-point voltage series of an `op` run, parsed from ngspice's
-/// `print all` output. Node voltages arrive either as `v(<node>) = <value>`
-/// (vector form) or as a bare `<node> = <value>` (the `save all` +
-/// `print all` form); both parse to one `v(<node>)` series each.
-fn op_series(stdout: &str) -> Vec<Series> {
-    let mut series = Vec::new();
-    for line in stdout.lines() {
-        let line = line.trim();
-        let (node, rest) = match line.strip_prefix("v(") {
-            Some(rest) => match rest.find(')') {
-                Some(close) => (&rest[..close], rest[close + 1..].trim()),
-                None => continue,
-            },
-            None => {
-                // Bare `n1 = 5.0` form: node is the text before `=`.
-                let Some(eq) = line.find('=') else {
-                    continue;
-                };
-                let name = line[..eq].trim();
-                // Skip simulation parameters and branch currents.
-                if name.contains('#')
-                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    || name.is_empty()
-                {
-                    continue;
-                }
-                (name, line[eq + 1..].trim())
-            }
-        };
-        let value_text = rest.strip_prefix('=').unwrap_or(rest).trim();
-        let Ok(value) = value_text.split_whitespace().next().unwrap_or("").parse::<f64>() else {
-            continue;
-        };
-        let mut s = Series::new(format!("v({node})"), elec_sim::series::Unit::Volts);
-        s.push(0.0, value);
-        series.push(s);
-    }
-    series
-}
+/// The curves' colours, in turn.
+const CURVES: [egui::Color32; 6] = [
+    egui::Color32::from_rgb(86, 170, 255),
+    egui::Color32::from_rgb(255, 152, 92),
+    egui::Color32::from_rgb(112, 208, 132),
+    egui::Color32::from_rgb(222, 132, 224),
+    egui::Color32::from_rgb(236, 200, 92),
+    egui::Color32::from_rgb(96, 210, 210),
+];
 
-/// Draw the plot pane: one polyline per series, an axis frame, and a
-/// cursor the user can drag along the x axis. The cursor is persistent —
-/// it lives in `plot.cursor` and keeps its value between frames.
+/// Draws the results of a run: single values as a table, curves as charts
+/// that share a cursor. The cursor follows the pointer; a click leaves it
+/// where it is, another click over it takes it away.
 pub fn plot_ui(ui: &mut egui::Ui, plot: &mut Plot) {
-    let Some(first) = plot.series.first() else {
-        ui.label("No simulation data.");
-        return;
-    };
-    if plot.series.iter().skip(1).any(|s| s.len() != first.len()) {
-        ui.label("Series lengths differ; cannot align cursors.");
+    let values: Vec<&Series> = plot.series.iter().filter(|s| s.len() == 1).collect();
+    if !values.is_empty() {
+        egui::Grid::new("values").num_columns(2).striped(true).spacing([24.0, 6.0]).show(
+            ui,
+            |ui| {
+                for series in values {
+                    ui.monospace(&series.name);
+                    ui.monospace(quantity(series.y[0], series.unit.suffix()));
+                    ui.end_row();
+                }
+            },
+        );
+    }
+    let curves: Vec<(usize, &Series)> =
+        plot.series.iter().enumerate().filter(|(_, s)| s.len() > 1).collect();
+    if curves.is_empty() {
         return;
     }
-    let (x_min, x_max) = first.x.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| {
-        (lo.min(*v), hi.max(*v))
+    let row = ui.spacing().item_spacing.y + 20.0;
+    let room = ui.available_height() / curves.len() as f32 - row;
+    let mut cursor = plot.cursor;
+    for (index, series) in curves {
+        chart(ui, series, CURVES[index % CURVES.len()], room.max(110.0), &mut cursor);
+    }
+    plot.cursor = cursor;
+}
+
+/// The room left of a chart for the numbers of its scale.
+const SCALE_ROOM: f32 = 62.0;
+
+fn chart(
+    ui: &mut egui::Ui,
+    series: &Series,
+    colour: egui::Color32,
+    height: f32,
+    pinned: &mut Option<f64>,
+) {
+    let scale = Scale::of(&series.x);
+    let (low, high) = range(&series.y);
+    let unit = series.unit.suffix();
+
+    let title = ui.horizontal(|ui| {
+        ui.colored_label(colour, egui::RichText::new(&series.name).strong());
+        ui.label("")
     });
-    let y_min = plot.series.iter().flat_map(|s| &s.y).cloned().fold(f64::MAX, f64::min);
-    let y_max = plot.series.iter().flat_map(|s| &s.y).cloned().fold(f64::MIN, f64::max);
-    let (x_min, x_max, y_min, y_max) = if x_min >= x_max {
-        (x_min - 1.0, x_max + 1.0, y_min - 1.0, y_max + 1.0)
-    } else {
-        (x_min, x_max, y_min, y_max)
-    };
-
-    let colours = [
-        egui::Color32::from_rgb(80, 180, 255),
-        egui::Color32::from_rgb(255, 140, 90),
-        egui::Color32::from_rgb(120, 220, 130),
-        egui::Color32::from_rgb(220, 120, 220),
-    ];
-    for (i, s) in plot.series.iter().enumerate() {
-        let colour = colours[i % colours.len()];
-        ui.colored_label(colour, format!("{} [{}]", s.name, s.unit.suffix()));
-        // One plot area per series, its own rect and painter.
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 120.0), egui::Sense::hover());
-        let mut painter = ui.painter().clone();
-        painter.set_clip_rect(rect);
-        // Axis frame.
-        painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, egui::Color32::DARK_GRAY), egui::epaint::StrokeKind::Middle);
-        // One polyline per series, scaled into the rect.
-        if s.len() > 1 {
-            let w = rect.width() as f64;
-            let h = rect.height() as f64;
-            let points: Vec<egui::Pos2> = s
-                .x
-                .iter()
-                .zip(s.y.iter())
-                .map(|(x, y)| {
-                    let px = rect.left() + ((x - x_min) / (x_max - x_min) * w) as f32;
-                    let py = rect.bottom() - ((y - y_min) / (y_max - y_min) * h) as f32;
-                    egui::pos2(px, py)
-                })
-                .collect();
-            painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, colour)));
-        }
-        // The cursor line, drawn on every series rect at its fraction.
-        if let Some(frac) = plot.cursor {
-            let cx = rect.left() + frac as f32 * rect.width();
-            painter.add(egui::Shape::line_segment(
-                [egui::pos2(cx, rect.top()), egui::pos2(cx, rect.bottom())],
-                egui::Stroke::new(1.0, egui::Color32::LIGHT_GRAY),
-            ));
-        }
-    }
-
-    // Cursor: drag a vertical line; the value at the cursor is reported
-    // for every series and persists across frames.
-    let (cursor_rect, cursor_response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 20.0),
-        egui::Sense::drag(),
+    let (outer, response) = ui
+        .allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    let rect = egui::Rect::from_min_max(
+        outer.min + egui::vec2(SCALE_ROOM, 2.0),
+        outer.max - egui::vec2(6.0, 18.0),
     );
-    if cursor_response.dragged() || cursor_response.clicked() {
-        if let Some(pointer) = cursor_response.interact_pointer_pos() {
-            let frac = ((pointer.x - cursor_rect.left()) / cursor_rect.width()).clamp(0.0, 1.0);
-            plot.cursor = Some(f64::from(frac));
+    if rect.width() < 20.0 || rect.height() < 20.0 {
+        return;
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, theme::CANVAS);
+    let small = egui::FontId::proportional(10.5);
+    for step in 0..=4 {
+        let part = step as f32 / 4.0;
+        let y = egui::lerp(rect.bottom()..=rect.top(), part);
+        let x = egui::lerp(rect.left()..=rect.right(), part);
+        let line = egui::Stroke::new(1.0, theme::GRID);
+        painter.hline(rect.x_range(), y, line);
+        painter.vline(x, rect.y_range(), line);
+        let value = low + (high - low) * f64::from(part);
+        let at = egui::pos2(rect.left() - 6.0, y);
+        let align = egui::Align2::RIGHT_CENTER;
+        painter.text(at, align, quantity(value, unit), small.clone(), theme::FAINT);
+        let align = match step {
+            0 => egui::Align2::LEFT_TOP,
+            4 => egui::Align2::RIGHT_TOP,
+            _ => egui::Align2::CENTER_TOP,
+        };
+        let at = egui::pos2(x, rect.bottom() + 4.0);
+        let value = scale.value(f64::from(part));
+        painter.text(at, align, quantity(value, ""), small.clone(), theme::FAINT);
+    }
+    let points = series.x.iter().zip(&series.y).filter(|(_, y)| y.is_finite()).map(|(x, y)| {
+        egui::pos2(
+            egui::lerp(rect.left()..=rect.right(), scale.part(*x) as f32),
+            egui::lerp(rect.bottom()..=rect.top(), ((y - low) / (high - low)) as f32),
+        )
+    });
+    let line = egui::Shape::line(points.collect(), egui::Stroke::new(1.6, colour));
+    painter.with_clip_rect(rect).add(line);
+
+    let under_pointer = response
+        .hover_pos()
+        .map(|at| f64::from(((at.x - rect.left()) / rect.width()).clamp(0.0, 1.0)));
+    if response.clicked() {
+        *pinned = match (*pinned, under_pointer) {
+            (Some(old), Some(new)) if (old - new).abs() < 0.01 => None,
+            (_, new) => new,
+        };
+    }
+    if let Some(part) = under_pointer.or(*pinned) {
+        let x = egui::lerp(rect.left()..=rect.right(), part as f32);
+        painter.vline(x, rect.y_range(), egui::Stroke::new(1.0, theme::TEXT));
+        let at = scale.value(part);
+        let value = interp(&series.x, &series.y, at);
+        let y = egui::lerp(rect.bottom()..=rect.top(), ((value - low) / (high - low)) as f32);
+        painter.circle_filled(egui::pos2(x, y), 3.0, colour);
+        painter.text(
+            title.inner.rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            format!("{}   at {}", quantity(value, unit), quantity(at, "")),
+            egui::FontId::monospace(12.0),
+            theme::TEXT,
+        );
+    }
+}
+
+/// The least and the greatest of `values`, with some room when they are
+/// one and the same.
+fn range(values: &[f64]) -> (f64, f64) {
+    let (low, high) = values
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| (low.min(*v), high.max(*v)));
+    if low > high {
+        (0.0, 1.0)
+    } else if high - low <= 1e-9 * high.abs().max(1e-12) {
+        let room = (high.abs() * 0.1).max(1e-12);
+        (low - room, high + room)
+    } else {
+        (low, high)
+    }
+}
+
+/// How x values spread over a chart: evenly, or by decades for a sweep over
+/// many of them, as an `ac` analysis is.
+struct Scale {
+    low: f64,
+    high: f64,
+    decades: bool,
+}
+
+impl Scale {
+    fn of(xs: &[f64]) -> Self {
+        let (low, high) = range(xs);
+        // A sweep by decades has its middle point near the geometric mean,
+        // far below the arithmetic one.
+        let middle = xs[xs.len() / 2];
+        let decades = low > 0.0 && high / low >= 100.0 && middle < (low + high) / 8.0;
+        Self { low, high, decades }
+    }
+
+    /// The share of the way along the chart `x` is at.
+    fn part(&self, x: f64) -> f64 {
+        if self.decades {
+            (x / self.low).ln() / (self.high / self.low).ln()
+        } else {
+            (x - self.low) / (self.high - self.low)
         }
     }
-    if let Some(frac) = plot.cursor {
-        let value = x_min + frac * (x_max - x_min);
-        let readouts: Vec<String> = plot
-            .series
-            .iter()
-            .map(|s| format!("{} = {:.4}", s.name, interp(&s.x, &s.y, value)))
-            .collect();
-        ui.label(format!("x = {value:.4} — {}", readouts.join(", ")));
+
+    /// The x at `part` of the way.
+    fn value(&self, part: f64) -> f64 {
+        if self.decades {
+            self.low * (self.high / self.low).powf(part)
+        } else {
+            self.low + part * (self.high - self.low)
+        }
     }
+}
+
+/// A value as engineers write it: `3.333 mV`.
+pub fn quantity(value: f64, unit: &str) -> String {
+    const PREFIXES: [(f64, &str); 9] = [
+        (1e9, "G"),
+        (1e6, "M"),
+        (1e3, "k"),
+        (1.0, ""),
+        (1e-3, "m"),
+        (1e-6, "µ"),
+        (1e-9, "n"),
+        (1e-12, "p"),
+        (1e-15, "f"),
+    ];
+    if !value.is_finite() {
+        return "—".into();
+    }
+    let size = value.abs();
+    let Some((scale, prefix)) = PREFIXES.into_iter().find(|(scale, _)| size >= scale * 0.99995)
+    else {
+        return format!("0 {unit}").trim_end().into();
+    };
+    let scaled = value / scale;
+    let digits = if scaled.abs() >= 99.995 { 1 } else if scaled.abs() >= 9.9995 { 2 } else { 3 };
+    let mut number = format!("{scaled:.digits$}");
+    if number.contains('.') {
+        number.truncate(number.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    format!("{number} {prefix}{unit}").trim_end().into()
 }
 
 /// Linear interpolation of `ys` at `x` inside `[xs[0], xs[last]]`; the
@@ -338,69 +516,74 @@ fn interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     }
 }
 
-/// The plot pane's status line: what ran and whether it succeeded.
-pub fn status_line(plot: &Plot) -> String {
-    match &plot.result.error {
-        Some(error) => format!("ngspice error: {error}"),
-        None => format!("ngspice ok — {} series", plot.series.len()),
-    }
-}
-
-/// The thermal pane: a table of every part's dissipation and estimated
-/// junction temperature, hottest first, with a colour swatch per row.
-/// This is the port of the python `thermal_estimate` table.
-pub fn thermal_ui(ui: &mut egui::Ui, report: Option<&ThermalReport>) {
-    ui.heading("Thermal");
-    if let Some(report) = report {
-        ui.label(format!(
-            "Ambient {:.0} °C · max Tj {:.1} °C · {} parts",
-            report.ambient_c,
-            report.max_tj_c,
-            report.parts.len()
-        ));
-        ui.separator();
+/// The thermal table: every part's dissipation and junction temperature,
+/// hottest first. Returns the part clicked.
+pub fn thermal_ui(
+    ui: &mut egui::Ui,
+    report: &ThermalReport,
+    selected: Option<&str>,
+) -> Option<String> {
+    let mut clicked = None;
+    ui.weak(format!(
+        "Ambient {:.0} °C, hottest junction {:.1} °C",
+        report.ambient_c, report.max_tj_c
+    ));
+    ui.add_space(4.0);
+    let grid = egui::Grid::new("thermal").num_columns(4).striped(true).spacing([20.0, 6.0]);
+    grid.show(ui, |ui| {
+        for title in ["Part", "Power", "θJA", "Junction"] {
+            ui.weak(title);
+        }
+        ui.end_row();
         for part in &report.parts {
             let colour = report.colour_for(part);
-            let (r, g, b) = (colour.r, colour.g, colour.b);
+            let picked = selected == Some(part.reference.as_str());
+            if ui.selectable_label(picked, &part.reference).clicked() {
+                clicked = Some(part.reference.clone());
+            }
+            ui.monospace(quantity(part.power_w, "W"));
+            ui.monospace(format!("{:.0} °C/W", part.theta_ja));
             ui.horizontal(|ui| {
-                // The heat swatch: a filled square in the part's colour.
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
-                ui.label(&part.reference);
-                ui.label(format!("{:.3} mW", part.power_w * 1000.0));
-                ui.label(format!("θJA {:.0} °C/W", part.theta_ja));
-                ui.label(format!("Tj {:.1} °C", part.tj_c));
+                let (swatch, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                let colour = egui::Color32::from_rgb(colour.r, colour.g, colour.b);
+                ui.painter().rect_filled(swatch, 2.0, colour);
+                ui.monospace(format!("{:.1} °C", part.tj_c));
             });
+            ui.end_row();
         }
-    } else {
-        ui.label("Run a simulation to estimate thermal behaviour.");
-    }
+    });
+    clicked
 }
 
-/// The tests pane: one row per `test` block in the project, colour-coded
-/// by verdict: pass, fail, or skipped.
+/// The outcome of every `test` block.
 pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[elec_doc::Outcome]) {
-    ui.heading("Tests");
-    if outcomes.is_empty() {
-        ui.label("No test blocks found in the project.");
-        return;
-    }
-    let passed = outcomes.iter().filter(|o| matches!(o.result, elec_doc::TestResult::Pass(_))).count();
-    let failed = outcomes.iter().filter(|o| matches!(o.result, elec_doc::TestResult::Fail { .. })).count();
+    use elec_doc::TestResult;
+    let count =
+        |wanted: fn(&TestResult) -> bool| outcomes.iter().filter(|o| wanted(&o.result)).count();
+    let passed = count(|r| matches!(r, TestResult::Pass(_)));
+    let failed = count(|r| matches!(r, TestResult::Fail { .. }));
     let skipped = outcomes.len() - passed - failed;
-    ui.label(format!("{} passed · {} failed · {} skipped", passed, failed, skipped));
-    ui.separator();
-    for outcome in outcomes {
-        let (colour, label) = match &outcome.result {
-            elec_doc::TestResult::Pass(got) => (egui::Color32::LIGHT_GREEN, format!("PASS ({got})")),
-            elec_doc::TestResult::Fail { expected, got, tolerance } => {
-                let tol = tolerance.map(|t| format!(" ±{:.1}%", t * 100.0)).unwrap_or_default();
-                (egui::Color32::LIGHT_RED, format!("FAIL (expected {expected}{tol}, got {got})"))
-            }
-            elec_doc::TestResult::Skipped(reason) => (egui::Color32::LIGHT_GRAY, format!("SKIPPED: {reason}")),
-        };
-        ui.colored_label(colour, format!("{}: {}", outcome.name, label));
-    }
+    ui.weak(format!("{passed} passed, {failed} failed, {skipped} skipped"));
+    ui.add_space(4.0);
+    let grid = egui::Grid::new("tests").num_columns(3).striped(true).spacing([20.0, 6.0]);
+    grid.show(ui, |ui| {
+        for outcome in outcomes {
+            let (colour, verdict, detail) = match &outcome.result {
+                TestResult::Pass(got) => (theme::GOOD, "Pass", format!("{got}")),
+                TestResult::Fail { expected, got, tolerance } => {
+                    let within =
+                        tolerance.map(|t| format!(" ±{:.1}%", t * 100.0)).unwrap_or_default();
+                    (theme::BAD, "Fail", format!("expected {expected}{within}, got {got}"))
+                }
+                TestResult::Skipped(reason) => (theme::FAINT, "Skipped", reason.clone()),
+            };
+            ui.colored_label(colour, verdict);
+            ui.label(&outcome.name);
+            ui.weak(detail);
+            ui.end_row();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -461,18 +644,137 @@ mod tests {
         let (doc, diags, _) = elec_lang::parse(text);
         assert!(diags.is_empty(), "fixture must parse: {diags:?}");
         let lowered = elec_doc::lower(&doc).expect("must lower");
-        let plot = run(Some(&lowered.schematic), &analyses_of(&doc), "ngspice-47");
+        let plot = run(&lowered.schematic, &analyses_of(&doc), "ngspice-47");
         assert!(plot.result.ok, "divider must simulate: {:?}", plot.result.error);
-        // v(n2) is the divider midpoint.
         let mid = plot
             .series
             .iter()
-            .find(|s| s.name.contains("n2"))
+            .find(|s| s.name == "v(R1.2)")
             .expect("midpoint series");
         assert!(
             (mid.y[0] - 3.33).abs() < 0.01,
             "divider midpoint must be 3.33V, got {}",
             mid.y[0]
         );
+    }
+
+    /// What a run of `code` gives, with the real ngspice.
+    fn ran(code: &str) -> Run {
+        let (document, problems, _) = elec_lang::parse(code);
+        assert!(problems.is_empty(), "{problems:?}");
+        let lowered = elec_doc::lower(&document).expect("lowers");
+        run_all(&lowered, &analyses_of(&document), "ngspice")
+    }
+
+    const FILTER: &str = "V3 = rail(\"V3\", 3.3V)
+GND = gnd()
+R1 = res \"1k\"
+C1 = cap \"1u\"
+R2 = res \"100\"
+D1 = led \"red\"
+V3 -- R1.pin1
+R1.pin2 -- C1.pin1
+C1.pin2 -- GND
+V3 -- R2.pin1
+R2.pin2 -- D1.A
+D1.K -- GND
+net out { R1.pin2 }
+project \"p\" { simulate { ANALYSIS } }
+";
+
+    fn curve<'a>(run: &'a Run, name: &str) -> &'a Series {
+        let plot = run.plot.as_ref().expect("a plot");
+        let names: Vec<&String> = plot.series.iter().map(|s| &s.name).collect();
+        let found = plot.series.iter().find(|s| s.name == name);
+        found.unwrap_or_else(|| panic!("no {name} in {names:?}, {:?}", run.error))
+    }
+
+    #[test]
+    fn a_transient_gives_curves_named_as_in_the_code() {
+        let run = ran(&FILTER.replace("ANALYSIS", "analysis tran 10u 5m"));
+        assert_eq!(run.error, None);
+        let out = curve(&run, "v(out)");
+        assert!(out.len() > 50);
+        assert!((out.x.last().unwrap() - 5e-3).abs() < 1e-9);
+        assert!((out.y.last().unwrap() - 3.3).abs() < 0.01, "the supply the code states");
+    }
+
+    #[test]
+    fn a_frequency_sweep_shows_the_filter() {
+        let run = ran(&FILTER.replace("ANALYSIS", "analysis ac 10 1 100k"));
+        let out = curve(&run, "v(out)");
+        // 1k and 1u: 159 Hz.
+        let gain = |hertz: f64| {
+            let at = out.x.iter().position(|x| *x >= hertz).unwrap();
+            out.y[at]
+        };
+        assert!((gain(1.0) - 1.0).abs() < 0.01);
+        assert!(gain(15_900.0) < 0.012);
+    }
+
+    #[test]
+    fn a_supply_is_swept_by_name() {
+        let run = ran(&FILTER.replace("ANALYSIS", "analysis dc { src = V3  from = 0  to = 3  step = 1 }"));
+        assert_eq!(curve(&run, "v(V3)").y, [0.0, 1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn every_part_dissipates_what_flows_through_it() {
+        let run = ran(&FILTER.replace("ANALYSIS", "analysis op"));
+        let report = run.thermal.expect("a report");
+        let power = |name: &str| {
+            report.parts.iter().find(|part| part.reference == name).expect("listed").power_w
+        };
+        assert_eq!(power("C1"), 0.0, "a capacitor passes no direct current");
+        assert!(power("R1") < 1e-6);
+        // The rest of 3.3 V over 100 ohms, and the same current in the LED.
+        let current = (power("R2") / 100.0).sqrt();
+        assert!(current > 0.02 && current < 0.033, "{current}");
+        let forward = 3.3 - 100.0 * current;
+        assert!((power("D1") - forward * current).abs() < 1e-4, "{}", power("D1"));
+    }
+
+    #[test]
+    fn a_test_block_finds_a_net_by_its_name() {
+        let check = "test \"settles at the supply\" { node out = 3.3 tolerance = 0.01 }\n";
+        let run = ran(&(FILTER.replace("ANALYSIS", "analysis op") + check));
+        assert!(elec_doc::all_passed(&run.outcomes), "{:?}", run.outcomes);
+        assert_eq!(run.outcomes.len(), 1);
+    }
+
+    #[test]
+    fn quantities_read_as_engineers_write_them() {
+        for (value, text) in [
+            (3.33333, "3.333 V"),
+            (0.0025, "2.5 mV"),
+            (12_000.0, "12 kV"),
+            (-0.5, "-500 mV"),
+            (1.0, "1 V"),
+            (0.99999, "1 V"),
+            (100.0, "100 V"),
+            (0.0, "0 V"),
+        ] {
+            assert_eq!(quantity(value, "V"), text);
+        }
+        assert_eq!(quantity(2e-3, ""), "2 m");
+        assert_eq!(quantity(f64::NAN, "V"), "—");
+    }
+
+    #[test]
+    fn a_sweep_by_decades_is_spread_by_decades() {
+        let ac: Vec<f64> = (0..=60).map(|i| 10f64.powf(f64::from(i) / 10.0)).collect();
+        let scale = Scale::of(&ac);
+        assert!((scale.part(1e3) - 0.5).abs() < 1e-9);
+        assert!((scale.value(0.5) - 1e3).abs() < 1e-6);
+        let time: Vec<f64> = (1..=1000).map(f64::from).collect();
+        assert!((Scale::of(&time).part(500.5) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_flat_curve_still_has_a_range() {
+        let (low, high) = range(&[5.0, 5.0]);
+        assert!(low < 5.0 && high > 5.0);
+        let (low, high) = range(&[0.0, 0.0]);
+        assert!(low < high);
     }
 }

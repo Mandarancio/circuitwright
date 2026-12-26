@@ -1,125 +1,207 @@
-//! The workbench: project state, the open DSL buffer, its diagnostics, and
-//! the file tree. This is the state behind the 3-column layout in [`view`].
+//! The workbench: the open file, what it lowers to, and the files around
+//! it. This is the state every view of the window reads; [`crate::desk`]
+//! draws it.
+//!
+//! Every edit goes through [`Workbench::refresh`], which parses the buffer
+//! and, when it is sound, replaces the schematic and the board. While it is
+//! not (a line half typed), the last sound ones stay, so no view goes blank
+//! in the middle of a word.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
-use elec_core::schematic::Schematic;
+use elec_core::schematic::{Item, Schematic, SymbolInstance};
 use elec_lang::{self as lang, diagnostic::Diagnostic};
 use uuid::Uuid;
+
+use crate::drawing::Drawing;
+
+/// The narrowest track and the smallest pad a common board house makes, in
+/// millimetres.
+const MIN_TRACK: f64 = 0.1;
+const MIN_PAD: f64 = 0.15;
 
 /// One entry in the file tree.
 #[derive(Debug, Clone)]
 pub struct FileEntry {
-    /// Path relative to the project root.
+    /// Full path.
     pub path: PathBuf,
     /// Whether this is a directory.
     pub is_dir: bool,
-    /// Children, if a directory (populated lazily).
+    /// Children, if a directory.
     pub children: Vec<FileEntry>,
 }
 
-/// The workbench: everything the app needs beyond the shell.
+/// A file's text in the editor and on disk.
+#[derive(Debug, Clone, Default)]
+struct Draft {
+    buffer: String,
+    saved: String,
+}
+
+/// The state behind the window.
 #[derive(Debug)]
 pub struct Workbench {
     /// Project root directory.
     pub root: PathBuf,
     /// The file tree, built from the project root.
     pub tree: Vec<FileEntry>,
-    /// The currently open `.ecl` file, relative to root.
+    /// The file in the editor.
     pub open_file: Option<PathBuf>,
     /// The text buffer of the open file.
     pub buffer: String,
+    /// The open file's text as it is on disk.
+    saved: String,
+    /// The files edited and left without saving.
+    drafts: BTreeMap<PathBuf, Draft>,
     /// Diagnostics from the last parse of `buffer`.
     pub diagnostics: Vec<Diagnostic>,
-    /// The lowered schematic, if the buffer parsed cleanly.
+    /// The schematic of the last sound parse.
     pub schematic: Option<Schematic>,
-    /// Cursor line in the buffer (0-based).
-    pub cursor_line: usize,
-    /// The parsed DSL document: the schematic is lowered from it, and the
-    /// simulate blocks live inside its project block.
+    /// `schematic`, drawn.
+    pub drawing: Option<Arc<Drawing>>,
+    /// The document of the last parse.
     pub document: Option<lang::Document>,
-    /// Whether the file tree is expanded.
-    pub tree_open: bool,
-    /// Whether the AI chat panel is visible.
-    pub chat_open: bool,
-    /// The split ratio: 0.0 = all code, 1.0 = all view.
-    pub split_ratio: f32,
     /// Byte-offset -> line/col map for the open buffer, kept in sync with
     /// `buffer` on every parse.
     pub line_map: lang::span::LineMap,
-    /// A scroll request from the canvas: the 0-based line to scroll to,
-    /// taken by the editor on the next frame.
+    /// A 0-based line the editor should go to, taken by it on its next
+    /// frame.
     pub pending_scroll_line: Option<usize>,
-    /// The last simulation run: its plot and thermal estimate.
+    /// The part picked in one view and shown in all of them, by reference.
+    pub selected: Option<String>,
+    /// The last simulation run.
     pub sim: crate::sim::SimState,
-    /// The PCB state: the board under the PCB view, its viewport, layer,
-    /// and refit flag.
+    /// The board under the PCB views.
     pub pcb: crate::sim::PcbState,
-    /// Whether the PCB view is shown in the view pane.
-    pub pcb_view_open: bool,
+    /// The board's 3D model.
+    pub view3d: crate::view3d::View3d,
+    /// The last thing worth telling the user.
+    pub message: Option<String>,
+    /// The files the views come from and when each last changed.
+    watched: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
 impl Workbench {
-    /// Opens a project at `root`, scanning for `.ecl` files.
-    pub fn open(root: PathBuf) -> Self {
-        Self::open_with(root, &crate::settings::Settings::default())
-    }
-
-    /// Opens a project at `root` with the user's settings applied.
-    pub fn open_with(root: PathBuf, settings: &crate::settings::Settings) -> Self {
-        let tree = scan_dir(&root, 0);
-        // Find the first .ecl file to open.
-        let open_file = find_first_ecl(&tree, &root);
-        let buffer = open_file
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
-        let (diagnostics, schematic, document, line_map, _board) = parse_buffer(&buffer);
+    /// A workbench on `root` with no file open.
+    pub fn empty(root: PathBuf) -> Self {
         Self {
             root,
-            tree,
-            open_file,
-            buffer,
-            diagnostics,
-            schematic,
-            cursor_line: 0,
-            document,
-            tree_open: true,
-            chat_open: false,
-            split_ratio: settings.split_ratio,
-            line_map,
+            tree: Vec::new(),
+            open_file: None,
+            buffer: String::new(),
+            saved: String::new(),
+            drafts: BTreeMap::new(),
+            diagnostics: Vec::new(),
+            schematic: None,
+            drawing: None,
+            document: None,
+            line_map: lang::span::LineMap::new(""),
             pending_scroll_line: None,
+            selected: None,
             sim: Default::default(),
             pcb: Default::default(),
-            pcb_view_open: false,
+            view3d: Default::default(),
+            message: None,
+            watched: Vec::new(),
         }
     }
 
-    /// Sets the split ratio, clamped to [0.0, 1.0].
-    pub fn set_split_ratio(&mut self, ratio: f32) {
-        self.split_ratio = ratio.clamp(0.0, 1.0);
+    /// Opens the project at `root` on its first `.ecl` file.
+    pub fn open(root: PathBuf) -> Self {
+        let mut workbench = Self::empty(root);
+        workbench.rescan();
+        if let Some(path) = find_first_ecl(&workbench.tree) {
+            workbench.open_path(path);
+        }
+        workbench
     }
 
-    /// Re-parses the buffer and updates diagnostics, schematic and the
-    /// parsed document. When a file is open, `import`s are resolved across
-    /// the project files; a buffer with no file open parses alone.
+    /// Reads the file tree again.
+    pub fn rescan(&mut self) {
+        self.tree = scan_dir(&self.root, 0);
+    }
+
+    /// Whether the open file is one the views are made from.
+    fn open_is_ecl(&self) -> bool {
+        self.open_file.as_deref().is_none_or(|path| has_extension(path, "ecl"))
+    }
+
+    /// Parses the buffer, `import`s included, and brings the views up to
+    /// date. An unsound buffer only updates the diagnostics.
     pub fn refresh(&mut self) {
-        let (diagnostics, schematic, document, line_map, board) = match &self.open_file {
-            Some(path) => parse_project(path, &self.root),
-            None => parse_buffer(&self.buffer),
-        };
-        self.diagnostics = diagnostics;
-        self.schematic = schematic;
-        self.document = document;
-        self.line_map = line_map;
-        // A lowered `board` block is the live board; a `.kicad_pcb` file
-        // loaded earlier stays until the next `.ecl` edit.
-        if let Some(board) = board {
-            self.pcb.rats = elec_pcb::ratsnest(&board);
-            self.pcb.board = Some(board);
-            self.pcb.load_error = None;
-            self.pcb.refit = true;
+        self.line_map = lang::span::LineMap::new(&self.buffer);
+        if !self.open_is_ecl() {
+            self.diagnostics.clear();
+            self.watch(Vec::new());
+            return;
         }
+        let (document, mut diagnostics, files) = match &self.open_file {
+            Some(path) => {
+                let project = lang::project::resolve_text(path, &self.buffer, &self.root);
+                (project.document, project.diagnostics, project.files)
+            }
+            None => {
+                let (document, diagnostics, _) = lang::parse(&self.buffer);
+                (document, diagnostics, Vec::new())
+            }
+        };
+        if diagnostics.is_empty() {
+            match elec_doc::lower(&document) {
+                Ok(lowered) => self.show(lowered),
+                Err(error) => diagnostics.push(Diagnostic::error(
+                    place_of(&error, &self.buffer),
+                    error.to_string(),
+                )),
+            }
+        }
+        self.document = Some(document);
+        self.diagnostics = diagnostics;
+        self.watch(files);
+    }
+
+    /// Puts a sound document in the views.
+    fn show(&mut self, lowered: elec_doc::Lowered) {
+        let library = elec_kicad::seed_symbols::prefixed_symbols();
+        self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &library)));
+        self.schematic = Some(lowered.schematic);
+        self.sim.outdated = true;
+        match lowered.board {
+            Some(board) => self.set_board(Some(board), None),
+            // A `.kicad_pcb` opened by hand stays; a board whose block was
+            // deleted goes.
+            None if self.pcb.file.is_none() => self.set_board(None, None),
+            None => {}
+        }
+    }
+
+    fn set_board(&mut self, board: Option<elec_pcb::Board>, file: Option<PathBuf>) {
+        let changed = match (&self.pcb.board, &board) {
+            (Some(old), Some(new)) => !same_board(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed || self.pcb.file != file {
+            self.view3d.board_changed();
+        }
+        self.pcb.rats = board.as_ref().map(elec_pcb::ratsnest).unwrap_or_default();
+        self.pcb.violations = board
+            .iter()
+            .flat_map(|board| elec_pcb::run_drc(board, MIN_TRACK, MIN_PAD))
+            .flat_map(|check| check.violations)
+            .map(|violation| violation.to_string())
+            .collect();
+        self.pcb.board = board;
+        self.pcb.file = file;
+        self.pcb.load_error = None;
+    }
+
+    /// Whether the views show an older version than the buffer, because
+    /// the buffer has problems.
+    pub fn outdated(&self) -> bool {
+        !self.diagnostics.is_empty()
     }
 
     /// Sets the buffer text and refreshes.
@@ -128,75 +210,279 @@ impl Workbench {
         self.refresh();
     }
 
-    /// Opens a file from the tree.
+    /// Opens a file: a board in the PCB view, a model in the 3D view and
+    /// text in the editor. What was in the editor is kept, saved or not.
     pub fn open_path(&mut self, path: PathBuf) {
-        self.open_file = Some(path.clone());
-        self.buffer = std::fs::read_to_string(&path).unwrap_or_default();
-        self.refresh();
-        // A `.kicad_pcb` file is a board: load it into the PCB view instead
-        // of the schematic editor, and switch the view pane to it.
-        if path.extension().and_then(|e| e.to_str()) == Some("kicad_pcb") {
+        self.message = None;
+        if has_extension(&path, "kicad_pcb") {
             self.load_board(&path);
-            self.pcb_view_open = true;
+            return;
         }
-    }
-
-    /// Loads a `.kicad_pcb` file into the PCB state, or records the load
-    /// error for the view's status line.
-    pub fn load_board(&mut self, path: &Path) {
-        match std::fs::read_to_string(path) {
-            Ok(text) => match elec_pcb::load(&text) {
-                Ok(board) => {
-                    self.pcb.rats = elec_pcb::ratsnest(&board);
-                    self.pcb.board = Some(board);
-                    self.pcb.load_error = None;
-                    self.pcb.refit = true;
+        if has_extension(&path, "glb") {
+            match std::fs::read(&path) {
+                Ok(glb) => self.view3d.load_file(glb, file_name(&path)),
+                Err(error) => self.message = Some(cannot("read", &path, &error)),
+            }
+            return;
+        }
+        if self.open_file.as_ref() == Some(&path) {
+            return;
+        }
+        let draft = match self.drafts.remove(&path) {
+            Some(draft) => draft,
+            // Anything but text is refused: as an empty or mangled buffer
+            // it would be written over the file by the next save.
+            None => match std::fs::read_to_string(&path) {
+                Ok(text) => Draft { buffer: text.clone(), saved: text },
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                    self.message = Some(format!("{} is not a text file", file_name(&path)));
+                    return;
                 }
                 Err(error) => {
-                    self.pcb.load_error = Some(format!("board load failed: {error}"));
+                    self.message = Some(cannot("read", &path, &error));
+                    return;
                 }
             },
-            Err(error) => {
-                self.pcb.load_error = Some(format!("board read failed: {error}"));
-            }
+        };
+        self.stash();
+        self.buffer = draft.buffer;
+        self.saved = draft.saved;
+        let ecl = has_extension(&path, "ecl");
+        self.open_file = Some(path);
+        if ecl {
+            // Another circuit: nothing of the last one may linger if this
+            // one has problems.
+            self.schematic = None;
+            self.drawing = None;
+            self.selected = None;
+            self.set_board(None, None);
+        }
+        self.refresh();
+    }
+
+    /// Keeps the open file's unsaved text while another file is open.
+    fn stash(&mut self) {
+        if let (true, Some(path)) = (self.dirty(), self.open_file.take()) {
+            let draft = Draft {
+                buffer: std::mem::take(&mut self.buffer),
+                saved: std::mem::take(&mut self.saved),
+            };
+            self.drafts.insert(path, draft);
         }
     }
 
-    /// Saves the buffer to the open file.
+    /// Loads a `.kicad_pcb` file into the PCB views, or records why not.
+    pub fn load_board(&mut self, path: &Path) {
+        let loaded = std::fs::read_to_string(path)
+            .map_err(|error| cannot("read", path, &error))
+            .and_then(|text| {
+                elec_pcb::load(&text)
+                    .map_err(|error| format!("cannot load {}: {error}", file_name(path)))
+            });
+        match loaded {
+            Ok(board) => {
+                self.set_board(Some(board), Some(path.to_path_buf()));
+                // The file may differ in what the board model leaves out.
+                self.view3d.board_changed();
+            }
+            Err(error) => {
+                self.message = Some(error.clone());
+                self.pcb.load_error = Some(error);
+            }
+        }
+        let files = self.watched.iter().map(|watched| watched.0.clone()).collect();
+        self.watch(files);
+    }
+
+    /// Goes back from a `.kicad_pcb` opened by hand to the code's board.
+    pub fn close_board_file(&mut self) {
+        self.set_board(None, None);
+        self.refresh();
+    }
+
+    /// Keeps the 3D model up to date, called while a 3D view is on screen.
+    /// Returns how soon to call again when there is more to come.
+    pub fn update_model(&mut self) -> Option<std::time::Duration> {
+        let mut view3d = std::mem::take(&mut self.view3d);
+        let next = view3d.update(|| self.board_source());
+        self.view3d = view3d;
+        next
+    }
+
+    /// What a 3D model of the current board is built from.
+    pub fn board_source(&self) -> Option<crate::view3d::Source> {
+        use crate::view3d::Source;
+        let board = self.pcb.board.as_ref()?;
+        Some(match &self.pcb.file {
+            Some(path) => Source::File(path.clone()),
+            None => Source::Board(Box::new(board.clone())),
+        })
+    }
+
+    /// Whether the open file has unsaved changes.
+    pub fn dirty(&self) -> bool {
+        self.buffer != self.saved
+    }
+
+    /// Whether `path` has unsaved changes, open or not.
+    pub fn is_dirty(&self, path: &Path) -> bool {
+        if self.open_file.as_deref() == Some(path) {
+            self.dirty()
+        } else {
+            self.drafts.contains_key(path)
+        }
+    }
+
+    /// The files with unsaved changes.
+    pub fn unsaved(&self) -> Vec<PathBuf> {
+        let open = self.open_file.iter().filter(|_| self.dirty());
+        self.drafts.keys().chain(open).cloned().collect()
+    }
+
+    /// Saves the open file.
     pub fn save(&mut self) -> std::io::Result<()> {
-        if let Some(path) = &self.open_file {
-            std::fs::write(path, &self.buffer)?;
+        if let Some(path) = self.open_file.clone() {
+            std::fs::write(&path, &self.buffer)?;
+            self.saved = self.buffer.clone();
+            self.rewatch(&path);
         }
         Ok(())
     }
 
-    /// The 0-based line in the buffer that defines symbol `uuid`, if the
-    /// symbol came from a DSL assign. `None` when the schematic is missing,
-    /// the symbol has no source span, or the span is stale.
-    pub fn line_of_symbol(&self, uuid: &Uuid) -> Option<usize> {
-        let schematic = self.schematic.as_ref()?;
-        let symbol = schematic
-            .items
+    /// Saves every file with unsaved changes.
+    pub fn save_all(&mut self) -> std::io::Result<()> {
+        self.save()?;
+        while let Some((path, draft)) = self.drafts.first_key_value() {
+            let path = path.clone();
+            std::fs::write(&path, &draft.buffer)?;
+            self.drafts.remove(&path);
+        }
+        // An import may have been among them.
+        self.refresh();
+        Ok(())
+    }
+
+    /// Creates an empty `.ecl` file in the project and opens it.
+    pub fn create_file(&mut self, name: &str) {
+        let name = name.trim();
+        let mut path = self.root.join(name);
+        if name.is_empty() || !path.starts_with(&self.root) || name.contains("..") {
+            self.message = Some(format!("\"{name}\" is not a file name"));
+            return;
+        }
+        if path.extension().is_none() {
+            path.set_extension("ecl");
+        }
+        match std::fs::File::create_new(&path) {
+            Ok(_) => {
+                self.rescan();
+                self.open_path(path);
+            }
+            Err(error) => self.message = Some(cannot("create", &path, &error)),
+        }
+    }
+
+    fn watch(&mut self, mut files: Vec<PathBuf>) {
+        files.extend(self.open_file.clone());
+        files.extend(self.pcb.file.clone());
+        files.sort();
+        files.dedup();
+        self.watched = files.into_iter().map(|path| (path.clone(), modified(&path))).collect();
+    }
+
+    fn rewatch(&mut self, path: &Path) {
+        for watched in &mut self.watched {
+            if watched.0 == path {
+                watched.1 = modified(path);
+            }
+        }
+    }
+
+    /// Takes in what other programs have changed on disk. An open file with
+    /// unsaved changes is left alone, with a word about it. Returns whether
+    /// anything had changed.
+    pub fn check_disk(&mut self) -> bool {
+        let changed: Vec<PathBuf> = self
+            .watched
             .iter()
-            .filter_map(|item| match item {
-                elec_core::schematic::Item::Symbol(s) => Some(s),
-                _ => None,
-            })
-            .find(|s| &s.uuid == uuid)?;
-        let (start, _end) = symbol.source?;
+            .filter(|(path, seen)| modified(path) != *seen)
+            .map(|watched| watched.0.clone())
+            .collect();
+        for path in &changed {
+            self.rewatch(path);
+        }
+        if let Some(path) = changed.iter().find(|path| self.open_file.as_ref() == Some(path))
+            && let Ok(text) = std::fs::read_to_string(path) {
+                if text == self.saved {
+                    // Touched, not changed.
+                } else if self.dirty() {
+                    self.message = Some(format!(
+                        "{} changed on disk; saving will replace that version",
+                        file_name(path)
+                    ));
+                } else {
+                    self.buffer = text.clone();
+                    self.saved = text;
+                }
+            }
+        if let Some(board) = self.pcb.file.clone().filter(|board| changed.contains(board)) {
+            self.load_board(&board);
+        }
+        if changed.iter().any(|path| has_extension(path, "ecl")) {
+            self.refresh();
+        }
+        !changed.is_empty()
+    }
+
+    fn symbols(&self) -> impl Iterator<Item = &SymbolInstance> {
+        self.schematic.iter().flat_map(|schematic| &schematic.items).filter_map(|item| match item {
+            Item::Symbol(symbol) => Some(symbol),
+            _ => None,
+        })
+    }
+
+    /// The reference of symbol `uuid`.
+    pub fn reference_of(&self, uuid: &Uuid) -> Option<String> {
+        self.symbols().find(|symbol| symbol.uuid == *uuid).map(elec_thermal::reference_of)
+    }
+
+    /// Picks a part in every view, and takes the editor to its line.
+    pub fn select(&mut self, reference: Option<String>) {
+        let line = reference.as_ref().and_then(|reference| {
+            let uuid = self
+                .symbols()
+                .find(|symbol| elec_thermal::reference_of(symbol) == *reference)?
+                .uuid;
+            self.line_of_symbol(&uuid)
+        });
+        if let Some(line) = line {
+            self.scroll_to_line(line);
+        }
+        self.selected = reference;
+    }
+
+    /// The 0-based line in the buffer that defines symbol `uuid`. `None`
+    /// when the symbol comes from an imported file or its line is gone.
+    pub fn line_of_symbol(&self, uuid: &Uuid) -> Option<usize> {
+        let symbol = self.symbols().find(|symbol| symbol.uuid == *uuid)?;
+        let (start, end) = symbol.source?;
+        // The span of an imported part counts in the file it is in.
+        let text = self.buffer.get(start..end)?;
+        if !text.contains(&elec_thermal::reference_of(symbol)) {
+            return None;
+        }
         let (line, _col) = self.line_map.line_col(start);
         // line_col is 1-based; the buffer is 0-based.
         line.checked_sub(1)
     }
 
-    /// Asks the editor to scroll `line` (0-based) into view. The request is
-    /// honoured on the next frame; the canvas click sets it.
+    /// Asks the editor to scroll `line` (0-based) into view on the next
+    /// frame.
     pub fn scroll_to_line(&mut self, line: usize) {
         self.pending_scroll_line = Some(line);
     }
 
-    /// Takes the pending scroll request, if any. The caller (the editor)
-    /// clears it once the scroll has been applied.
+    /// Takes the pending scroll request, if any.
     pub fn take_scroll_line(&mut self) -> Option<usize> {
         self.pending_scroll_line.take()
     }
@@ -215,102 +501,72 @@ impl Workbench {
         diags
     }
 
-    /// The simulate analyses in the parsed document's project blocks, in
-    /// source order. Empty when the document has no `simulate` block.
-    pub fn sim_analyses(&self) -> Vec<lang::ast::Analysis> {
-        let Some(document) = &self.document else {
-            return Vec::new();
+    /// Runs the document's analyses and tests in the background.
+    pub fn simulate(&mut self, ngspice: String) {
+        let lowered = match &self.document {
+            Some(document) if self.diagnostics.is_empty() => elec_doc::lower(document).ok(),
+            _ => None,
         };
-        let mut out = Vec::new();
-        for item in &document.items {
-            if let lang::ast::Item::Project(project) = item {
-                for pitem in &project.body {
-                    // The project body is simulate blocks only.
-                    let lang::ast::ProjectItem::Sim(sim) = pitem;
-                    out.extend(sim.analyses.iter().cloned());
-                }
+        let (Some(lowered), Some(document)) = (lowered, &self.document) else {
+            self.message = Some("Fix the problems in the code before simulating".into());
+            return;
+        };
+        self.message = None;
+        self.sim.start(lowered, crate::sim::analyses_of(document), ngspice);
+    }
+}
+
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension().is_some_and(|e| e == extension)
+}
+
+/// The last part of a path, for messages.
+pub fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+fn cannot(what: &str, path: &Path, error: &std::io::Error) -> String {
+    format!("cannot {what} {}: {error}", file_name(path))
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
+}
+
+/// Where in `text` the name an error is about is used: the lowering does
+/// not say. Nowhere, for a name of another file.
+fn place_of(error: &elec_doc::LowerError, text: &str) -> lang::span::Span {
+    use elec_doc::LowerError::{BadTerm, UnknownCircuit, UnknownName, UnknownPart};
+    let name = match error {
+        UnknownName { name } | UnknownCircuit { name } => name,
+        UnknownPart { kind } => kind,
+        BadTerm { term } => term,
+    };
+    let part_of_name = |c: char| c.is_alphanumeric() || c == '_';
+    let place = text.match_indices(name.as_str()).find(|(at, _)| {
+        let before = text[..*at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(part_of_name) && !after.is_some_and(part_of_name)
+    });
+    place.map_or(lang::span::Span::new(0, 0), |(at, _)| {
+        lang::span::Span::new(at, at + name.len())
+    })
+}
+
+/// Whether two boards are the same but for the UUIDs, which lowering makes
+/// up anew every time.
+fn same_board(a: &elec_pcb::Board, b: &elec_pcb::Board) -> bool {
+    let plain = |board: &elec_pcb::Board| {
+        let mut board = board.clone();
+        for footprint in &mut board.footprints {
+            footprint.uuid.clear();
+            for pad in &mut footprint.pads {
+                pad.footprint.clear();
             }
         }
-        out
-    }
-}
-
-/// Parses `text` and returns diagnostics, the lowered schematic (if clean),
-/// the parsed document, the line map for the source, and the typed board
-/// when the document lowers one.
-fn parse_buffer(
-    text: &str,
-) -> (
-    Vec<Diagnostic>,
-    Option<Schematic>,
-    Option<lang::Document>,
-    lang::span::LineMap,
-    Option<elec_pcb::Board>,
-) {
-    let (doc, diags, lm) = lang::parse(text);
-    if !diags.is_empty() {
-        return (diags, None, Some(doc), lm, None);
-    }
-    match elec_doc::lower(&doc) {
-        Ok(lowered) => (
-            diags,
-            Some(lowered.schematic),
-            Some(doc),
-            lm,
-            lowered.board,
-        ),
-        Err(e) => (
-            vec![Diagnostic::error(
-                elec_lang::span::Span::new(0, 0),
-                format!("lowering error: {e}"),
-            )],
-            None,
-            Some(doc),
-            lm,
-            None,
-        ),
-    }
-}
-
-/// Parses the project rooted at `path` and resolves its `import`s across
-/// the project files. The buffer text is ignored: the file on disk is the
-/// source of truth for imports, while the editor keeps showing `buffer`.
-/// Returns the same shape as [`parse_buffer`].
-fn parse_project(
-    path: &Path,
-    root: &Path,
-) -> (
-    Vec<Diagnostic>,
-    Option<Schematic>,
-    Option<lang::Document>,
-    lang::span::LineMap,
-    Option<elec_pcb::Board>,
-) {
-    let files = lang::project::resolve(path, root);
-    let diags = files.diagnostics;
-    let lm = lang::span::LineMap::new(&String::new());
-    if !diags.is_empty() {
-        return (diags, None, Some(files.document), lm, None);
-    }
-    match elec_doc::lower(&files.document) {
-        Ok(lowered) => (
-            diags,
-            Some(lowered.schematic),
-            Some(files.document),
-            lm,
-            lowered.board,
-        ),
-        Err(e) => (
-            vec![Diagnostic::error(
-                elec_lang::span::Span::new(0, 0),
-                format!("lowering error: {e}"),
-            )],
-            None,
-            Some(files.document),
-            lm,
-            None,
-        ),
-    }
+        board
+    };
+    plain(a) == plain(b)
 }
 
 /// Scans a directory recursively, up to `depth` levels.
@@ -338,10 +594,10 @@ fn scan_dir(path: &Path, depth: usize) -> Vec<FileEntry> {
 }
 
 /// Finds the first `.ecl` file in the tree.
-fn find_first_ecl(entries: &[FileEntry], root: &Path) -> Option<PathBuf> {
+fn find_first_ecl(entries: &[FileEntry]) -> Option<PathBuf> {
     for entry in entries {
         if entry.is_dir {
-            if let Some(found) = find_first_ecl(&entry.children, root) {
+            if let Some(found) = find_first_ecl(&entry.children) {
                 return Some(found);
             }
         } else if entry.path.extension().is_some_and(|e| e == "ecl") {
@@ -366,162 +622,7 @@ pub fn language_for(path: &Path) -> &'static str {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parse_buffer_clean_produces_schematic() {
-        let text = "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\nR1.pin1 -- R2.pin1\n";
-        let (diags, sch, _doc, _lm, _board) = parse_buffer(text);
-        assert!(diags.is_empty(), "diags: {diags:?}");
-        assert!(sch.is_some(), "schematic produced");
-    }
-
-    #[test]
-    fn parse_buffer_bad_produces_diagnostic() {
-        let text = "R1 = = =\n";
-        let (diags, sch, _doc, _lm, _board) = parse_buffer(text);
-        assert!(!diags.is_empty(), "diagnostic produced");
-        assert!(sch.is_none(), "no schematic on error");
-    }
-
-    #[test]
-    fn line_of_symbol_finds_the_defining_line() {
-        // Two assigns on lines 1 and 2; the second symbol's source span
-        // must map back to line 2 (0-based: 1).
-        let text = "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\n";
-        let (diags, sch, _doc, lm, _board) = parse_buffer(text);
-        assert!(diags.is_empty(), "diags: {diags:?}");
-        let schematic = sch.expect("schematic");
-        let symbols: Vec<_> = schematic
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                elec_core::schematic::Item::Symbol(s) => Some(s),
-                _ => None,
-            })
-            .collect();
-        let uuids: Vec<_> = symbols.iter().map(|s| s.uuid).collect();
-        assert_eq!(symbols.len(), 2, "two symbols: {symbols:?}");
-        // The first symbol (R1) is defined on line 1 (0-based: 0).
-        let line = symbols[0]
-            .source
-            .map(|(start, _)| lm.line_col(start).0.saturating_sub(1));
-        assert_eq!(line, Some(0), "R1 on line 0");
-        // The second symbol (R2) is defined on line 2 (0-based: 1).
-        let line = symbols[1]
-            .source
-            .map(|(start, _)| lm.line_col(start).0.saturating_sub(1));
-        assert_eq!(line, Some(1), "R2 on line 1");
-        // The workbench method agrees.
-        let workbench = Workbench {
-            root: std::env::temp_dir(),
-            tree: Vec::new(),
-            open_file: None,
-            buffer: text.to_string(),
-            diagnostics: Vec::new(),
-            schematic: Some(schematic),
-            cursor_line: 0,
-            document: None,
-            tree_open: true,
-            chat_open: false,
-            split_ratio: 0.5,
-            line_map: lm,
-            pending_scroll_line: None,
-            sim: Default::default(),
-            pcb: Default::default(),
-            pcb_view_open: false,
-        };
-        assert_eq!(workbench.line_of_symbol(&uuids[0]), Some(0));
-        assert_eq!(workbench.line_of_symbol(&uuids[1]), Some(1));
-    }
-
-    #[test]
-    fn load_board_reads_the_fixture_and_computes_the_ratsnest() {
-        let mut workbench = Workbench {
-            root: std::env::temp_dir(),
-            tree: Vec::new(),
-            open_file: None,
-            buffer: String::new(),
-            diagnostics: Vec::new(),
-            schematic: None,
-            cursor_line: 0,
-            document: None,
-            tree_open: true,
-            chat_open: false,
-            split_ratio: 0.5,
-            line_map: lang::span::LineMap::new(&String::new()),
-            pending_scroll_line: None,
-            sim: Default::default(),
-            pcb: Default::default(),
-            pcb_view_open: false,
-        };
-        let text = include_str!("../../elec-kicad/fixtures/board.kicad_pcb");
-        let board = elec_pcb::load(text).expect("fixture board loads");
-        workbench.pcb.board = Some(board.clone());
-        workbench.pcb.rats = elec_pcb::ratsnest(&board);
-        workbench.pcb.refit = true;
-        assert_eq!(board.footprints.len(), 1);
-        assert_eq!(board.footprints[0].reference, "R1");
-        assert!(workbench.pcb.refit);
-        // Both nets of the fixture have a single pad (net 1 is also
-        // routed), so neither needs a ratsnest edge.
-        assert!(workbench.pcb.rats.is_empty());
-        assert!(workbench.pcb.board.is_some());
-        assert!(workbench.pcb.load_error.is_none());
-    }
-
-    #[test]
-    fn scan_dir_finds_ecl_files() {
-        let dir = std::env::temp_dir().join("elecagent_test_scan");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("main.ecl"), "R1 = res \"1k\"").unwrap();
-        std::fs::write(dir.join("src/util.ecl"), "R2 = res \"2k\"").unwrap();
-        let entries = scan_dir(&dir, 0);
-        assert!(!entries.is_empty());
-        let found = find_first_ecl(&entries, &dir);
-        assert!(found.is_some(), "found an ecl file");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn language_for_ecl_files_is_ecl() {
-        assert_eq!(language_for(Path::new("a/b/main.ecl")), "ecl");
-    }
-
-    #[test]
-    fn language_for_other_files_is_rust() {
-        assert_eq!(language_for(Path::new("notes.txt")), "rust");
-        assert_eq!(language_for(Path::new("dir/board")), "rust");
-    }
-
-    #[test]
-    fn open_with_applies_the_settings_split_ratio() {
-        let dir = std::env::temp_dir().join("elecagent_test_wb_settings");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("main.ecl"), "R1 = res \"1k\"").unwrap();
-        let settings = crate::settings::Settings { split_ratio: 0.25, ..Default::default() };
-        let workbench = Workbench::open_with(dir.clone(), &settings);
-        assert!((workbench.split_ratio - 0.25).abs() < 1e-6);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn set_split_ratio_clamps_to_the_unit_interval() {
-        let dir = std::env::temp_dir().join("elecagent_test_wb_clamp");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("main.ecl"), "R1 = res \"1k\"").unwrap();
-        let mut workbench = Workbench::open(dir.clone());
-        workbench.set_split_ratio(-1.0);
-        assert_eq!(workbench.split_ratio, 0.0);
-        workbench.set_split_ratio(2.0);
-        assert_eq!(workbench.split_ratio, 1.0);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn ecl_board_block_loads_into_the_pcb_view() {
-        let text = r#"
+    const BOARD: &str = r#"
 project "sketch" {
     simulate {
         analysis dc
@@ -553,68 +654,379 @@ board "demo" {
     }
 }
 "#;
-        let mut workbench = Workbench {
-            root: std::env::temp_dir(),
-            tree: Vec::new(),
-            open_file: None,
-            buffer: String::new(),
-            diagnostics: Vec::new(),
-            schematic: None,
-            cursor_line: 0,
-            document: None,
-            tree_open: true,
-            chat_open: false,
-            split_ratio: 0.5,
-            line_map: lang::span::LineMap::new(&String::new()),
-            pending_scroll_line: None,
-            sim: Default::default(),
-            pcb: Default::default(),
-            pcb_view_open: false,
+
+    /// A project directory holding `main.ecl` with `text`, opened.
+    fn open_project(text: &str) -> (PathBuf, Workbench) {
+        let dir = std::env::temp_dir().join(format!("wb-live-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.ecl"), text).unwrap();
+        let workbench = Workbench::open(dir.clone());
+        (dir, workbench)
+    }
+
+    fn references(workbench: &Workbench) -> Vec<String> {
+        workbench.symbols().map(elec_thermal::reference_of).collect()
+    }
+
+    /// Writes `text` as another program would, later than the last look.
+    fn write_later(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    }
+
+    fn scratch() -> Workbench {
+        Workbench::empty(std::env::temp_dir())
+    }
+
+    #[test]
+    fn a_sound_buffer_produces_a_schematic() {
+        let mut workbench = scratch();
+        workbench.set_buffer("R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\nR1.pin1 -- R2.pin1\n".into());
+        assert!(workbench.diagnostics.is_empty(), "{:?}", workbench.diagnostics);
+        assert_eq!(references(&workbench), ["R1", "R2"]);
+        assert!(workbench.drawing.is_some());
+    }
+
+    #[test]
+    fn a_broken_buffer_produces_a_diagnostic() {
+        let mut workbench = scratch();
+        workbench.set_buffer("R1 = = =\n".into());
+        assert!(workbench.outdated());
+        assert!(workbench.schematic.is_none());
+    }
+
+    #[test]
+    fn a_half_typed_line_keeps_the_last_good_views() {
+        let mut workbench = scratch();
+        workbench.set_buffer(BOARD.into());
+        workbench.set_buffer(format!("{BOARD}\nR3 = "));
+        assert!(workbench.outdated());
+        assert_eq!(references(&workbench).iter().filter(|r| r.starts_with('R')).count(), 2);
+        assert!(workbench.pcb.board.is_some());
+    }
+
+    #[test]
+    fn another_file_with_problems_does_not_show_the_last_one() {
+        let (dir, mut workbench) = open_project(BOARD);
+        std::fs::write(dir.join("bad.ecl"), "R1 = = =\n").unwrap();
+        workbench.open_path(dir.join("bad.ecl"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(workbench.schematic.is_none());
+        assert!(workbench.pcb.board.is_none());
+    }
+
+    #[test]
+    fn a_short_on_a_board_file_is_reported() {
+        let dir = std::env::temp_dir().join(format!("short-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pad = |net| elec_pcb::Pad {
+            number: "1".into(),
+            smd: true,
+            shape: elec_pcb::PadShape::Rect,
+            at: [0.0, 0.0],
+            rotation: 0.0,
+            size: [2.0, 2.0],
+            layers: vec![elec_pcb::Layer::Fcu],
+            drill: None,
+            net,
+            footprint: String::new(),
         };
-        workbench.set_buffer(text.to_string());
-        assert!(workbench.pcb.board.is_some(), "board loaded into pcb view");
-        let board = workbench.pcb.board.as_ref().unwrap();
-        assert_eq!(board.footprints.len(), 2, "two footprints placed");
+        let part = |reference: &str, x: f64, net| elec_pcb::Footprint {
+            library_id: "R".into(),
+            reference: reference.into(),
+            uuid: reference.into(),
+            at: [x, 0.0],
+            rotation: 0.0,
+            layer: elec_pcb::Layer::Fcu,
+            pads: vec![pad(net)],
+        };
+        let net = |index: usize, name: &str| elec_pcb::Net { index, name: name.into() };
+        let board = elec_pcb::Board {
+            nets: vec![net(0, ""), net(1, "A"), net(2, "B")],
+            footprints: vec![part("R1", 0.0, 1), part("R2", 1.0, 2)],
+            thickness: 1.6,
+            ..Default::default()
+        };
+        let path = dir.join("b.kicad_pcb");
+        std::fs::write(&path, elec_pcb::write_board(&board)).unwrap();
+        let mut workbench = Workbench::empty(dir.clone());
+        workbench.open_path(path);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(workbench.pcb.violations.len(), 1, "{:?}", workbench.message);
+        assert!(workbench.pcb.violations[0].contains("R1"));
+    }
+
+    #[test]
+    fn an_unknown_name_is_reported_where_it_is_used() {
+        let mut workbench = Workbench::empty(std::env::temp_dir());
+        workbench.open_file = Some(std::env::temp_dir().join("x.ecl"));
+        workbench.set_buffer("Rzz = res \"1k\"\nRzz.pin1 -- zz.pin1\n".into());
+        let [problem] = workbench.diagnostics.as_slice() else {
+            panic!("{:?}", workbench.diagnostics);
+        };
+        assert_eq!(&workbench.buffer[problem.span.start..problem.span.end], "zz");
+        assert_eq!(workbench.line_map.line_col(problem.span.start), (2, 13));
+    }
+
+    #[test]
+    fn deleting_the_board_block_clears_the_board() {
+        let mut workbench = scratch();
+        workbench.set_buffer(BOARD.into());
+        workbench.set_buffer("R1 = res \"10k\" ref=R1\n".into());
+        assert!(workbench.pcb.board.is_none());
+    }
+
+    #[test]
+    fn an_edit_that_leaves_the_board_alone_does_not_ask_for_a_new_model() {
+        let mut workbench = scratch();
+        workbench.set_buffer(BOARD.into());
+        assert!(workbench.view3d.wanted());
+        workbench.view3d.settle();
+        workbench.set_buffer(format!("{BOARD}\n# a comment\n"));
+        assert!(!workbench.view3d.wanted());
+        workbench.set_buffer(BOARD.replace("(30, 10)", "(40, 10)"));
+        assert!(workbench.view3d.wanted());
+    }
+
+    #[test]
+    fn a_symbol_maps_to_its_line() {
+        let (dir, workbench) =
+            open_project("# header\n\nR1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\n");
+        let lines: Vec<_> =
+            workbench.symbols().map(|s| workbench.line_of_symbol(&s.uuid)).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(lines, [Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn an_imported_symbol_has_no_line_in_the_open_file() {
+        let (dir, mut workbench) = open_project("");
+        std::fs::write(dir.join("r.ecl"), "R1 = res \"10k\" ref=R1\n").unwrap();
+        workbench.set_buffer("import \"r.ecl\"\nR2 = res \"20k\" ref=R2\n".into());
+        let lines: Vec<_> =
+            workbench.symbols().map(|s| workbench.line_of_symbol(&s.uuid)).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(lines, [None, Some(1)]);
+    }
+
+    #[test]
+    fn picking_a_part_takes_the_editor_to_it() {
+        let mut workbench = scratch();
+        workbench.set_buffer("R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\n".into());
+        workbench.select(Some("R2".into()));
+        assert_eq!(workbench.selected.as_deref(), Some("R2"));
+        assert_eq!(workbench.take_scroll_line(), Some(1));
+        workbench.select(None);
+        assert_eq!(workbench.take_scroll_line(), None);
+    }
+
+    #[test]
+    fn unsaved_text_survives_a_look_at_another_file() {
+        let (dir, mut workbench) = open_project("R1 = res \"1k\" ref=R1\n");
+        let (main, other) = (dir.join("main.ecl"), dir.join("other.ecl"));
+        std::fs::write(&other, "").unwrap();
+        workbench.set_buffer("R9 = res \"9k\" ref=R9\n".into());
+        workbench.open_path(other.clone());
+        assert!(!workbench.dirty());
+        assert_eq!(workbench.unsaved(), std::slice::from_ref(&main));
+        workbench.open_path(main.clone());
+        assert_eq!(references(&workbench), ["R9"]);
+        assert!(workbench.dirty());
+
+        workbench.open_path(other);
+        workbench.save_all().unwrap();
+        let on_disk = std::fs::read_to_string(&main).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(on_disk.contains("R9"));
+        assert!(workbench.unsaved().is_empty());
+    }
+
+    #[test]
+    fn a_change_on_disk_is_taken_in() {
+        let (dir, mut workbench) = open_project("R1 = res \"1k\" ref=R1\n");
+        assert!(!workbench.check_disk());
+        write_later(&dir.join("main.ecl"), "R7 = res \"1k\" ref=R7\n");
+        assert!(workbench.check_disk());
+        assert!(!workbench.check_disk(), "once");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(references(&workbench), ["R7"]);
+    }
+
+    #[test]
+    fn a_change_on_disk_never_replaces_unsaved_text() {
+        let (dir, mut workbench) = open_project("R1 = res \"1k\" ref=R1\n");
+        workbench.set_buffer("R2 = res \"1k\" ref=R2\n".into());
+        write_later(&dir.join("main.ecl"), "R7 = res \"1k\" ref=R7\n");
+        workbench.check_disk();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(references(&workbench), ["R2"]);
+        assert!(workbench.message.unwrap().contains("changed on disk"));
+    }
+
+    #[test]
+    fn a_changed_import_updates_the_schematic() {
+        let (dir, mut workbench) = open_project("");
+        std::fs::write(dir.join("r.ecl"), "R1 = res \"10k\" ref=R1\n").unwrap();
+        workbench.set_buffer("import \"r.ecl\"\n".into());
+        write_later(&dir.join("r.ecl"), "R5 = res \"10k\" ref=R5\n");
+        workbench.check_disk();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(references(&workbench), ["R5"]);
+    }
+
+    #[test]
+    fn a_board_file_saved_by_kicad_is_loaded_again() {
+        let demo = include_str!("../../elec-kicad/fixtures/demo_board.kicad_pcb");
+        let (dir, mut workbench) = open_project("");
+        let pcb = dir.join("demo.kicad_pcb");
+        std::fs::write(&pcb, demo).unwrap();
+        workbench.open_path(pcb.clone());
+        workbench.view3d.settle();
+        write_later(&pcb, &demo.replace("(at 110.0 100.0 90)", "(at 120.0 100.0 90)"));
+        workbench.check_disk();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(workbench.pcb.board.as_ref().unwrap().footprints[1].at, [120.0, 100.0]);
+        assert!(workbench.view3d.wanted());
+    }
+
+    #[test]
+    fn a_binary_file_is_refused() {
+        let (dir, mut workbench) = open_project("R1 = res \"1k\" ref=R1\n");
+        std::fs::write(dir.join("logo.png"), [0x89, 0x50, 0xff, 0x00]).unwrap();
+        workbench.open_path(dir.join("logo.png"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(workbench.open_file, Some(dir.join("main.ecl")));
+        assert!(workbench.message.unwrap().contains("not a text file"));
+    }
+
+    #[test]
+    fn a_text_file_opens_without_disturbing_the_views() {
+        let (dir, mut workbench) = open_project("R1 = res \"1k\" ref=R1\n");
+        std::fs::write(dir.join("notes.md"), "# = = =\n").unwrap();
+        workbench.open_path(dir.join("notes.md"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(workbench.buffer, "# = = =\n");
+        assert!(workbench.diagnostics.is_empty());
+        assert_eq!(references(&workbench), ["R1"]);
+    }
+
+    #[test]
+    fn a_new_file_is_created_and_opened_but_never_over_another() {
+        let (dir, mut workbench) = open_project("R1 = res \"1k\" ref=R1\n");
+        workbench.create_file("power");
+        assert_eq!(workbench.open_file, Some(dir.join("power.ecl")));
+        workbench.create_file("main.ecl");
+        assert!(workbench.message.take().unwrap().contains("cannot create"));
+        workbench.create_file("../outside");
+        assert!(workbench.message.take().is_some());
+        let kept = std::fs::read_to_string(dir.join("main.ecl")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(kept.contains("R1"));
+    }
+
+    #[test]
+    fn scan_dir_finds_ecl_files() {
+        let dir = std::env::temp_dir().join(format!("wb-scan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/util.ecl"), "R2 = res \"2k\"").unwrap();
+        let found = find_first_ecl(&scan_dir(&dir, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some(dir.join("src/util.ecl")));
+    }
+
+    #[test]
+    fn language_for_ecl_files_is_ecl() {
+        assert_eq!(language_for(Path::new("a/b/main.ecl")), "ecl");
+    }
+
+    #[test]
+    fn language_for_other_files_is_rust() {
+        assert_eq!(language_for(Path::new("notes.txt")), "rust");
+        assert_eq!(language_for(Path::new("dir/board")), "rust");
+    }
+
+    #[test]
+    fn ecl_board_block_loads_into_the_pcb_view() {
+        let mut workbench = scratch();
+        workbench.set_buffer(BOARD.into());
+        let board = workbench.pcb.board.as_ref().expect("board loaded");
+        assert_eq!(board.footprints.len(), 2);
         assert!(!board.segments.is_empty(), "route stub produced");
-        assert!(workbench.pcb.refit, "view refits on board load");
         assert!(workbench.pcb.load_error.is_none());
     }
 
     #[test]
-    fn parse_project_resolves_imports_across_files() {
-        let dir = std::env::temp_dir().join(format!("wb-project-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("blocks.ecl"),
-            "R1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\nR1.pin1 -- R2.pin1\n",
-        )
-        .unwrap();
-        let entry = dir.join("main.ecl");
-        std::fs::write(&entry, "import \"blocks.ecl\"\nR3 = res \"1k\" ref=R3\n").unwrap();
-        let (diags, sch, doc, _lm, _board) = parse_project(&entry, &dir);
+    fn a_missing_import_reports_an_error() {
+        let (dir, workbench) = open_project("import \"nope.ecl\"\n");
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(diags.is_empty(), "diags: {diags:?}");
-        let schematic = sch.expect("schematic from imports");
-        assert!(doc.is_some(), "document produced");
-        // The merged document carries all four items; the schematic has
-        // three symbols (R1, R2, R3).
-        let symbols = schematic
-            .items
-            .iter()
-            .filter(|i| matches!(i, elec_core::schematic::Item::Symbol(_)))
-            .count();
-        assert_eq!(symbols, 3, "symbols: {symbols}");
+        assert!(workbench.outdated());
+        assert!(workbench.schematic.is_none(), "no schematic on a broken import");
     }
 
     #[test]
-    fn parse_project_missing_import_reports_an_error() {
-        let dir = std::env::temp_dir().join(format!("wb-project-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let entry = dir.join("main.ecl");
-        std::fs::write(&entry, "import \"nope.ecl\"\n").unwrap();
-        let (diags, sch, _doc, _lm, _board) = parse_project(&entry, &dir);
+    fn opening_a_project_resolves_imports_and_loads_its_board() {
+        let dir = std::env::temp_dir().join(format!("wb-open-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(dir.join("parts/r.ecl"), "R1 = res \"10k\" ref=R1\n").unwrap();
+        std::fs::write(
+            dir.join("main.ecl"),
+            "import \"parts/r.ecl\"\nboard \"b\" {\n    place R1 at (10, 10) on F.Cu\n}\n",
+        )
+        .unwrap();
+        let workbench = Workbench::open(dir.clone());
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(!diags.is_empty(), "error diagnostic produced");
-        assert!(sch.is_none(), "no schematic on a broken import");
+        assert!(workbench.diagnostics.is_empty(), "{:?}", workbench.diagnostics);
+        let board = workbench.pcb.board.as_ref().expect("the board block loads");
+        assert_eq!(board.footprints.len(), 1);
+    }
+
+    #[test]
+    fn a_board_file_is_built_in_3d_from_the_file_itself() {
+        let (dir, mut workbench) = open_project("");
+        let pcb = dir.join("demo.kicad_pcb");
+        std::fs::write(&pcb, include_str!("../../elec-kicad/fixtures/demo_board.kicad_pcb"))
+            .unwrap();
+        workbench.open_path(pcb.clone());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(workbench.board_source(), Some(crate::view3d::Source::File(pcb)));
+    }
+
+    #[test]
+    fn opening_a_glb_leaves_the_editor_alone() {
+        let (dir, mut workbench) = open_project("R1 = res \"10k\" ref=R1\n");
+        let glb = dir.join("board.glb");
+        std::fs::write(&glb, b"not a glb").unwrap();
+        workbench.open_path(glb.clone());
+        workbench.save().unwrap();
+        let on_disk = std::fs::read(&glb).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(workbench.view3d.error().unwrap().contains("invalid glb"));
+        assert_eq!(workbench.open_file, Some(dir.join("main.ecl")));
+        assert_eq!(on_disk, b"not a glb");
+    }
+
+    #[test]
+    fn simulating_runs_in_the_background_and_fills_every_result() {
+        let mut workbench = scratch();
+        workbench.set_buffer(
+            "VCC = rail(\"VCC\", 5V)\nGND = gnd()\nR1 = res \"10k\" ref=R1\nR2 = res \"20k\" ref=R2\n\
+             VCC -- R1.pin1\nR1.pin2 -- R2.pin1\nR2.pin2 -- GND\n\
+             project \"p\" {\n    simulate {\n        analysis op\n    }\n}\n"
+                .into(),
+        );
+        assert!(!workbench.outdated(), "{:?}", workbench.diagnostics);
+        workbench.simulate("ngspice".into());
+        assert!(workbench.sim.running());
+        let start = std::time::Instant::now();
+        while workbench.sim.poll() {
+            assert!(start.elapsed().as_secs() < 40);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!workbench.sim.outdated);
+        assert!(workbench.sim.thermal.is_some(), "{:?}", workbench.sim.error);
+        assert!(!workbench.sim.plot.as_ref().unwrap().series.is_empty());
+        workbench.set_buffer(workbench.buffer.replace("10k", "11k"));
+        assert!(workbench.sim.outdated, "an edit makes the results old");
     }
 }

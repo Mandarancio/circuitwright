@@ -13,6 +13,7 @@
 pub mod action;
 pub mod autosave;
 pub mod canvas;
+pub mod desk;
 pub mod drawing;
 pub mod sim;
 pub mod key;
@@ -21,12 +22,16 @@ pub mod settings;
 pub mod pcb;
 pub mod workbench;
 pub mod launch;
+pub mod layout;
+pub mod nav;
 pub mod palette;
 pub mod render;
 pub mod scene;
 pub mod sheet;
 pub mod shell;
+pub mod theme;
 pub mod view;
+pub mod view3d;
 pub mod viewport;
 
 #[test]

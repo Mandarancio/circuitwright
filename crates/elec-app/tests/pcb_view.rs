@@ -36,9 +36,8 @@ fn render(
 ) -> (usize, Vec<egui::Color32>) {
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(1.0);
-    let mut viewport = elec_app::viewport::Viewport::default();
+    let mut nav = elec_app::nav::Nav::default();
     let rats = elec_pcb::ratsnest(board);
-    let mut refit = true;
     let mut colours: Vec<egui::Color32> = Vec::new();
     let mut triangles = 0usize;
     let output = ctx.run(
@@ -52,16 +51,15 @@ fn render(
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                elec_app::pcb::pcb(
-                    ui,
-                    rect,
+                let scene = elec_app::pcb::Scene {
                     board,
-                    &mut viewport,
-                    elec_pcb::Layer::Fcu,
-                    Some(&rats),
+                    layer: elec_pcb::Layer::Fcu,
+                    rats: &rats,
                     thermal,
-                    &mut refit,
-                );
+                    selected: None,
+                    body: true,
+                };
+                elec_app::pcb::show(ui, rect, &scene, &mut nav);
             });
         },
     );
@@ -135,9 +133,8 @@ fn layer_toggle_draws_the_opposite_layer_dimmed() {
     // A back-side render also draws (substrate + pads, no F.Cu copper).
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(1.0);
-    let mut viewport = elec_app::viewport::Viewport::default();
+    let mut nav = elec_app::nav::Nav::default();
     let rats = elec_pcb::ratsnest(&board);
-    let mut refit = true;
     let mut count = 0usize;
     let output = ctx.run(
         egui::RawInput {
@@ -150,16 +147,15 @@ fn layer_toggle_draws_the_opposite_layer_dimmed() {
         |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                elec_app::pcb::pcb(
-                    ui,
-                    rect,
-                    &board,
-                    &mut viewport,
-                    elec_pcb::Layer::Bcu,
-                    Some(&rats),
-                    None,
-                    &mut refit,
-                );
+                let scene = elec_app::pcb::Scene {
+                    board: &board,
+                    layer: elec_pcb::Layer::Bcu,
+                    rats: &rats,
+                    thermal: None,
+                    selected: None,
+                    body: true,
+                };
+                elec_app::pcb::show(ui, rect, &scene, &mut nav);
             });
         },
     );

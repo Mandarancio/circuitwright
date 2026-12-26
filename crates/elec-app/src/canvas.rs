@@ -1,21 +1,17 @@
-//! The schematic canvas below the code editor: the lowered schematic of the
-//! open DSL buffer, drawn with the seeded symbol bodies, fitted to the pane.
-//!
-//! This is the read half of the split view — the canvas that shows what the
-//! buffer means. It is stateless: every frame the drawing is rebuilt from
-//! the workbench's [`elec_core::schematic::Schematic`], and the viewport is
-//! re-fitted to its bounds, so the canvas always shows the whole schematic
-//! without pan or zoom state.
+//! The schematic view: what the code means, drawn with the seeded symbol
+//! bodies.
 
 use eframe::egui;
 use egui::epaint::{PathShape, TextShape};
-use elec_kicad::sch::LibSymbol;
+use elec_core::schematic::{Item, Schematic};
 
 use crate::drawing::{Drawing, Ink, Primitive};
-use crate::viewport::{Canvas, Viewport};
+use crate::nav::Nav;
+use crate::theme;
+use crate::viewport::{Bounds, Canvas};
 
-/// The colour of the sheet the drawing sits on, as KiCad's dark sheet has it.
-const SHEET: egui::Color32 = egui::Color32::from_rgb(12, 12, 12);
+/// The grid of the sheet, in millimetres: KiCad's 100 mil.
+const GRID: f64 = 2.54;
 
 /// The floor a stroke is drawn at, in points, so a thin line stays visible.
 const LINE_FLOOR: f32 = 1.0;
@@ -24,9 +20,6 @@ const LINE_FLOOR: f32 = 1.0;
 /// dropped rather than drawn illegibly small.
 const TEXT_FLOOR: f32 = 2.0;
 
-/// The outline fill KiCad's dark sheet uses for filled shapes.
-const OUTLINE_FILL: egui::Color32 = egui::Color32::from_rgb(24, 24, 24);
-
 /// The background fill KiCad's dark sheet uses for filled shapes.
 const BACKGROUND_FILL: egui::Color32 = egui::Color32::from_rgb(64, 64, 64);
 
@@ -34,110 +27,77 @@ const BACKGROUND_FILL: egui::Color32 = egui::Color32::from_rgb(64, 64, 64);
 /// a hit, in points.
 const HIT_TOLERANCE: f32 = 8.0;
 
-/// Draws `schematic` in the pane `ui` owns, fitted to the drawing's bounds.
-/// The canvas is rebuilt from scratch every frame, so this is the whole
-/// rendering; the pane must be at least a point tall.
-///
-/// Clicks on a symbol are pushed onto `clicks`: the UUID of the item that
-/// was hit. The caller maps them back to the buffer.
-///
-/// `thermal`, when given, tints each symbol's body with its heat colour
-/// (the same ramp the Thermal table's swatches use), so a hot part reads
-/// hot on the canvas at a glance.
-pub fn schematic(
+/// What the schematic view shows.
+pub struct Scene<'a> {
+    pub schematic: &'a Schematic,
+    /// `schematic`, drawn.
+    pub drawing: &'a Drawing,
+    /// Tints each symbol with its heat colour, the ramp the Thermal
+    /// table's swatches use.
+    pub thermal: Option<&'a elec_thermal::ThermalReport>,
+    /// The part picked, by reference.
+    pub selected: Option<&'a str>,
+}
+
+/// Draws the schematic in `rect` and returns the item clicked: `Some(None)`
+/// for a click on nothing.
+pub fn show(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    schematic: &elec_core::schematic::Schematic,
-    clicks: &mut Vec<uuid::Uuid>,
-    thermal: Option<&elec_thermal::ThermalReport>,
-) {
-    let canvas: Canvas = [rect.width(), rect.height()];
-
-    let library: Vec<LibSymbol> = elec_kicad::seed_symbols::prefixed_symbols();
-    let drawing = Drawing::new(schematic, &library);
-    let bounds = drawing.bounds();
-
+    scene: &Scene,
+    nav: &mut Nav,
+) -> Option<Option<uuid::Uuid>> {
+    let drawing = scene.drawing;
+    let response = nav.interact(ui, rect, drawing.bounds());
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 0.0, SHEET);
+    nav.paint_grid(&painter, rect, GRID);
+    let scale = nav.scale();
 
-    let mut viewport = Viewport::default();
-    if bounds.is_empty() || canvas[0] <= 0.0 || canvas[1] <= 0.0 {
-        return;
-    }
-    viewport.fit(bounds, canvas);
-    let scale = viewport.scale();
-
-    // Capture clicks on the pane. `Ui::interact` takes a rect in ui-space;
-    // this child ui is laid out at `rect`, so the pane's own rect is it.
-    let response = ui.interact(rect, egui::Id::new("schematic_canvas"), egui::Sense::click());
-    if response.clicked() {
-        let local = ui
-            .input(|input| {
-                input
-                    .pointer
-                    .latest_pos()
-                    .map(|pos| [pos.x - rect.left(), pos.y - rect.top()])
-            })
-            .unwrap_or([0.0, 0.0]);
-        let at = viewport.to_document(local, canvas);
+    let clicked = response.clicked().then(|| {
+        let at = nav.to_document(rect, response.interact_pointer_pos()?);
         let tolerance = f64::from(HIT_TOLERANCE) / f64::from(scale);
-        if let Some(hit) = drawing.hit(at, tolerance) {
-            clicks.push(hit.item);
-        }
-    }
+        drawing.hit(at, tolerance).map(|hit| hit.item)
+    });
 
+    let viewport = nav.viewport();
+    let canvas: Canvas = [rect.width(), rect.height()];
     let view = viewport.visible(canvas);
-    let at_point = |point: elec_core::geometry::Point| {
-        let [x, y] = viewport.to_canvas(point, canvas);
-        egui::pos2(rect.left() + x, rect.top() + y)
-    };
-    // The thermal tint: a translucent heat-coloured rect over every
-    // symbol's body, drawn before the elements so the wires and text stay
-    // crisp on top. The colour is the same ramp the Thermal table's
-    // swatches use, so canvas and table always agree.
-    if let Some(report) = thermal {
-        let colours: std::collections::HashMap<String, elec_thermal::Color> = report
-            .parts
+    let at_point = |point: elec_core::geometry::Point| nav.to_screen(rect, [point.x.0, point.y.0]);
+    // Under the ink, so wires and text stay crisp: the heat of each symbol
+    // and the mark of the one picked.
+    let heat: std::collections::HashMap<&str, elec_thermal::Color> = scene
+        .thermal
+        .iter()
+        .flat_map(|report| {
+            report.parts.iter().map(|part| (part.reference.as_str(), report.colour_for(part)))
+        })
+        .collect();
+    for item in &scene.schematic.items {
+        let Item::Symbol(symbol) = item else {
+            continue;
+        };
+        let reference = elec_thermal::reference_of(symbol);
+        let (colour, picked) =
+            (heat.get(reference.as_str()), scene.selected == Some(reference.as_str()));
+        if colour.is_none() && !picked {
+            continue;
+        }
+        let extent = drawing
+            .elements()
             .iter()
-            .map(|part| (part.reference.clone(), report.colour_for(part)))
-            .collect();
-        for symbol in &schematic.items {
-            let elec_core::schematic::Item::Symbol(symbol) = symbol else {
-                continue;
-            };
-            let colour = colours.get(&elec_thermal::reference_of(symbol)).copied();
-            let Some(colour) = colour else {
-                continue;
-            };
-            let body = drawing
-                .elements()
-                .iter()
-                .find(|element| element.item == symbol.uuid && element.ink == Ink::Symbol);
-            let extent = body.map(|b| b.bounds).unwrap_or_else(|| {
-                crate::viewport::Bounds::around(symbol.at.position, 2.54, 2.54)
-            });
-            if extent.is_empty() {
-                continue;
-            }
-            let [x0, y0] = viewport.to_canvas(
-                elec_core::geometry::Point {
-                    x: elec_core::geometry::Millimetres(extent.min.x.0),
-                    y: elec_core::geometry::Millimetres(extent.min.y.0),
-                },
-                canvas,
-            );
-            let [x1, y1] = viewport.to_canvas(
-                elec_core::geometry::Point {
-                    x: elec_core::geometry::Millimetres(extent.max.x.0),
-                    y: elec_core::geometry::Millimetres(extent.max.y.0),
-                },
-                canvas,
-            );
-            let tint = egui::Rect::from_two_pos(
-                egui::pos2(rect.left() + x0, rect.top() + y0),
-                egui::pos2(rect.left() + x1, rect.top() + y1),
-            );
-            painter.rect_filled(tint, 2.0, heat_alpha(colour));
+            .find(|element| element.item == symbol.uuid && element.ink == Ink::Symbol)
+            .map(|element| element.bounds)
+            .filter(|bounds| !bounds.is_empty())
+            .unwrap_or_else(|| Bounds::around(symbol.at.position, 2.54, 2.54));
+        let body = egui::Rect::from_two_pos(at_point(extent.min), at_point(extent.max));
+        if let Some(colour) = colour {
+            painter.rect_filled(body, 2.0, heat_alpha(*colour));
+        }
+        if picked {
+            let mark = body.expand(5.0);
+            painter.rect_filled(mark, 4.0, theme::PICKED.gamma_multiply(0.12));
+            let edge = egui::Stroke::new(1.5, theme::PICKED);
+            painter.rect_stroke(mark, 4.0, edge, egui::StrokeKind::Middle);
         }
     }
 
@@ -161,7 +121,7 @@ pub fn schematic(
                         points,
                         closed: filled,
                         fill: if filled {
-                            fill_colour(*fill)
+                            fill_colour(*fill, ink)
                         } else {
                             egui::Color32::TRANSPARENT
                         },
@@ -176,7 +136,7 @@ pub fn schematic(
                 } => {
                     let centre = at_point(*centre);
                     let radius = (radius * f64::from(scale)) as f32;
-                    let fill = fill_colour(*fill);
+                    let fill = fill_colour(*fill, ink);
                     if fill != egui::Color32::TRANSPARENT {
                         painter.circle_filled(centre, radius, fill);
                     }
@@ -229,6 +189,7 @@ pub fn schematic(
             }
         }
     }
+    clicked
 }
 
 /// The line of a primitive `width` millimetres wide, in points.
@@ -238,11 +199,11 @@ fn stroke(width: f64, scale: f32, colour: egui::Color32) -> egui::Stroke {
 
 /// The colour a fill paints inside, as KiCad's dark sheet has them; none
 /// leaves the sheet showing.
-fn fill_colour(fill: Option<elec_kicad::sch::Fill>) -> egui::Color32 {
+fn fill_colour(fill: Option<elec_kicad::sch::Fill>, ink: egui::Color32) -> egui::Color32 {
     use elec_kicad::sch::Fill;
     match fill {
         None | Some(Fill::None) => egui::Color32::TRANSPARENT,
-        Some(Fill::Outline) => OUTLINE_FILL,
+        Some(Fill::Outline) => ink,
         Some(Fill::Background) => BACKGROUND_FILL,
     }
 }

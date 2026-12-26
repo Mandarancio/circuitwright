@@ -14,9 +14,8 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "elecagent/settings.toml";
 /// The application settings.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
-    /// The editor/view split: 0.0 = all code, 1.0 = all view.
-    pub split_ratio: f32,
     /// The ngspice binary used for simulations.
     pub ngspice_path: String,
 }
@@ -24,7 +23,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            split_ratio: 0.5,
             ngspice_path: "ngspice-47".into(),
         }
     }
@@ -139,38 +137,21 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
-    fn settings_round_trip_through_toml() {
-        let settings = Settings { split_ratio: 0.35, ..Default::default() };
-        let text = settings.to_toml();
-        let back = Settings::from_toml(&text).unwrap();
-        assert!((back.split_ratio - 0.35).abs() < 1e-6);
-    }
-
-    #[test]
-    fn settings_default_is_half_split() {
-        let settings = Settings::default();
-        assert!((settings.split_ratio - 0.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn load_from_missing_file_is_defaults() {
-        let dir = std::env::temp_dir().join("elecagent_test_settings_missing");
-        let _ = fs::remove_dir_all(&dir);
-        let settings = Settings::load_from(&dir.join("nope.toml")).unwrap();
-        assert!((settings.split_ratio - 0.5).abs() < 1e-6);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn save_then_load_keeps_the_ratio() {
-        let dir = std::env::temp_dir().join("elecagent_test_settings_roundtrip");
-        let _ = fs::remove_dir_all(&dir);
+    fn a_saved_setting_is_loaded_again() {
+        let dir = std::env::temp_dir().join(format!("settings-{}", uuid::Uuid::new_v4()));
         let path = dir.join("settings.toml");
-        let settings = Settings { split_ratio: 0.7, ..Default::default() };
+        assert_eq!(Settings::load_from(&path).unwrap(), Settings::default(), "no file yet");
+        let settings = Settings { ngspice_path: "/opt/ngspice".into() };
         settings.save_to(&path).unwrap();
         let back = Settings::load_from(&path).unwrap();
-        assert!((back.split_ratio - 0.7).abs() < 1e-6);
-        let _ = fs::remove_dir_all(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn a_file_from_an_older_version_still_loads() {
+        let settings = Settings::from_toml("split_ratio = 0.7\n").unwrap();
+        assert_eq!(settings, Settings::default());
     }
 
     #[test]
@@ -179,7 +160,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.toml");
-        fs::write(&path, "split_ratio = \"not a number\"\n").unwrap();
+        fs::write(&path, "ngspice_path = 3\n").unwrap();
         let error = Settings::load_from(&path).unwrap_err();
         assert!(matches!(error, SettingsError::Parse { .. }), "got {error:?}");
         let _ = fs::remove_dir_all(&dir);

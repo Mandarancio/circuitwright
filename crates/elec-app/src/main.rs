@@ -73,15 +73,15 @@ fn opened(launched: elec_app::launch::Launched) -> ExitCode {
         eprintln!("elec-agent: {error}; using the default settings");
         elec_app::settings::Settings::default()
     });
-    let workbench = elec_app::workbench::Workbench::open_with(
-        launched
-            .root
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .to_path_buf(),
-        &settings,
-    );
-    match app::run(title, shell, workbench) {
+    let root = launched.root.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let files = elec_app::layout::Files::of(&root);
+    let mut workbench = elec_app::workbench::Workbench::open(root);
+    // The file named, not only the project it is in.
+    if launched.root.extension().is_some_and(|extension| extension == "ecl") {
+        workbench.open_path(launched.root.clone());
+    }
+    let desk = elec_app::desk::Desk::new(workbench, shell, files, settings.ngspice_path);
+    match app::run(&format!("{title} — elecagent"), desk) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("elec-agent: {error}");

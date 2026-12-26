@@ -41,8 +41,21 @@ const SELECT: Color32 = Color32::from_rgb(255, 176, 0);
 /// The window draws it every frame; [`crate::render::screenshot`] draws it
 /// once, off-screen.
 pub fn ui(shell: &mut Shell, ctx: &egui::Context) {
-    status_line(shell, ctx);
-    canvas(shell, ctx);
+    egui::TopBottomPanel::bottom("status").show(ctx, |ui| status_line(shell, ui));
+    let sheet = egui::Frame::NONE.fill(SHEET);
+    egui::CentralPanel::default().frame(sheet).show(ctx, |ui| canvas(shell, ui));
+    overlay(shell, ctx);
+}
+
+/// Draws `shell` within an area of the window.
+pub fn ui_inside(shell: &mut Shell, ui: &mut egui::Ui) {
+    egui::TopBottomPanel::bottom("status").show_inside(ui, |ui| status_line(shell, ui));
+    let sheet = egui::Frame::NONE.fill(SHEET);
+    egui::CentralPanel::default().frame(sheet).show_inside(ui, |ui| canvas(shell, ui));
+    overlay(shell, ui.ctx());
+}
+
+fn overlay(shell: &mut Shell, ctx: &egui::Context) {
     match shell.mode() {
         Mode::Normal | Mode::DrawingWire | Mode::PlacingLabel => {}
         Mode::Palette => palette(shell, ctx),
@@ -52,17 +65,15 @@ pub fn ui(shell: &mut Shell, ctx: &egui::Context) {
     }
 }
 
-fn status_line(shell: &Shell, ctx: &egui::Context) {
-    egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.strong(shell.mode().name());
+fn status_line(shell: &Shell, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.strong(shell.mode().name());
+        ui.separator();
+        ui.label(shell.status());
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.weak(hint(shell, "palette", Action::OpenPalette));
             ui.separator();
-            ui.label(shell.status());
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.weak(hint(shell, "palette", Action::OpenPalette));
-                ui.separator();
-                ui.weak(hint(shell, "help", Action::ToggleHelp));
-            });
+            ui.weak(hint(shell, "help", Action::ToggleHelp));
         });
     });
 }
@@ -78,26 +89,22 @@ fn hint(shell: &Shell, what: &str, action: Action) -> String {
 
 /// The canvas: the drawing in view, painted on a dark sheet, over which a
 /// drag of the mouse pans and the wheel zooms.
-fn canvas(shell: &mut Shell, ctx: &egui::Context) {
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(SHEET))
-        .show(ctx, |ui| {
-            let response = ui.allocate_rect(ui.max_rect(), Sense::click_and_drag());
-            let rect = response.rect;
-            shell.canvas_seen([rect.width(), rect.height()]);
-            if response.hovered() {
-                wheel(shell, ui, rect);
-            }
-            let dragged = [PointerButton::Primary, PointerButton::Middle]
-                .into_iter()
-                .any(|button| response.dragged_by(button));
-            if dragged {
-                let delta = response.drag_delta();
-                shell.pan([delta.x, delta.y]);
-            }
-            select(shell, ui, &response, rect);
-            paint(shell, ui, rect);
-        });
+fn canvas(shell: &mut Shell, ui: &mut egui::Ui) {
+    let response = ui.allocate_rect(ui.max_rect(), Sense::click_and_drag());
+    let rect = response.rect;
+    shell.canvas_seen([rect.width(), rect.height()]);
+    if response.hovered() {
+        wheel(shell, ui, rect);
+    }
+    let dragged = [PointerButton::Primary, PointerButton::Middle]
+        .into_iter()
+        .any(|button| response.dragged_by(button));
+    if dragged {
+        let delta = response.drag_delta();
+        shell.pan([delta.x, delta.y]);
+    }
+    select(shell, ui, &response, rect);
+    paint(shell, ui, rect);
 }
 
 /// Selects with the left mouse over the canvas: a click picks the topmost

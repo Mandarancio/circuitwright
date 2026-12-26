@@ -1,0 +1,1091 @@
+//! The window: workspaces along the top, areas the user arranges below,
+//! and a status bar.
+//!
+//! [`Layout`] says where everything is; this draws it and turns the mouse
+//! into calls on it:
+//!
+//! - the gap between two areas is dragged to resize them;
+//! - an area is dragged by its header onto another: to its middle to swap
+//!   the two, to one of its sides to dock there;
+//! - a bottom corner is dragged into its area to split it, or into the
+//!   area next to it to take that one's room.
+//!
+//! The rest is by menu, by key or by name; see [`Command`].
+
+mod command;
+mod editor;
+mod icons;
+#[cfg(test)]
+mod tests;
+mod views;
+
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
+
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, Id, Key as EguiKey, Popup, Pos2, Rect, RichText,
+    Sense, Stroke, StrokeKind, Ui, UiBuilder, ViewportCommand, pos2, vec2,
+};
+
+pub use command::Command;
+use editor::Highlighter;
+use icons::Icon;
+use views::{AreaState, Context};
+
+use crate::key::Key;
+use crate::layout::{AreaId, Axis, Files, Layout, Placed, Side, View};
+use crate::palette::fuzzy_score;
+use crate::shell::Shell;
+use crate::theme;
+use crate::workbench::{Workbench, file_name};
+
+/// The height of an area's header.
+const HEADER: f32 = 26.0;
+/// The side of the corner an area is split from.
+const CORNER: f32 = 14.0;
+/// How far a corner is dragged before it means something.
+const DRAG_START: f32 = 16.0;
+/// How often the disk is looked at, in seconds.
+const LOOK: f64 = 0.5;
+/// How often the KiCad sheet is autosaved, in seconds.
+const AUTOSAVE: f64 = 60.0;
+
+/// Something being dragged across the areas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drag {
+    /// An area, by its header.
+    Area(AreaId),
+    /// An area's corner, from where it was pressed.
+    Corner(AreaId, Pos2),
+}
+
+/// What letting go of a [`Drag`] here would do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drop {
+    Swap(AreaId, AreaId),
+    Dock(AreaId, AreaId, Side),
+    Split(AreaId, Axis, f32),
+    /// The first area takes the room of the second.
+    Join(AreaId, AreaId),
+}
+
+/// The palette's state while it is open.
+#[derive(Debug, Default)]
+struct Palette {
+    query: String,
+    index: usize,
+}
+
+/// The window.
+pub struct Desk {
+    pub workbench: Workbench,
+    pub layout: Layout,
+    /// The KiCad sheet's editor, when the project has one.
+    shell: Option<Shell>,
+    files: Files,
+    /// The layout as it was last read or written.
+    stored: Layout,
+    ngspice: String,
+    highlighter: Highlighter,
+    states: HashMap<AreaId, AreaState>,
+    /// The area last clicked: what keys and commands are about.
+    active: Option<AreaId>,
+    drag: Option<Drag>,
+    placed: Placed,
+    palette: Option<Palette>,
+    renaming: Option<(usize, String)>,
+    new_file: Option<String>,
+    /// Whether the user is being asked about unsaved changes.
+    asking: bool,
+    /// Whether the window may close without asking.
+    may_close: bool,
+    /// An export under way; it ends with a word about it.
+    export: Option<Receiver<String>>,
+    looked: f64,
+    autosaved: f64,
+}
+
+impl Desk {
+    pub fn new(
+        mut workbench: Workbench,
+        shell: Option<Shell>,
+        files: Files,
+        ngspice: String,
+    ) -> Self {
+        let (mut layout, problem) = Layout::load(&files, shell.is_some());
+        // A KiCad project without code opens on its sheet, until the user
+        // has a layout of their own for it.
+        if shell.is_some() && workbench.open_file.is_none() && !files.project.exists() {
+            let on_sheet = |workspace: &crate::layout::Workspace| {
+                workspace.root.areas().iter().any(|area| area.1 == View::Sheet)
+            };
+            if let Some(index) = layout.workspaces.iter().position(on_sheet) {
+                layout.active = index;
+            }
+        }
+        if problem.is_some() {
+            workbench.message = problem;
+        }
+        // Keys go to what is worked on, not to the first area there is.
+        let main = [View::Sheet, View::Editor];
+        let areas = layout.areas();
+        let active = main
+            .iter()
+            .find_map(|view| areas.iter().find(|area| area.1 == *view))
+            .map(|area| area.0);
+        Self {
+            workbench,
+            stored: layout.clone(),
+            layout,
+            shell,
+            files,
+            ngspice,
+            highlighter: Highlighter::default(),
+            states: HashMap::new(),
+            active,
+            drag: None,
+            placed: Placed::default(),
+            palette: None,
+            renaming: None,
+            new_file: None,
+            asking: false,
+            may_close: false,
+            export: None,
+            looked: 0.0,
+            autosaved: 0.0,
+        }
+    }
+
+    /// Draws a frame, once [`theme::apply`] has been.
+    pub fn ui(&mut self, ctx: &egui::Context) {
+        self.look_around(ctx);
+        self.closing(ctx);
+        let mut commands = self.keys(ctx);
+        self.top_bar(ctx, &mut commands);
+        self.status_bar(ctx, &mut commands);
+        let ground = egui::Frame::NONE.fill(theme::GROUND);
+        egui::CentralPanel::default().frame(ground).show(ctx, |ui| self.areas(ui, &mut commands));
+        self.palette(ctx, &mut commands);
+        self.question(ctx);
+        for command in commands {
+            self.perform(command, ctx);
+        }
+        self.keep_layout(ctx);
+    }
+
+    /// Takes in what happened outside the window since the last frame.
+    fn look_around(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        if now - self.looked >= LOOK {
+            self.looked = now;
+            self.workbench.check_disk();
+            if self.shows(View::Files) {
+                self.workbench.rescan();
+            }
+        }
+        ctx.request_repaint_after(Duration::from_secs_f64(LOOK));
+        if let Some(shell) = self.shell.as_mut()
+            && now - self.autosaved >= AUTOSAVE {
+                self.autosaved = now;
+                shell.autosave_tick(crate::autosave::now());
+            }
+
+        let mut next = None;
+        if self.workbench.sim.poll() {
+            next = Some(Duration::from_millis(30));
+        }
+        if let Some(export) = &self.export {
+            match export.try_recv() {
+                Ok(message) => {
+                    self.workbench.message = Some(message);
+                    self.export = None;
+                }
+                Err(TryRecvError::Empty) => next = Some(Duration::from_millis(50)),
+                Err(TryRecvError::Disconnected) => self.export = None,
+            }
+        }
+        if self.shows(View::View3d) {
+            next = [next, self.workbench.update_model()].into_iter().flatten().min();
+        }
+        if let Some(next) = next {
+            ctx.request_repaint_after(next);
+        }
+    }
+
+    /// Whether `view` is on screen.
+    fn shows(&self, view: View) -> bool {
+        let all = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0));
+        self.layout.place(all).areas.iter().any(|area| area.1 == view)
+    }
+
+    /// Asks before unsaved changes are lost with the window.
+    fn closing(&mut self, ctx: &egui::Context) {
+        let wanted = ctx.input(|input| input.viewport().close_requested());
+        if wanted && !self.may_close && !self.workbench.unsaved().is_empty() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.asking = true;
+        }
+    }
+
+    /// Whether the KiCad sheet has the keyboard.
+    fn sheet_listens(&self, ctx: &egui::Context) -> bool {
+        self.shell.is_some()
+            && self.active.and_then(|id| self.layout.view(id)) == Some(View::Sheet)
+            && ctx.memory(|memory| memory.focused().is_none())
+    }
+
+    /// The commands whose keys were pressed. The rest of the keys go to the
+    /// KiCad sheet when it is the active area.
+    fn keys(&mut self, ctx: &egui::Context) -> Vec<Command> {
+        if self.palette.is_some() || self.asking {
+            return Vec::new();
+        }
+        let sheet = self.sheet_listens(ctx);
+        let mut keyed: Vec<Command> = Command::all();
+        keyed.push(Command::Palette);
+        // egui takes Ctrl+Shift+S for Ctrl+S as well: the longer goes first.
+        keyed.sort_by_key(|command| !command.shortcut().is_some_and(|key| key.modifiers.shift));
+        let pressed: Vec<Command> = keyed
+            .into_iter()
+            .filter(|command| !sheet || command.works_over_sheet())
+            .filter(|command| {
+                command
+                    .shortcut()
+                    .is_some_and(|key| ctx.input_mut(|input| input.consume_shortcut(&key)))
+            })
+            .collect();
+        if let Some(shell) = self.shell.as_mut().filter(|_| sheet) {
+            let keys: Vec<Key> =
+                ctx.input(|input| input.events.iter().filter_map(translate).collect());
+            for key in keys {
+                if shell.key(key).is_some() && shell.wants_quit() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+        }
+        if ctx.input(|input| input.key_pressed(EguiKey::Escape)) {
+            self.drag = None;
+        }
+        pressed
+    }
+
+    /// The area commands are about.
+    fn active(&self) -> Option<AreaId> {
+        self.active
+            .filter(|id| self.layout.view(*id).is_some())
+            .or_else(|| self.layout.areas().first().map(|area| area.0))
+    }
+
+    /// Does what a menu, a key or the palette asked for.
+    pub fn perform(&mut self, command: Command, ctx: &egui::Context) {
+        let area = self.active();
+        let split = |layout: &mut Layout, axis| area.and_then(|id| layout.split(id, axis, 0.5));
+        match command {
+            Command::NewFile => {
+                self.layout.reveal(View::Files);
+                self.new_file = Some(String::new());
+            }
+            Command::Save | Command::SaveAll => {
+                let saved = if command == Command::Save {
+                    self.workbench.save()
+                } else {
+                    self.workbench.save_all()
+                };
+                self.workbench.message =
+                    saved.err().map(|error| format!("cannot save: {error}"));
+            }
+            Command::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Command::Simulate => {
+                self.workbench.simulate(self.ngspice.clone());
+                let results = [View::Plots, View::Thermal, View::Tests];
+                if self.workbench.sim.running() && !results.iter().any(|view| self.shows(*view)) {
+                    self.layout.reveal(View::Plots);
+                }
+            }
+            Command::ExportGerbers => self.export_gerbers(),
+            Command::ExportGlb => self.export_glb(),
+            Command::Show(view) => self.layout.reveal(view),
+            Command::Fit => {
+                if let Some((id, view)) = area.and_then(|id| Some((id, self.layout.view(id)?))) {
+                    self.states.entry(id).or_default().fit(view);
+                }
+            }
+            Command::SplitRight => {
+                split(&mut self.layout, Axis::Columns);
+            }
+            Command::SplitDown => {
+                split(&mut self.layout, Axis::Rows);
+            }
+            Command::Maximize => {
+                if let Some(id) = area {
+                    self.layout.toggle_maximized(id);
+                }
+            }
+            Command::CloseArea => {
+                if let Some(id) = area {
+                    self.layout.close(id);
+                }
+            }
+            Command::NextWorkspace | Command::PreviousWorkspace => {
+                let count = self.layout.workspaces.len();
+                let step = if command == Command::NextWorkspace { 1 } else { count - 1 };
+                self.layout.active = (self.layout.active + step) % count;
+            }
+            Command::DuplicateWorkspace => self.layout.duplicate_workspace(self.layout.active),
+            Command::KeepLayout => {
+                self.workbench.message = Some(match self.layout.save(&self.files.user) {
+                    Ok(()) => "This layout is now the default for new projects".into(),
+                    Err(error) => format!("cannot save the layout: {error}"),
+                });
+            }
+            Command::RestoreLayout => {
+                // As a project that has no layout of its own gets it.
+                let files = Files { project: self.files.user.clone(), user: self.files.user.clone() };
+                let (layout, problem) = Layout::load(&files, self.shell.is_some());
+                self.replace_layout(layout);
+                self.workbench.message = problem;
+            }
+            Command::FactoryLayout => {
+                self.replace_layout(Layout::factory(self.shell.is_some()));
+            }
+            Command::Palette => self.palette = Some(Palette::default()),
+        }
+    }
+
+    fn replace_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        // The ids start over, so what was kept by them is another area's.
+        self.states.clear();
+        self.active = None;
+        self.renaming = None;
+    }
+
+    /// Writes the layout to the project once a change to it is complete.
+    fn keep_layout(&mut self, ctx: &egui::Context) {
+        if self.layout == self.stored || ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
+        // What is maximized is not kept, so may be all that differs.
+        if self.layout.to_toml() != self.stored.to_toml()
+            && let Err(error) = self.layout.save(&self.files.project) {
+                self.workbench.message = Some(format!("cannot save the layout: {error}"));
+            }
+        self.stored = self.layout.clone();
+    }
+
+    /// The path an export of the board goes to: next to what it came from.
+    fn export_path(&self, suffix: &str) -> Option<std::path::PathBuf> {
+        let source = self.workbench.pcb.file.as_ref().or(self.workbench.open_file.as_ref())?;
+        let stem = source.file_stem()?.to_string_lossy();
+        Some(source.with_file_name(format!("{stem}{suffix}")))
+    }
+
+    fn export_gerbers(&mut self) {
+        let (Some(board), Some(dir)) = (&self.workbench.pcb.board, self.export_path("-gerbers"))
+        else {
+            self.workbench.message = Some("There is no board to export".into());
+            return;
+        };
+        // A KiCad file holds more than the board model does, such as its
+        // outline: it is plotted as it is.
+        let file = self.workbench.pcb.file.clone();
+        let text = match &file {
+            Some(path) => std::fs::read_to_string(path).map_err(|error| error.to_string()),
+            None => Ok(elec_pcb::write_board(board)),
+        };
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let result = text.and_then(|text| {
+                elec_kicad::gerber::export_gerbers(&text, &dir).map_err(|error| error.to_string())
+            });
+            let message = match result {
+                Ok(files) => {
+                    let caution = if file.is_none() {
+                        " (copper only: the code has no board outline)"
+                    } else {
+                        ""
+                    };
+                    format!("{} Gerbers in {}{caution}", files.len(), dir.display())
+                }
+                Err(error) => format!("Gerber export failed: {error}"),
+            };
+            let _ = sender.send(message);
+        });
+        self.workbench.message = Some("Exporting Gerbers…".into());
+        self.export = Some(receiver);
+    }
+
+    fn export_glb(&mut self) {
+        let message = match (self.workbench.view3d.glb(), self.export_path(".glb")) {
+            _ if self.workbench.view3d.updating() => "The 3D model is still being built".into(),
+            (Some(glb), Some(path)) => match std::fs::write(&path, glb) {
+                Ok(()) => format!("3D model saved as {}", path.display()),
+                Err(error) => format!("cannot write {}: {error}", path.display()),
+            },
+            _ => "There is no 3D model yet; open a 3D view to build it".into(),
+        };
+        self.workbench.message = Some(message);
+    }
+
+    // ----- the bars -------------------------------------------------------
+
+    fn top_bar(&mut self, ctx: &egui::Context, commands: &mut Vec<Command>) {
+        let frame = egui::Frame::NONE
+            .fill(theme::HEADER)
+            .inner_margin(egui::Margin::symmetric(8, 4));
+        egui::TopBottomPanel::top("top").frame(frame).show_separator_line(false).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                self.menus(ui, commands);
+                ui.separator();
+                self.tabs(ui, commands);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if run_button(ui, self.workbench.sim.running()) {
+                        commands.push(Command::Simulate);
+                    }
+                    if ui.button("Find a command").on_hover_text("Ctrl+K").clicked() {
+                        commands.push(Command::Palette);
+                    }
+                });
+            });
+        });
+    }
+
+    fn menus(&self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        use Command::*;
+        ui.menu_button("File", |ui| {
+            items(ui, &[NewFile, Save, SaveAll], commands);
+            ui.separator();
+            items(ui, &[ExportGerbers, ExportGlb], commands);
+            ui.separator();
+            items(ui, &[Quit], commands);
+        });
+        ui.menu_button("View", |ui| {
+            let views: Vec<Command> = self.views().map(Show).collect();
+            items(ui, &views, commands);
+            ui.separator();
+            items(ui, &[Fit], commands);
+        });
+        ui.menu_button("Layout", |ui| {
+            items(ui, &[SplitRight, SplitDown, Maximize, CloseArea], commands);
+            ui.separator();
+            items(ui, &[NextWorkspace, PreviousWorkspace, DuplicateWorkspace], commands);
+            ui.separator();
+            items(ui, &[KeepLayout, RestoreLayout, FactoryLayout], commands);
+        });
+        ui.reset_style();
+    }
+
+    /// The views this project can show.
+    fn views(&self) -> impl Iterator<Item = View> + use<> {
+        let kicad = self.shell.is_some();
+        View::ALL.into_iter().filter(move |view| kicad || *view != View::Sheet)
+    }
+
+    /// The workspaces: a click shows one, a double click renames it, the
+    /// right button has the rest.
+    fn tabs(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        let mut remove = None;
+        let mut duplicate = None;
+        let mut order = None;
+        let count = self.layout.workspaces.len();
+        for index in 0..count {
+            if let Some((_, name)) = self.renaming.as_mut().filter(|renamed| renamed.0 == index) {
+                let field = ui.add(egui::TextEdit::singleline(name).desired_width(90.0));
+                if field.lost_focus() {
+                    let (_, name) = self.renaming.take().expect("it is being renamed");
+                    let kept = !ui.input(|input| input.key_pressed(EguiKey::Escape));
+                    if kept && !name.trim().is_empty() {
+                        self.layout.workspaces[index].name = name.trim().into();
+                    }
+                } else {
+                    field.request_focus();
+                }
+                continue;
+            }
+            let name = self.layout.workspaces[index].name.clone();
+            let tab = ui.selectable_label(self.layout.active == index, &name);
+            if tab.clicked() {
+                self.layout.active = index;
+            }
+            if tab.double_clicked() {
+                self.renaming = Some((index, name.clone()));
+            }
+            tab.context_menu(|ui| {
+                if ui.button("Rename").clicked() {
+                    self.renaming = Some((index, name.clone()));
+                }
+                if ui.button("Duplicate").clicked() {
+                    duplicate = Some(index);
+                }
+                if ui.add_enabled(index > 0, egui::Button::new("Move left")).clicked() {
+                    order = Some((index, index - 1));
+                }
+                if ui.add_enabled(index + 1 < count, egui::Button::new("Move right")).clicked() {
+                    order = Some((index, index + 1));
+                }
+                ui.separator();
+                if ui.add_enabled(count > 1, egui::Button::new("Delete")).clicked() {
+                    remove = Some(index);
+                }
+            });
+        }
+        if icons::button(ui, Icon::Add, "New workspace, starting from this one").clicked() {
+            commands.push(Command::DuplicateWorkspace);
+        }
+        if let Some(index) = duplicate {
+            self.layout.duplicate_workspace(index);
+        }
+        if let Some((from, to)) = order {
+            self.layout.workspaces.swap(from, to);
+            if self.layout.active == from {
+                self.layout.active = to;
+            } else if self.layout.active == to {
+                self.layout.active = from;
+            }
+        }
+        if let Some(index) = remove {
+            self.layout.remove_workspace(index);
+            self.renaming = None;
+        }
+    }
+
+    fn status_bar(&mut self, ctx: &egui::Context, commands: &mut Vec<Command>) {
+        let frame = egui::Frame::NONE
+            .fill(theme::HEADER)
+            .inner_margin(egui::Margin::symmetric(10, 3));
+        let bar = egui::TopBottomPanel::bottom("status").frame(frame).show_separator_line(false);
+        bar.show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let count =
+                    self.workbench.diagnostics.len() + self.workbench.pcb.violations.len();
+                let (text, colour) = match count {
+                    0 => ("No problems".to_string(), theme::GOOD),
+                    1 => ("1 problem".to_string(), theme::BAD),
+                    _ => (format!("{count} problems"), theme::BAD),
+                };
+                let label = RichText::new(text).color(colour);
+                if ui.add(egui::Label::new(label).sense(Sense::click())).clicked() {
+                    commands.push(Command::Show(View::Problems));
+                }
+                let unsaved = self.workbench.unsaved();
+                if !unsaved.is_empty() {
+                    ui.separator();
+                    let names: Vec<String> = unsaved.iter().map(|path| file_name(path)).collect();
+                    ui.label(format!("{} not saved", unsaved.len()))
+                        .on_hover_text(names.join("\n"));
+                }
+                if let Some(part) = &self.workbench.selected {
+                    ui.separator();
+                    ui.colored_label(theme::PICKED, part);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.workbench.sim.running() {
+                        ui.weak("Simulating…");
+                    } else if self.export.is_some()
+                        || (self.shows(View::View3d)
+                            && self.workbench.pcb.board.is_some()
+                            && self.workbench.view3d.updating())
+                    {
+                        ui.weak("Updating…");
+                    }
+                    if let Some(message) = self.workbench.message.clone() {
+                        if icons::button(ui, Icon::Close, "Dismiss").clicked() {
+                            self.workbench.message = None;
+                        }
+                        ui.add(egui::Label::new(&message).truncate()).on_hover_text(message);
+                    }
+                });
+            });
+        });
+    }
+
+    // ----- the areas ------------------------------------------------------
+
+    fn areas(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        let rect = ui.max_rect().shrink(crate::layout::GAP);
+        self.placed = self.layout.place(rect);
+        self.borders(ui);
+        self.activate(ui);
+        for (id, view, rect) in self.placed.areas.clone() {
+            self.area(ui, id, view, rect, commands);
+        }
+        self.dragging(ui);
+        // Forget the areas that are gone, in every workspace.
+        if self.states.len() > 64 {
+            let alive: std::collections::HashSet<AreaId> = self
+                .layout
+                .workspaces
+                .iter()
+                .flat_map(|workspace| workspace.root.areas())
+                .map(|area| area.0)
+                .collect();
+            self.states.retain(|id, _| alive.contains(id));
+        }
+    }
+
+    /// Makes the area under a press the active one.
+    fn activate(&mut self, ui: &Ui) {
+        let pressed = ui.input(|input| {
+            input.pointer.any_pressed().then(|| input.pointer.interact_pos()).flatten()
+        });
+        let Some(at) = pressed else {
+            return;
+        };
+        // Not through a menu or a dialog.
+        if ui.ctx().layer_id_at(at) != Some(ui.layer_id()) {
+            return;
+        }
+        if let Some(area) = self.placed.areas.iter().find(|area| area.2.contains(at)) {
+            self.active = Some(area.0);
+        }
+    }
+
+    fn borders(&mut self, ui: &Ui) {
+        for (index, border) in self.placed.borders.clone().into_iter().enumerate() {
+            let grip = border.rect.expand(2.0);
+            let id = ui.id().with(("border", self.layout.active, index));
+            let response = ui.interact(grip, id, Sense::click_and_drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(match border.axis {
+                    Axis::Columns => CursorIcon::ResizeHorizontal,
+                    Axis::Rows => CursorIcon::ResizeVertical,
+                });
+                ui.painter().rect_filled(border.rect, 2.0, theme::ACCENT);
+            }
+            if response.double_clicked() {
+                self.layout.even_out(&border);
+            } else if let Some(at) = response.interact_pointer_pos().filter(|_| response.dragged())
+            {
+                self.layout.drag_border(&border, at);
+                // This frame already, or the border trails the pointer.
+                let window = ui.max_rect().shrink(crate::layout::GAP);
+                self.placed = self.layout.place(window);
+            }
+        }
+    }
+
+    fn area(
+        &mut self,
+        ui: &mut Ui,
+        id: AreaId,
+        view: View,
+        rect: Rect,
+        commands: &mut Vec<Command>,
+    ) {
+        let active = self.active() == Some(id);
+        let (header, body) = rect.split_top_bottom_at_y(rect.top() + HEADER);
+        ui.painter().rect_filled(rect, 5.0, theme::PANEL);
+        let rounding = egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 };
+        ui.painter().rect_filled(header, rounding, theme::HEADER);
+
+        // Under the header's buttons, so that they come first.
+        let grip = ui.interact(header, Id::new(("header", id.0)), Sense::click_and_drag());
+        if grip.drag_started() {
+            self.drag = Some(Drag::Area(id));
+        }
+        if grip.double_clicked() {
+            self.layout.toggle_maximized(id);
+        }
+        grip.context_menu(|ui| self.area_menu(ui, id));
+
+        let inside = header.shrink2(vec2(5.0, 0.0));
+        let buttons = if rect.width() > 260.0 { 4 } else { 1 };
+        let right = Rect::from_min_max(
+            pos2(inside.right() - 23.0 * buttons as f32, inside.top()),
+            inside.max,
+        );
+        let mut bar = child(ui, (id.0, "buttons"), right, egui::Layout::right_to_left(egui::Align::Center));
+        bar.spacing_mut().item_spacing.x = 3.0;
+        if icons::button(&mut bar, Icon::Close, "Close area (Ctrl+W)").clicked() {
+            self.layout.close(id);
+        }
+        if buttons > 1 {
+            let maximized = self.layout.workspace().maximized == Some(id);
+            let (icon, hint) = if maximized {
+                (Icon::Restore, "Restore (Ctrl+Space)")
+            } else {
+                (Icon::Maximize, "Maximize (Ctrl+Space)")
+            };
+            if icons::button(&mut bar, icon, hint).clicked() {
+                self.layout.toggle_maximized(id);
+            }
+            if icons::button(&mut bar, Icon::SplitDown, "Split down").clicked() {
+                self.layout.split(id, Axis::Rows, 0.5);
+            }
+            if icons::button(&mut bar, Icon::SplitRight, "Split right (Ctrl+\\)").clicked() {
+                self.layout.split(id, Axis::Columns, 0.5);
+            }
+        }
+
+        let left = Rect::from_min_max(inside.min, pos2(right.left() - 4.0, inside.bottom()));
+        let mut bar = child(ui, (id.0, "bar"), left, egui::Layout::left_to_right(egui::Align::Center));
+        self.view_menu(&mut bar, id, view, active);
+        let mut context = Context {
+            workbench: &mut self.workbench,
+            shell: self.shell.as_mut(),
+            highlighter: &self.highlighter,
+            commands,
+            new_file: &mut self.new_file,
+        };
+        let state = self.states.entry(id).or_default();
+        views::controls(&mut bar, view, state, &mut context);
+
+        let body = body.shrink2(vec2(1.0, 0.0)).with_max_y(body.bottom() - 2.0);
+        if body.height() > 4.0 && body.width() > 4.0 {
+            let mut inner = child(ui, (id.0, view), body, egui::Layout::top_down(egui::Align::Min));
+            views::body(&mut inner, view, state, &mut context);
+        }
+        if active {
+            let edge = Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.7));
+            ui.painter().rect_stroke(rect, 5.0, edge, StrokeKind::Inside);
+        }
+        self.corners(ui, id, rect);
+    }
+
+    /// The area's view, and the menu to choose another.
+    fn view_menu(&mut self, ui: &mut Ui, id: AreaId, view: View, active: bool) {
+        let font = FontId::proportional(13.0);
+        let colour = if active { Color32::WHITE } else { theme::TEXT };
+        let name = ui.painter().layout_no_wrap(view.name().into(), font, colour);
+        let size = vec2(name.size().x + 40.0, 20.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        if response.hovered() {
+            let fill = ui.visuals().widgets.hovered.bg_fill;
+            ui.painter().rect_filled(rect, 4.0, fill);
+        }
+        let tint = if active { theme::ACCENT } else { theme::FAINT };
+        let middle = rect.center().y;
+        let icon = Icon::View(view);
+        icons::paint(ui.painter(), pos2(rect.left() + 12.0, middle), 12.0, icon, tint);
+        let at = pos2(rect.left() + 24.0, middle - name.size().y / 2.0);
+        ui.painter().galley(at, name, colour);
+        let tip = pos2(rect.right() - 8.0, middle);
+        let arrow = [vec2(-3.0, -1.5), vec2(0.0, 1.5), vec2(3.0, -1.5)].map(|by| tip + by);
+        let stroke = Stroke::new(1.2, theme::FAINT);
+        ui.painter().add(egui::Shape::line(arrow.to_vec(), stroke));
+        let response = response.on_hover_text("Choose what this area shows");
+        Popup::menu(&response).show(|ui| {
+            for other in self.views() {
+                if view_item(ui, other, other == view).clicked() {
+                    self.layout.set_view(id, other);
+                }
+            }
+        });
+    }
+
+    fn area_menu(&mut self, ui: &mut Ui, id: AreaId) {
+        if ui.button("Split right").clicked() {
+            self.layout.split(id, Axis::Columns, 0.5);
+        }
+        if ui.button("Split down").clicked() {
+            self.layout.split(id, Axis::Rows, 0.5);
+        }
+        if ui.button("Maximize or restore").clicked() {
+            self.layout.toggle_maximized(id);
+        }
+        ui.separator();
+        if ui.button("Close").clicked() {
+            self.layout.close(id);
+        }
+    }
+
+    /// The bottom corners an area is split and joined from.
+    fn corners(&mut self, ui: &Ui, id: AreaId, rect: Rect) {
+        for (name, corner, inward) in [
+            ("left", rect.left_bottom(), vec2(1.0, -1.0)),
+            ("right", rect.right_bottom(), vec2(-1.0, -1.0)),
+        ] {
+            let grip = Rect::from_two_pos(corner, corner + inward * CORNER);
+            let response = ui.interact(grip, Id::new(("corner", id.0, name)), Sense::drag());
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                let tip = |x: f32, y: f32| corner + vec2(x * inward.x, y * inward.y) * CORNER;
+                let points = vec![tip(0.0, 0.0), tip(1.0, 0.0), tip(0.0, 1.0)];
+                let shape = egui::Shape::convex_polygon(points, theme::ACCENT, Stroke::NONE);
+                ui.painter().add(shape);
+                response.clone().on_hover_text("Drag to split this area or to join it with its neighbour");
+            }
+            if response.drag_started() {
+                let from = ui.input(|input| input.pointer.press_origin()).unwrap_or(corner);
+                self.drag = Some(Drag::Corner(id, from));
+            }
+        }
+    }
+
+    /// What letting go at `at` would do, and the part of the window it
+    /// would do it to.
+    fn drop_at(&self, drag: Drag, at: Pos2) -> Option<(Drop, Rect)> {
+        let (target, _, rect) = *self.placed.areas.iter().find(|area| area.2.contains(at))?;
+        match drag {
+            Drag::Area(id) if id == target => None,
+            Drag::Area(id) => {
+                let part = (at - rect.min) / rect.size();
+                let middle = rect.center();
+                let (side, zone) = [
+                    (Side::Left, part.x, rect.with_max_x(middle.x)),
+                    (Side::Right, 1.0 - part.x, rect.with_min_x(middle.x)),
+                    (Side::Top, part.y, rect.with_max_y(middle.y)),
+                    (Side::Bottom, 1.0 - part.y, rect.with_min_y(middle.y)),
+                ]
+                .into_iter()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|side| side.1 < 0.28)
+                .map(|side| (side.0, side.2))
+                .unzip();
+                Some(match (side, zone) {
+                    (Some(side), Some(zone)) => (Drop::Dock(id, target, side), zone),
+                    _ => (Drop::Swap(id, target), rect),
+                })
+            }
+            Drag::Corner(id, from) if id == target => {
+                let moved = at - from;
+                if moved.length() < DRAG_START {
+                    return None;
+                }
+                Some(if moved.x.abs() > moved.y.abs() {
+                    let ratio = (at.x - rect.left()) / rect.width();
+                    (Drop::Split(id, Axis::Columns, ratio), rect.with_min_x(at.x))
+                } else {
+                    let ratio = (at.y - rect.top()) / rect.height();
+                    (Drop::Split(id, Axis::Rows, ratio), rect.with_min_y(at.y))
+                })
+            }
+            Drag::Corner(id, _) => {
+                self.layout.can_join(id, target).then_some((Drop::Join(id, target), rect))
+            }
+        }
+    }
+
+    /// Shows what the drag under way would do, and does it at its end.
+    fn dragging(&mut self, ui: &Ui) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let (at, released) =
+            ui.input(|input| (input.pointer.latest_pos(), !input.pointer.any_down()));
+        let drop = at.and_then(|at| self.drop_at(drag, at));
+        if released {
+            self.drag = None;
+            match drop.map(|drop| drop.0) {
+                Some(Drop::Swap(a, b)) => self.layout.swap(a, b),
+                Some(Drop::Dock(id, target, side)) => {
+                    self.layout.dock(id, target, side);
+                }
+                Some(Drop::Split(id, axis, ratio)) => {
+                    self.layout.split(id, axis, ratio);
+                }
+                Some(Drop::Join(_, gone)) => {
+                    self.layout.close(gone);
+                }
+                None => {}
+            }
+            return;
+        }
+        ui.ctx().set_cursor_icon(match drag {
+            Drag::Area(_) => CursorIcon::Grabbing,
+            Drag::Corner(..) => CursorIcon::Crosshair,
+        });
+        if let Some((drop, zone)) = drop {
+            let what = match drop {
+                Drop::Swap(..) => "Swap",
+                Drop::Dock(..) => "Move here",
+                Drop::Split(..) => "Split",
+                Drop::Join(..) => "Join",
+            };
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                Id::new("drop"),
+            ));
+            painter.rect_filled(zone, 5.0, theme::ACCENT.gamma_multiply(0.28));
+            painter.rect_stroke(zone, 5.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+            let font = FontId::proportional(16.0);
+            painter.text(zone.center(), Align2::CENTER_CENTER, what, font, Color32::WHITE);
+        }
+    }
+
+    // ----- over the window ------------------------------------------------
+
+    /// The palette: a command by a few letters of its name.
+    fn palette(&mut self, ctx: &egui::Context, commands: &mut Vec<Command>) {
+        let Some(mut palette) = self.palette.take() else {
+            return;
+        };
+        let mut found: Vec<(i64, Command)> = Command::all()
+            .into_iter()
+            .filter(|command| *command != Command::Show(View::Sheet) || self.shell.is_some())
+            .filter_map(|command| Some((fuzzy_score(&palette.query, &command.label())?, command)))
+            .collect();
+        // Equal scores stay in the list's own order.
+        found.sort_by_key(|(score, _)| -score);
+        let mut step = 0;
+        let (mut chosen, mut open) = (None, true);
+        ctx.input_mut(|input| {
+            step += input.count_and_consume_key(egui::Modifiers::NONE, EguiKey::ArrowDown) as isize;
+            step -= input.count_and_consume_key(egui::Modifiers::NONE, EguiKey::ArrowUp) as isize;
+            if input.consume_key(egui::Modifiers::NONE, EguiKey::Enter) {
+                chosen = Some(palette.index);
+            }
+            open = !input.consume_key(egui::Modifiers::NONE, EguiKey::Escape);
+        });
+        if !found.is_empty() {
+            let count = found.len() as isize;
+            palette.index = (palette.index as isize + step).rem_euclid(count) as usize;
+        }
+        let window = egui::Modal::new(Id::new("palette")).area(
+            egui::Modal::default_area(Id::new("palette"))
+                .anchor(Align2::CENTER_TOP, vec2(0.0, 70.0)),
+        );
+        let shown = window.show(ctx, |ui| {
+            ui.set_width(420.0);
+            let field = egui::TextEdit::singleline(&mut palette.query)
+                .hint_text("Find a command")
+                .desired_width(f32::INFINITY);
+            let field = ui.add(field);
+            field.request_focus();
+            if field.changed() {
+                palette.index = 0;
+            }
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (index, (_, command)) in found.iter().enumerate() {
+                    let row = item(ui, *command, index == palette.index);
+                    if row.clicked() {
+                        chosen = Some(index);
+                    }
+                    if index == palette.index && step != 0 {
+                        row.scroll_to_me(None);
+                    }
+                }
+                if found.is_empty() {
+                    ui.weak("No command by that name");
+                }
+            });
+        });
+        if let Some((_, command)) = chosen.and_then(|index| found.get(index)) {
+            commands.push(*command);
+        } else if open && !shown.should_close() {
+            self.palette = Some(palette);
+        }
+    }
+
+    /// The question before unsaved changes are dropped.
+    fn question(&mut self, ctx: &egui::Context) {
+        if !self.asking {
+            return;
+        }
+        let modal = egui::Modal::new(Id::new("unsaved")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading("Save your changes?");
+            ui.add_space(4.0);
+            for path in self.workbench.unsaved() {
+                ui.label(file_name(&path));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save and quit").clicked() {
+                    match self.workbench.save_all() {
+                        Ok(()) => self.may_close = true,
+                        Err(error) => {
+                            self.workbench.message = Some(format!("cannot save: {error}"));
+                        }
+                    }
+                    self.asking = false;
+                }
+                if ui.button("Quit without saving").clicked() {
+                    self.may_close = true;
+                    self.asking = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.asking = false;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.asking = false;
+        }
+        if self.may_close {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+}
+
+/// A part of the window with a `Ui` of its own, that nothing leaves.
+fn child(ui: &mut Ui, id: impl std::hash::Hash, rect: Rect, layout: egui::Layout) -> Ui {
+    let builder = UiBuilder::new().id_salt(id).max_rect(rect).layout(layout);
+    let mut child = ui.new_child(builder);
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child
+}
+
+fn items(ui: &mut Ui, commands: &[Command], chosen: &mut Vec<Command>) {
+    for command in commands {
+        if item(ui, *command, false).clicked() {
+            chosen.push(*command);
+        }
+    }
+}
+
+/// A command in a list, with its key.
+fn item(ui: &mut Ui, command: Command, picked: bool) -> egui::Response {
+    let mut button = egui::Button::selectable(picked, command.label())
+        .min_size(vec2(ui.available_width().max(220.0), 22.0));
+    if let Some(key) = command.shortcut() {
+        button = button.shortcut_text(ui.ctx().format_shortcut(&key));
+    }
+    ui.add(button)
+}
+
+fn view_item(ui: &mut Ui, view: View, picked: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(150.0, 22.0), Sense::click());
+    if response.hovered() || picked {
+        let fill =
+            if picked { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.hovered.bg_fill };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    }
+    let middle = rect.center().y;
+    let icon = Icon::View(view);
+    icons::paint(ui.painter(), pos2(rect.left() + 14.0, middle), 12.0, icon, theme::TEXT);
+    let at = pos2(rect.left() + 28.0, middle);
+    let font = FontId::proportional(13.0);
+    ui.painter().text(at, Align2::LEFT_CENTER, view.name(), font, theme::TEXT);
+    response
+}
+
+fn run_button(ui: &mut Ui, running: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 20.0), Sense::click());
+    let fill = if response.hovered() { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.8) };
+    ui.painter().rect_filled(rect, 4.0, if running { theme::GRID } else { fill });
+    let (text, icon) = (pos2(rect.left() + 26.0, rect.center().y), rect.left_center() + vec2(14.0, 0.0));
+    if running {
+        egui::Spinner::new().paint_at(ui, Rect::from_center_size(icon, vec2(12.0, 12.0)));
+    } else {
+        icons::paint(ui.painter(), icon, 10.0, Icon::Run, Color32::WHITE);
+    }
+    let font = FontId::proportional(13.0);
+    ui.painter().text(text, Align2::LEFT_CENTER, "Run", font, Color32::WHITE);
+    response.on_hover_text("Run simulation and tests (F5)").clicked() && !running
+}
+
+/// The shell key of a window event, if it is one the shell knows.
+fn translate(event: &egui::Event) -> Option<Key> {
+    match event {
+        egui::Event::Key { key, pressed: true, modifiers, .. } => match key {
+            EguiKey::Enter | EguiKey::Tab if modifiers.is_none() => Some(Key::Enter),
+            EguiKey::Escape => Some(Key::Escape),
+            EguiKey::Backspace => Some(Key::Backspace),
+            EguiKey::ArrowUp => Some(Key::ArrowUp),
+            EguiKey::ArrowDown => Some(Key::ArrowDown),
+            _ if modifiers.ctrl && !modifiers.alt => {
+                let name = key.name();
+                let letter = name.chars().next()?;
+                (letter.is_ascii_alphabetic() && name.len() == 1)
+                    .then(|| Key::Ctrl(letter.to_ascii_lowercase()))
+            }
+            _ => None,
+        },
+        egui::Event::Text(text) => Key::from_text(text),
+        _ => None,
+    }
+}

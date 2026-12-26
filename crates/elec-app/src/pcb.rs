@@ -1,21 +1,17 @@
-//! The PCB view: a `.kicad_pcb` board drawn in the workbench's view pane.
-//!
-//! This is the read half of the split view for boards — the canvas that
-//! shows what the board means. It is stateless: every frame the drawing is
-//! rebuilt from the [`elec_pcb::Board`], and the viewport is re-fitted to
-//! the board's bounds, so the canvas always shows the whole board. The
-//! caller keeps the pan/zoom [`Viewport`] between frames and the layer
-//! toggle in its own state.
+//! The PCB view: the board's copper, pads and missing connections, one
+//! layer on top.
 
 use eframe::egui;
-use egui::epaint::{CircleShape, PathShape};
+use egui::epaint::PathShape;
 use elec_core::geometry::{Millimetres, Point};
 use elec_pcb::{Board, Layer, PadShape};
 
-use crate::viewport::{Bounds, Canvas, Viewport};
+use crate::nav::Nav;
+use crate::theme;
+use crate::viewport::Bounds;
 
-/// The colour of the board's substrate, as KiCad's dark view has it.
-pub const SUBSTRATE: egui::Color32 = egui::Color32::from_rgb(20, 24, 30);
+/// The board material.
+pub const SUBSTRATE: egui::Color32 = egui::Color32::from_rgb(30, 52, 46);
 
 /// The top copper layer's ink.
 const TOP_COPPER: egui::Color32 = egui::Color32::from_rgb(255, 96, 96);
@@ -34,6 +30,9 @@ fn zone_fill(layer: Layer) -> egui::Color32 {
 /// The ratsnest line.
 const RATS: egui::Color32 = egui::Color32::from_rgb(255, 224, 96);
 
+/// The copper of a via, on every layer it joins.
+const VIA: egui::Color32 = egui::Color32::from_rgb(196, 178, 112);
+
 /// The drill hole of a through-hole pad or via.
 const DRILL: egui::Color32 = egui::Color32::from_rgb(12, 12, 12);
 
@@ -47,216 +46,200 @@ const LINE_FLOOR: f32 = 1.0;
 /// dropped rather than drawn illegibly small.
 const LABEL_FLOOR: f32 = 6.0;
 
-/// Draws `board` in the pane `ui` owns, fitted to the board's bounds.
-///
-/// `layer` picks which copper layer is on top; the other layer is dimmed
-/// underneath. `ratsnest_lines`, when given, is the netlist the view draws
-/// as thin lines (the output of [`elec_pcb::ratsnest`]). `thermal`, when
-/// given, tints each footprint's body with its heat colour (the same ramp
-/// the Thermal table's swatches use), so a hot part reads hot on the board
-/// at a glance.
-pub fn pcb(
+/// What the PCB view shows.
+pub struct Scene<'a> {
+    pub board: &'a Board,
+    /// The copper layer on top; the other is dimmed.
+    pub layer: Layer,
+    /// The connections the copper has not made yet.
+    pub rats: &'a [elec_pcb::Rat],
+    /// Tints each footprint with its heat colour, the ramp the Thermal
+    /// table's swatches use.
+    pub thermal: Option<&'a elec_thermal::ThermalReport>,
+    /// The part picked, by reference.
+    pub selected: Option<&'a str>,
+    /// Whether to draw the board body around the parts. The board model
+    /// holds no outline, so only a board from the code, whose 3D model
+    /// gets the same body, is drawn with one.
+    pub body: bool,
+}
+
+/// The board material around the parts of a board without an outline of
+/// its own, in millimetres.
+pub(crate) const BODY_MARGIN: f64 = 2.0;
+
+/// The grid of the board, in millimetres.
+const GRID: f64 = 1.0;
+
+/// Draws the board in `rect` and returns the reference of the footprint
+/// clicked: `Some(None)` for a click on nothing.
+pub fn show(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    board: &Board,
-    viewport: &mut Viewport,
-    layer: Layer,
-    ratsnest_lines: Option<&[elec_pcb::ratsnest::Rat]>,
-    thermal: Option<&elec_thermal::ThermalReport>,
-    refit: &mut bool,
-) {
-    let canvas: Canvas = [rect.width(), rect.height()];
-    let bounds = board_bounds(board);
-
+    scene: &Scene,
+    nav: &mut Nav,
+) -> Option<Option<String>> {
+    let (board, layer) = (scene.board, scene.layer);
+    let parts = board_bounds(board);
+    let mut bounds = parts;
+    if scene.body && !parts.is_empty() {
+        bounds.min.x.0 -= BODY_MARGIN;
+        bounds.min.y.0 -= BODY_MARGIN;
+        bounds.max.x.0 += BODY_MARGIN;
+        bounds.max.y.0 += BODY_MARGIN;
+    }
+    let response = nav.interact(ui, rect, bounds);
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 0.0, SUBSTRATE);
-
-    if bounds.is_empty() || canvas[0] <= 0.0 || canvas[1] <= 0.0 {
-        return;
+    nav.paint_grid(&painter, rect, GRID);
+    if bounds.is_empty() {
+        return None;
     }
-    // Pan and zoom: the middle mouse (or right) drag pans, the wheel zooms
-    // about the pointer. `viewport` is the caller's, kept between frames.
-    let response =
-        ui.interact(rect, egui::Id::new("pcb_canvas"), egui::Sense::drag() | egui::Sense::click());
-    if response.dragged() {
-        let delta = response.drag_delta();
-        viewport.pan([-delta.x, -delta.y]);
-    }
-    if response.double_clicked() {
-        viewport.fit(bounds, canvas);
-    }
-    let zoom = ui.input(|input| input.smooth_scroll_delta.y);
-    if zoom != 0.0 {
-        let anchor = ui
-            .input(|input| input.pointer.latest_pos())
-            .map(|pos| [pos.x - rect.left(), pos.y - rect.top()])
-            .unwrap_or([rect.width() / 2.0, rect.height() / 2.0]);
-        let factor = if zoom > 0.0 { 1.1 } else { 1.0 / 1.1 };
-        viewport.zoom(factor, anchor, canvas);
-    }
-    // Fit the board when the pane was just resized (the caller tracks the
-    // pane size and sets this on change).
-    if *refit {
-        viewport.fit(bounds, canvas);
-        *refit = false;
+    let at = |point: [f64; 2]| nav.to_screen(rect, point);
+    let mm = |value: f64| (value * f64::from(nav.scale())) as f32;
+    let on_screen =
+        |b: &Bounds| egui::Rect::from_two_pos(at([b.min.x.0, b.min.y.0]), at([b.max.x.0, b.max.y.0]));
+    if scene.body {
+        painter.rect_filled(on_screen(&bounds), 3.0, SUBSTRATE);
     }
 
+    let clicked = response.clicked().then(|| {
+        let pointer = response.interact_pointer_pos()?;
+        board
+            .footprints
+            .iter()
+            .filter(|f| on_screen(&footprint_body(f)).expand(4.0).contains(pointer))
+            // The smallest is on top of what it lies within.
+            .min_by(|a, b| {
+                let area = |f| on_screen(&footprint_body(f)).area();
+                area(a).total_cmp(&area(b))
+            })
+            .map(|f| f.reference.clone())
+    });
 
-    let at = |point: [f64; 2]| {
-        let [x, y] = viewport.to_canvas(
-            Point {
-                x: Millimetres(point[0]),
-                y: Millimetres(point[1]),
-            },
-            canvas,
-        );
-        egui::pos2(rect.left() + x, rect.top() + y)
-    };
-    let mm = |value: f64| (value * f64::from(viewport.scale())) as f32;
-
-    // Zones first: the copper fill sits under the tracks and pads.
-    for zone in &board.zones {
-        if zone.polygon.len() < 3 {
-            continue;
-        }
-        let zone_layer = match zone.layer {
-            elec_pcb::ZoneLayer::Fcu => Layer::Fcu,
-            elec_pcb::ZoneLayer::Bcu => Layer::Bcu,
-        };
-        let dimmed = zone_layer != layer;
-        let fill = zone_fill(zone_layer);
-        let points: Vec<egui::Pos2> = zone.polygon.iter().map(|p| at(*p)).collect();
-        let paint = if dimmed {
-            egui::Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 12)
-        } else {
-            fill
-        };
-        painter.add(PathShape::convex_polygon(points, paint, egui::Stroke::NONE));
-    }
-
-    // Tracks, then vias, then pads: copper on top of copper.
-    for segment in &board.segments {
-        let dimmed = segment.layer != layer;
-        let colour = if dimmed {
-            dim(segment.layer)
-        } else {
-            solid(segment.layer)
-        };
-        let width = (mm(segment.width)).max(LINE_FLOOR);
-        painter.line_segment([at(segment.start), at(segment.end)], egui::Stroke::new(width, colour));
-    }
-    for via in &board.vias {
-        let dimmed = !via.layers.contains(&layer);
-        let colour = if dimmed { dim(Layer::Fcu) } else { solid(Layer::Fcu) };
-        let radius = (mm(via.size) / 2.0).max(LINE_FLOOR / 2.0);
-        painter.add(CircleShape::filled(at(via.at), radius, colour));
-        if via.drill > 0.0 {
-            let drill_radius = (mm(via.drill) / 2.0).max(LINE_FLOOR / 2.0);
-            painter.add(CircleShape::filled(at(via.at), drill_radius, DRILL));
-        }
-    }
-
-    // Footprints: the body (thermal tint under the pads), the pads, and the
-    // pad numbers.
-    let heat: std::collections::HashMap<String, elec_thermal::Color> = thermal
-        .map(|report| {
-            report
-                .parts
-                .iter()
-                .map(|part| (part.reference.clone(), report.colour_for(part)))
-                .collect()
-        })
-        .unwrap_or_default();
-    for footprint in &board.footprints {
-        let dimmed = footprint.layer != layer;
-        // The body: a translucent heat-tinted rect over the footprint's
-        // extent, drawn before the pads so the pads stay crisp on top.
-        if let Some(colour) = heat.get(&footprint.reference) {
-            let body = footprint_body(footprint);
-            let points = footprint_rect(
-                [body.min.x.0, body.min.y.0],
-                [body.max.x.0, body.max.y.0],
-            );
-            let fill = if dimmed {
-                egui::Color32::from_rgba_unmultiplied(colour.r, colour.g, colour.b, 40)
-            } else {
-                egui::Color32::from_rgba_unmultiplied(colour.r, colour.g, colour.b, 110)
+    // The far side first, then the near one over it.
+    let order = |on: Layer| if on == layer { solid(on) } else { dim(on) };
+    let far = if layer == Layer::Fcu { Layer::Bcu } else { Layer::Fcu };
+    for side in [far, layer] {
+        for zone in &board.zones {
+            let zone_layer = match zone.layer {
+                elec_pcb::ZoneLayer::Fcu => Layer::Fcu,
+                elec_pcb::ZoneLayer::Bcu => Layer::Bcu,
             };
-            painter.add(PathShape::convex_polygon(
-                points.iter().map(|p| at(*p)).collect::<Vec<_>>(),
-                fill,
-                egui::Stroke::NONE,
-            ));
+            if zone_layer != side || zone.polygon.len() < 3 {
+                continue;
+            }
+            // An outline as well as a tint: egui fills a hollow shape wrong.
+            let points: Vec<egui::Pos2> = zone.polygon.iter().map(|p| at(*p)).collect();
+            painter.add(PathShape {
+                points,
+                closed: true,
+                fill: zone_fill(side).gamma_multiply(if side == layer { 1.0 } else { 0.4 }),
+                stroke: egui::Stroke::new(1.0, order(side)).into(),
+            });
         }
-        for pad in &footprint.pads {
-            let centre = pad_centre(footprint, pad);
-            draw_pad(&painter, &at, mm, centre, pad, dimmed);
-        }
-        // Pad numbers, when the scale is large enough to read them.
-        if viewport.scale() >= LABEL_FLOOR {
-            for pad in &footprint.pads {
-                let centre = pad_centre(footprint, pad);
-                let pos = at(centre);
-                painter.text(
-                    pos,
-                    egui::Align2::CENTER_CENTER,
-                    &pad.number,
-                    egui::FontId::proportional(9.0),
-                    SILK,
-                );
+        for segment in board.segments.iter().filter(|segment| segment.layer == side) {
+            let width = mm(segment.width).max(LINE_FLOOR);
+            let (start, end) = (at(segment.start), at(segment.end));
+            painter.line_segment([start, end], egui::Stroke::new(width, order(side)));
+            for tip in [start, end] {
+                painter.circle_filled(tip, width / 2.0, order(side));
             }
         }
     }
 
-    // The ratsnest on top: the connections the copper has not made yet.
-    if let Some(lines) = ratsnest_lines {
-        for rat in lines {
-            painter.line_segment(
-                [at(rat.a), at(rat.b)],
-                egui::Stroke::new(1.0, RATS),
+    let heat: std::collections::HashMap<&str, elec_thermal::Color> = scene
+        .thermal
+        .iter()
+        .flat_map(|report| {
+            report.parts.iter().map(|part| (part.reference.as_str(), report.colour_for(part)))
+        })
+        .collect();
+    for footprint in &board.footprints {
+        let body = on_screen(&footprint_body(footprint));
+        let near = footprint.layer == layer;
+        if let Some(colour) = heat.get(footprint.reference.as_str()) {
+            let alpha = if near { 110 } else { 40 };
+            let fill =
+                egui::Color32::from_rgba_unmultiplied(colour.r, colour.g, colour.b, alpha);
+            painter.rect_filled(body, 2.0, fill);
+        }
+        for pad in &footprint.pads {
+            let ink = if pad.layers.contains(&layer) { solid(layer) } else { dim(far) };
+            draw_pad(&painter, at(footprint.pad_centre(pad)), mm, pad, ink);
+        }
+        let picked = scene.selected == Some(footprint.reference.as_str());
+        let edge = if picked {
+            egui::Stroke::new(2.0, theme::PICKED)
+        } else {
+            egui::Stroke::new(1.0, SILK.gamma_multiply(if near { 0.6 } else { 0.25 }))
+        };
+        let outline = body.expand(mm(0.3).max(2.0));
+        painter.rect_stroke(outline, 1.0, edge, egui::StrokeKind::Outside);
+
+        // Names, as large as the part has room for.
+        let size = (mm(1.3)).min(16.0);
+        if size >= LABEL_FLOOR && !footprint.reference.is_empty() {
+            painter.text(
+                outline.center_top() - egui::vec2(0.0, 3.0),
+                egui::Align2::CENTER_BOTTOM,
+                &footprint.reference,
+                egui::FontId::proportional(size.max(10.0)),
+                if picked { theme::PICKED } else { SILK },
             );
         }
+        for pad in &footprint.pads {
+            let room = mm(pad.extent()[0].min(pad.extent()[1])) * 0.6;
+            if room >= LABEL_FLOOR {
+                painter.text(
+                    at(footprint.pad_centre(pad)),
+                    egui::Align2::CENTER_CENTER,
+                    &pad.number,
+                    egui::FontId::proportional(room.min(14.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
     }
+    for via in &board.vias {
+        let ink = if via.layers.contains(&layer) { VIA } else { dim(far) };
+        painter.circle_filled(at(via.at), (mm(via.size) / 2.0).max(LINE_FLOOR), ink);
+        if via.drill > 0.0 {
+            painter.circle_filled(at(via.at), mm(via.drill) / 2.0, DRILL);
+        }
+    }
+    for rat in scene.rats {
+        painter.line_segment([at(rat.a), at(rat.b)], egui::Stroke::new(1.0, RATS));
+    }
+    clicked
 }
 
-/// Draws one pad at `centre`, as its shape, with its drill hole and the
-/// layer's ink.
+/// Draws one pad at `centre`, as its shape and turned as it is, with its
+/// drill hole.
 fn draw_pad(
     painter: &egui::Painter,
-    at: impl Fn([f64; 2]) -> egui::Pos2,
+    centre: egui::Pos2,
     mm: impl Fn(f64) -> f32,
-    centre: [f64; 2],
     pad: &elec_pcb::Pad,
-    dimmed: bool,
+    ink: egui::Color32,
 ) {
-    let colour = if dimmed { dim(Layer::Fcu) } else { solid(Layer::Fcu) };
-    let w = mm(pad.size[0]);
-    let h = mm(pad.size[1]);
-    let centre = at(centre);
-    match pad.shape {
-        PadShape::Round => {
-            painter.add(CircleShape::filled(centre, (w / 2.0).max(LINE_FLOOR / 2.0), colour));
-        }
-        PadShape::Roundrect | PadShape::Oval => {
-            painter.rect_filled(
-                egui::Rect::from_center_size(centre, egui::vec2(w, h)),
-                (w.min(h) / 2.0).max(0.0),
-                colour,
-            );
-        }
-        _ => {
-            painter.rect_filled(
-                egui::Rect::from_center_size(centre, egui::vec2(w, h)),
-                0.0,
-                colour,
-            );
-        }
+    let [w, h] = pad.extent().map(&mm);
+    let square = pad.rotation.rem_euclid(90.0) < 0.01;
+    let rounding = match pad.shape {
+        PadShape::Round | PadShape::Oval => 0.5,
+        PadShape::Roundrect => 0.25,
+        _ => 0.0,
+    };
+    if pad.shape == PadShape::Round {
+        painter.circle_filled(centre, (mm(pad.size[0]) / 2.0).max(LINE_FLOOR), ink);
+    } else if square {
+        let shape = egui::Rect::from_center_size(centre, egui::vec2(w, h));
+        painter.rect_filled(shape, w.min(h) * rounding, ink);
+    } else {
+        let corners = pad.corners().map(|[x, y]| centre + egui::vec2(mm(x), mm(y)));
+        painter.add(PathShape::convex_polygon(corners.to_vec(), ink, egui::Stroke::NONE));
     }
-    if let Some(drill) = pad.drill {
-        if drill > 0.0 {
-            let radius = (mm(drill) / 2.0).max(LINE_FLOOR / 2.0);
-            painter.add(CircleShape::filled(centre, radius, DRILL));
-        }
+    if let Some(drill) = pad.drill.filter(|drill| *drill > 0.0) {
+        painter.circle_filled(centre, mm(drill) / 2.0, DRILL);
     }
 }
 
@@ -265,8 +248,8 @@ fn draw_pad(
 fn footprint_body(footprint: &elec_pcb::Footprint) -> Bounds {
     let mut bounds = Bounds::EMPTY;
     for pad in &footprint.pads {
-        let centre = pad_centre(footprint, pad);
-        let half = [pad.size[0] / 2.0, pad.size[1] / 2.0];
+        let centre = footprint.pad_centre(pad);
+        let half = pad.extent().map(|side| side / 2.0);
         bounds.extend(Point {
             x: Millimetres(centre[0] - half[0]),
             y: Millimetres(centre[1] - half[1]),
@@ -279,28 +262,8 @@ fn footprint_body(footprint: &elec_pcb::Footprint) -> Bounds {
     bounds
 }
 
-/// The four corners of the rect `min`..`max`, in board coordinates.
-fn footprint_rect(min: [f64; 2], max: [f64; 2]) -> [[f64; 2]; 4] {
-    [
-        [min[0], min[1]],
-        [max[0], min[1]],
-        [max[0], max[1]],
-        [min[0], max[1]],
-    ]
-}
-
-/// A pad's centre in board coordinates: the footprint's rotation applied to
-/// the pad's local position.
-fn pad_centre(footprint: &elec_pcb::Footprint, pad: &elec_pcb::Pad) -> [f64; 2] {
-    let cos = footprint.rotation.to_radians().cos();
-    let sin = footprint.rotation.to_radians().sin();
-    let x = pad.at[0] * cos - pad.at[1] * sin + footprint.at[0];
-    let y = pad.at[0] * sin + pad.at[1] * cos + footprint.at[1];
-    [x, y]
-}
-
 /// The board's bounding box: every footprint, track, via and zone corner.
-fn board_bounds(board: &Board) -> Bounds {
+pub(crate) fn board_bounds(board: &Board) -> Bounds {
     let mut bounds = Bounds::EMPTY;
     for footprint in &board.footprints {
         let body = footprint_body(footprint);
