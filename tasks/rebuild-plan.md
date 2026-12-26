@@ -333,10 +333,10 @@ the user shapes freely, Blender-style:
 | R6 | Thermal: power→temp table + PCB heatmap overlay ✅ | R2 in demo at 28°C, heatmap colors match |
 | R7 | PCB model: `elec-pcb` Board/Pad/Track/Via/Zone + DRC + ratsnest + app PCB view (layers, ratsnest, thermal overlay) ✅ | demo board DRC clean, board renders with overlay |
 | R8 | PCB lowering: `board{}` DSL blocks → `elec_pcb::Board` (option 1); gerber export via kicad-cli | `.ecl` board block lowers + renders + DRCs clean; gerbers zip |
-| R9 | 3D viewer: glb load, orbit, export | demo board renders in 3D |
+| R9 | 3D viewer: glb load, orbit, export ✅ | demo board renders in 3D |
 | R10 | AI chat: Ollama ask/propose-diff with accept/reject | "propose: add decoupling cap" produces reviewable diff |
 | R11 | LSP: `elec-lsp` server — cross-refs, completion, hover, diagnostics, rename; standalone (`elec lsp`) + embedded in app | eglot in Emacs gets completions + go-to-def on a `.ecl` file |
-| R12 | Viewport system: Blender-like view manager — create/edit/remove views, pick kind, persist layout | user splits center into 3 panes (editor + schematic + plot), closes one, reopens it |
+| R12 | Viewport system: Blender-like view manager — create/edit/remove views, pick kind, persist layout ✅ | user splits center into 3 panes (editor + schematic + plot), closes one, reopens it |
 | R13 | Polish: keybindings, settings persistence, CLI parity (`elec build/sim/...`) | CLI and app share one core |
 
 ## 8. Non-goals (for now)

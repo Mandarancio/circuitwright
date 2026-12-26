@@ -1,0 +1,73 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+elecagent is an open-source EDA workbench: a Rust/egui desktop app with circuit code (the `.ecl` DSL) beside live schematic, PCB, simulation and thermal views. KiCad 10 files are the interchange format.
+
+## Which docs to trust
+
+- `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `elec-lsp`, `elec-plot` and `elec fmt` are not built, `elec-ai` is an empty stub, and the crate renames/merges in its reuse map were not done.
+- `docs/features.md`, `tasks/retarget-opensource-eda.md` and `tasks/prd*` predate the rebuild. Their statements that Emacs or Python is the delivery target are superseded.
+
+## Commands
+
+```sh
+cargo xtask                 # fmt check, clippy -D warnings, tests; stops at first failure
+cargo xtask test            # a single gate: fmt | clippy | test
+cargo test -p elec-doc                          # one crate
+cargo test -p elec-app --test pcb_view          # one integration test file
+cargo test -p elec-netlist <name_substring>     # one test
+
+cargo run -p elec-app -- [<dir|.ecl|.kicad_pro>]     # GUI (binary `elec-agent`)
+cargo run -p elec-app -- --screenshot <scene> --out <png> <dir|.kicad_pro>
+cargo run -p elec-cli -- --project <dir> netlist     # headless CLI (binary `elec`)
+```
+
+`--screenshot` renders off-screen without a display, but needs a `.kicad_pro`; it does not work on a pure `.ecl` project. A GUI launch in a directory with no project writes a starter `main.ecl` there.
+
+Python toolkit (from `python/`): `python -m elecagent.cli --help`
+
+Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
+`emacs -Q --batch -L . -l elecagent-emacs-test.el -f ert-run-tests-batch-and-exit`
+
+### External tools
+
+- `kicad-cli` (KiCad 10): ERC, Gerber export, the 3D view's model and netlist parity. Tests comparing against it silently return early when it is missing, so a green run without it does not prove KiCad compatibility.
+- `ngspice`: simulation. `elec-app/tests/thermal.rs` runs it for real and fails without it; `ELECAGENT_NGSPICE` overrides the binary there.
+
+## Architecture
+
+### Data flow
+
+```
+.ecl text ─ elec-lang ─► AST ─ elec-doc::lower ─► Schematic (elec-core) ─► elec-netlist ─► elec-sim (ngspice) ─► elec-thermal
+                                      └─────────► Board (elec-pcb) ─► DRC, ratsnest, .kicad_pcb ─► Gerbers (kicad-cli)
+.kicad_sch ◄─ elec-kicad ─► Schematic
+```
+
+- `elec_core::schematic::Schematic` is the hub: the DSL and KiCad files both become one, and every tool reads it.
+- **Connectivity is geometric.** `Schematic` stores wires, labels and pins at coordinates, not nets. `elec-netlist` derives nets from coincident points and labels. The DSL has no coordinates, so `elec-doc/src/arrange.rs` places the parts and routes the wires. A wire that touches a foreign pin, or runs along a foreign wire, shorts two nets for every tool downstream; `arrange` therefore compares the drawn nets with those the code states. Take pin positions from `elec_netlist::pin_at`, never from hard-coded offsets.
+- `elec_doc::serialize` writes a `Schematic` back to `.ecl`. It preserves connectivity, not layout.
+- Symbols available to the DSL come from `elec_kicad::seed_symbols`, so a new part kind needs a symbol there.
+- `elec_lang::project::resolve` merges `import`ed files into one `Document`. Spans stay relative to the file they came from, so spans from different files can collide.
+- The 3D view builds a `.glb` with `kicad-cli` on a background thread (`elec-app/src/view3d.rs`) after each change to the board. `elec-view3d` draws it with a software depth-buffer rasteriser, because egui has no depth test. `Board` holds no outline, so a DSL board gets a rectangle around its parts in the PCB and 3D views, but not in Gerbers.
+- ngspice knows nodes as `n1`, `n2`, …; only `elec_sim::spice::Emitted` can map them back to nets. Read an operating point with `Emitted::op_point`, not `parse_op`.
+- DSL `test` blocks are evaluated by `elec-doc/src/tests.rs`. That is product code, not the crate's unit tests.
+
+### elec-app: state and window
+
+- `Workbench` (`workbench.rs`) is all the state of a code project: buffer, unsaved drafts, diagnostics, and the schematic, board, 3D and simulation state. Every edit calls `refresh`, which brings the views up to date; on errors they keep the last sound version. Files changed on disk are picked up by `check_disk`.
+- `Layout` (`layout/`) is the Blender-like tree of areas in workspaces, without egui. It is stored in the project's `.elec/layout.toml`, starting from the user's default in `~/.config/elecagent/layout.toml`, or else from `Layout::factory`.
+- `Desk` (`desk/`) is the window: it draws the layout and turns the mouse, keys and menus into calls on the two above. A new view is a `View` variant plus its arms in `desk/views.rs`; a new action is a `Command`. `desk/tests.rs` drives it with synthetic events and no display. `app.rs` only hosts it in eframe.
+- `Shell` (`shell.rs`, drawn by `view.rs`) is the older modal, keyboard-driven KiCad schematic editor, shown in the `Sheet` view. It exists only when the project has a `.kicad_pro`. It takes plain `key::Key` values and knows nothing about egui (`tests/shell.rs`); `render.rs` draws it off-screen to PNG.
+
+### Editing and the CLI
+
+- Schematic edits are `ChangeSet`s (`elec-core/src/change.rs`): applying one returns its inverse, which is how undo works, and a change set that does not apply leaves the document untouched.
+- `elec-core/src/command.rs` is the command bus shared by CLI and GUI. It does no I/O; callers load and save. Put new project operations there rather than in one front end.
+- `elec` prints exactly one JSON document: the result on stdout, or an error object on stderr. Exit code 1 is a failed command, 2 is a usage error.
+- KiCad project metadata (such as registered boards) lives in the `.elec/project.toml` sidecar beside the `.kicad_pro`.
+
+### Outside the Rust workspace
+
+`python/elecagent` is a separate circuit-as-Python toolkit with its own KiCad writer and simulation code, kept for scripting and CI; it shares no code with the crates. `emacs/elecagent-emacs` drives that toolkit, and `emacs/atopile-emacs` targets atopile, which the project has abandoned.
