@@ -93,7 +93,8 @@ cargo xtask install
 
 This installs `circuitwright` (the application, `cw` for short) and
 `circuitwright-cli` (`cw-cli`) where cargo puts programs, usually
-`~/.cargo/bin`.
+`~/.cargo/bin`. On Linux it also adds Circuitwright to your application menu and
+makes it known for `.ecl` files.
 
 ## First steps
 

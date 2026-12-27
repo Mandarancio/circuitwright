@@ -31,7 +31,7 @@ With no gate name, runs fmt, clippy and test in that order and stops at the
 first failure. `fmt` only checks; run `cargo fmt --all` to reformat.
 
 `install` puts circuitwright and circuitwright-cli where cargo installs
-programs, with cw and cw-cli as short names for them.";
+programs, with cw and cw-cli as short names for them. On Linux it also adds the\napplication to the menu, with its icon and the type of .ecl files.";
 
 fn main() -> ExitCode {
     ExitCode::from(run(std::env::args().skip(1)))
@@ -85,7 +85,70 @@ fn install() -> u8 {
             }
         }
     }
+    if cfg!(target_os = "linux") {
+        let data = set("XDG_DATA_HOME").or_else(|| set("HOME").map(|home| home.join(".local/share")));
+        let assets = crates.with_file_name("assets/desktop");
+        let done = data.ok_or("there is no home directory".to_string());
+        match done.and_then(|data| add_to_menu(&assets, &data, &root.join("bin/circuitwright"))) {
+            Ok(()) => println!("Circuitwright is in the menu"),
+            Err(why) => {
+                eprintln!("xtask: the menu entry is not made: {why}");
+                code = 1;
+            }
+        }
+    }
     code
+}
+
+/// Puts the desktop entry for `program`, its icon and the type of its files
+/// into the user's folder `data`.
+fn add_to_menu(assets: &Path, data: &Path, program: &Path) -> Result<(), String> {
+    let read = |name: &str| {
+        let from = assets.join(name);
+        std::fs::read(&from).map_err(|error| format!("{}: {error}", from.display()))
+    };
+    let write = |to: &str, content: &[u8]| {
+        let to = data.join(to);
+        std::fs::create_dir_all(to.parent().unwrap_or(data))
+            .and_then(|()| std::fs::write(&to, content))
+            .map_err(|error| format!("{}: {error}", to.display()))
+    };
+    // By its full path: a menu does not always know cargo's folder.
+    let entry = String::from_utf8_lossy(&read("circuitwright.desktop")?)
+        .replace("Exec=circuitwright ", &format!("Exec={} ", quoted(program)));
+    write("applications/circuitwright.desktop", entry.as_bytes())?;
+    write("icons/hicolor/scalable/apps/circuitwright.svg", &read("circuitwright.svg")?)?;
+    write("icons/hicolor/256x256/apps/circuitwright.png", &read("circuitwright.png")?)?;
+    write("mime/packages/circuitwright.xml", &read("circuitwright.xml")?)?;
+    // Desktops without these find the files all the same, only later.
+    let tools: [(&str, &[&str], &str); 3] = [
+        ("update-mime-database", &[], "mime"),
+        ("update-desktop-database", &["-q"], "applications"),
+        ("gtk-update-icon-cache", &["-q", "-t", "-f"], "icons/hicolor"),
+    ];
+    for (tool, args, folder) in tools {
+        // A new cache of icons would hide those that others add without it.
+        if folder.starts_with("icons") && !data.join(folder).join("icon-theme.cache").exists() {
+            continue;
+        }
+        let _ = Command::new(tool).args(args).arg(data.join(folder)).status();
+    }
+    Ok(())
+}
+
+/// A path as the `Exec` line of a desktop entry has it.
+fn quoted(path: &Path) -> String {
+    let mut text = String::from("\"");
+    for letter in path.to_string_lossy().chars() {
+        match letter {
+            // Undone twice: for the string, then for the quotes.
+            '\\' => text += r"\\\\",
+            '"' | '`' | '$' => text += &format!(r"\\{letter}"),
+            '%' => text += "%%",
+            other => text.push(other),
+        }
+    }
+    text + "\""
 }
 
 /// Makes `short` another name for `program` in `dir`. Whatever else has that
@@ -163,6 +226,17 @@ mod tests {
         assert!(link(&dir, "circuitwright-cli", "cw-cli").is_err());
         assert_eq!(std::fs::read_to_string(dir.join("cw-cli")).unwrap(), "other");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_menu_entry_starts_the_installed_program() {
+        let data = std::env::temp_dir().join(format!("cw-menu-{}", std::process::id()));
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/desktop");
+        add_to_menu(&assets, &data, Path::new("/home/a b/$x/circuitwright")).unwrap();
+        let entry = std::fs::read_to_string(data.join("applications/circuitwright.desktop")).unwrap();
+        assert!(entry.contains("\nExec=\"/home/a b/\\\\$x/circuitwright\" %f\n"), "{entry}");
+        assert!(data.join("icons/hicolor/scalable/apps/circuitwright.svg").exists());
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

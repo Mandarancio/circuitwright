@@ -17,7 +17,7 @@ Circuitwright is an open-source EDA workbench: a Rust/egui desktop app with circ
 
 ```sh
 cargo xtask                                         # fmt check, clippy -D warnings, tests; stops at first failure
-cargo xtask install                                 # both programs, with their short names cw and cw-cli
+cargo xtask install                                 # both programs, cw and cw-cli, and the menu entry (assets/desktop)
 cargo xtask test                                    # a single gate: fmt | clippy | test
 cargo test -p cw-doc                                # one crate
 cargo test -p cw-app --test pcb_view                # one integration test file

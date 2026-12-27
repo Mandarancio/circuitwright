@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Circuitwright
+GenericName=Electronics Workbench
+Comment=Design circuits as code, with live schematic, board and simulation
+Exec=circuitwright %f
+Icon=circuitwright
+Terminal=false
+StartupNotify=false
+StartupWMClass=circuitwright
+Categories=Development;Electronics;Engineering;
+Keywords=EDA;PCB;schematic;circuit;SPICE;KiCad;ecl;
+MimeType=text/x-ecl;

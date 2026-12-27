@@ -10,12 +10,20 @@ const SIZE: [f32; 2] = [1440.0, 900.0];
 /// The least it can be made.
 const MIN_SIZE: [f32; 2] = [640.0, 400.0];
 
+/// The name of the desktop entry, by which a desktop finds the icon.
+const APP_ID: &str = "circuitwright";
+/// The same icon for desktops that ask the window for it.
+const ICON: &[u8] = include_bytes!("../../../assets/desktop/circuitwright.png");
+
 /// Shows `host` in a window until the user quits.
 pub fn run(host: Host) -> eframe::Result {
     let title = "Circuitwright";
+    let icon = eframe::icon_data::from_png_bytes(ICON).unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
+            .with_app_id(APP_ID)
+            .with_icon(icon)
             .with_inner_size(SIZE)
             .with_min_inner_size(MIN_SIZE),
         ..Default::default()
