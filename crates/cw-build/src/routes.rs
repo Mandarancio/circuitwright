@@ -14,7 +14,7 @@ use cw_pcb::{Board, Kept, Layer, Memory, Plan, Routed, Segment, Via};
 /// What takes less than this to route is not worth a file.
 const WORTH: Duration = Duration::from_millis(300);
 /// The first line.
-const HEAD: &str = "circuitwright routes 1";
+const HEAD: &str = "circuitwright routes 2";
 
 /// Where the tracks of the project whose first file is `entry` are kept.
 pub fn file(entry: &Path) -> PathBuf {
@@ -66,6 +66,9 @@ fn load(file: &Path) -> Option<Memory> {
 
 fn text(memory: &Memory) -> String {
     let mut text = format!("{HEAD}\nboard {}\nrules {}\n", memory.board, memory.rules);
+    if memory.wider {
+        text += "wider\n";
+    }
     for net in &memory.nets {
         text += &format!("net {}", net.net);
         if net.missing > 0 {
@@ -103,6 +106,7 @@ fn parse(text: &str) -> Option<Memory> {
         match words[..] {
             ["board", number] => memory.board = number.into(),
             ["rules", number] => memory.rules = number.into(),
+            ["wider"] => memory.wider = true,
             ["net", number, ref rest @ ..] => {
                 let mut net = Kept { net: number.into(), ..Kept::default() };
                 let after = |word: &str| {
@@ -150,7 +154,7 @@ mod tests {
             Kept { net: "0a".into(), segments: vec![segment], vias: vec![via], ..Kept::default() };
         let poor =
             Kept { net: "0b".into(), missing: 2, uncoupled: true, short: Some(0.31), ..Kept::default() };
-        Memory { board: "ff".into(), rules: "01".into(), nets: vec![whole, poor] }
+        Memory { board: "ff".into(), rules: "01".into(), wider: true, nets: vec![whole, poor] }
     }
 
     #[test]
@@ -162,7 +166,7 @@ mod tests {
     fn a_file_that_is_broken_counts_as_none() {
         let whole = text(&memory());
         assert_eq!(parse(""), None);
-        assert_eq!(parse(&whole.replace("routes 1", "routes 0")), None);
+        assert_eq!(parse(&whole.replace("routes 2", "routes 0")), None);
         assert_eq!(parse(&whole.replace("0.15", "NaN")), None);
         assert_eq!(parse(&whole.replace("via 1 ", "via ")), None);
         assert_eq!(parse(&format!("{whole}nonsense\n")), None);

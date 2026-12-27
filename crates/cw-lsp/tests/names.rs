@@ -505,3 +505,25 @@ fn the_sizes_of_a_board_are_offered() {
     assert!(of("board {\n    format din|\n}").contains(&"din_4".to_string()));
     assert!(of("board {\n    holes |\n}").contains(&"m3".to_string()));
 }
+
+#[test]
+fn names_in_tracks_and_widths_are_names() {
+    let code = "VCC = 5V\nR|1, R2 = 1k\nVCC -- R1 -- mid -- R2 -- GND\nboard {\n    track R1.2 to 5, 5 to R2.1\n    route R1 0.5mm\n    route all, mid 0.2mm at R1, R2\n    track mid 1, 2 to 3, 4\n    via mid at 3, 4\n}\n";
+    let after = renamed(&[("main.ecl", code)], "R7").unwrap();
+    assert!(!after[0].contains("R1") && after[0].matches("R7").count() == 5, "{}", after[0]);
+    let code = code.replace("R|1", "R1").replacen("mid", "mi|d", 1);
+    let after = renamed(&[("main.ecl", &code)], "tap").unwrap();
+    assert_eq!(after[0].matches("tap").count(), 4, "{}", after[0]);
+
+    let of = |line: &str| labels(&[("main.ecl", &format!("R1 = 1k\nboard {{\n    {line}|\n}}"))]);
+    let has = |line: &str, word: &str| assert!(of(line).contains(&word.to_string()), "{line}: {:?}", of(line));
+    has("", "track");
+    has("track ", "R1");
+    has("track R1.1 to ", "R1");
+    has("track R1.1 to 5, 5 ", "to");
+    has("track R1.1 to 5, 5 on ", "bottom");
+    has("route all 0.2mm ", "at");
+    has("route all 0.2mm at ", "R1");
+    has("route ", "power");
+    has("layers ", "auto");
+}

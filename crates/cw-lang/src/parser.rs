@@ -583,8 +583,10 @@ impl Parser {
                 Some("match") => parser.parse_match().map(BoardItem::Match),
                 Some("size" | "format" | "outline") => parser.parse_shape().map(BoardItem::Shape),
                 Some("hole" | "holes") => parser.parse_holes().map(BoardItem::Holes),
+                Some("track") => parser.parse_track().map(BoardItem::Track),
+                Some("via") => parser.parse_via().map(BoardItem::Via),
                 _ => {
-                    parser.expected("`place`, `route`, `plane`, `pair`, `match`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
+                    parser.expected("`place`, `route`, `track`, `via`, `plane`, `pair`, `match`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
                     None
                 }
             };
@@ -595,12 +597,15 @@ impl Parser {
         done.then(|| BoardBlock { name, name_span, items, span: self.since(start) })
     }
 
-    /// `layers 4`
+    /// `layers 4`, `layers auto`
     fn parse_layers(&mut self) -> Option<Layers> {
         let start = self.peek().span()?;
         self.advance(); // 'layers'
         self.eat(&Token::Eq);
-        let count = self.expect_number("how many layers of copper, as in `layers 4`")?;
+        let count = match self.eat_word("auto") {
+            true => None,
+            false => Some(self.expect_number("how many layers of copper, as in `layers 4`, or `auto`")?),
+        };
         Some(Layers { count, span: self.since(start) })
     }
 
@@ -843,6 +848,85 @@ impl Parser {
         Some(Place { part, x, y, layer, rot, span: self.since(start) })
     }
 
+    /// `track R1.2 to 15, 8 on bottom to C1.1 width 0.5mm`. The net may be
+    /// named first, and has to be where no pin tells it.
+    fn parse_track(&mut self) -> Option<Track> {
+        let start = self.peek().span()?;
+        self.advance(); // 'track'
+        let mut net = None;
+        let mut corners = Vec::new();
+        if self.peek_word().is_some() {
+            let name = self.expect_path()?;
+            let goes_on = match self.peek() {
+                Token::Number { .. } => true,
+                Token::Ident { name, .. } => !["to", "on", "width"].contains(&name.as_str()),
+                _ => false,
+            };
+            match goes_on {
+                true => net = Some(name),
+                false => corners.push(self.parse_corner_at(name.span, Spot::Pin(name))?),
+            }
+        }
+        if corners.is_empty() {
+            corners.push(self.parse_corner()?);
+        }
+        while self.eat_word("to") {
+            self.skip_newlines();
+            corners.push(self.parse_corner()?);
+        }
+        if corners.len() < 2 {
+            self.expected("`to` and where the track goes, as in `track R1.2 to 15, 8 to C1.1`");
+            return None;
+        }
+        let width = self.parse_width()?;
+        if net.is_none() && corners.iter().all(|corner| matches!(corner.at, Spot::Point(_))) {
+            let span = self.since(start);
+            let message = "which net is it? Name it first, as in `track GND 10, 5 to 20, 5`";
+            self.diagnostics.push(Diagnostic::error(span, message.to_string()));
+            return None;
+        }
+        Some(Track { net, corners, width, span: self.since(start) })
+    }
+
+    /// `15, 8`, `C1.1`, either with `on bottom`.
+    fn parse_corner(&mut self) -> Option<Corner> {
+        let start = self.peek().span()?;
+        let at = match self.peek_word() {
+            Some(_) => Spot::Pin(self.expect_path()?),
+            None => Spot::Point(self.parse_point()?),
+        };
+        self.parse_corner_at(start, at)
+    }
+
+    fn parse_corner_at(&mut self, start: Span, at: Spot) -> Option<Corner> {
+        let layer = match self.eat_word("on") {
+            true => Some(self.expect_path()?),
+            false => None,
+        };
+        Some(Corner { at, layer, span: self.since(start) })
+    }
+
+    /// `width 0.3mm`, or only `0.3mm`, where there is one. `None` when what
+    /// is there is wrong.
+    fn parse_width(&mut self) -> Option<Option<Value>> {
+        if self.eat_word("width") {
+            self.eat(&Token::Eq);
+        } else if !matches!(self.peek(), Token::Number { .. }) {
+            return Some(None);
+        }
+        self.expect_number("the width, as `0.3mm`").map(Some)
+    }
+
+    /// `via GND at 10, 5`
+    fn parse_via(&mut self) -> Option<Via> {
+        let start = self.peek().span()?;
+        self.advance(); // 'via'
+        let net = self.expect_path()?;
+        self.eat_word("at");
+        let at = self.parse_point()?;
+        Some(Via { net, at, span: self.since(start) })
+    }
+
     /// `route out, VCC 0.3mm`, or a block of such lines.
     fn parse_route(&mut self) -> Option<Route> {
         let start = self.peek().span()?;
@@ -866,17 +950,15 @@ impl Parser {
             }
             self.skip_newlines();
         }
-        let mut width = None;
-        if self.eat_word("width") {
-            self.eat(&Token::Eq);
-            width = self.expect_number("the width, as `0.3mm`");
-            if width.is_none() {
-                return false;
-            }
-        } else if matches!(self.peek(), Token::Number { .. }) {
-            width = self.expect_number("the width, as `0.3mm`");
+        let Some(width) = self.parse_width() else { return false };
+        // `route all 0.15mm at U3`
+        let mut near = Vec::new();
+        if width.is_some() && self.eat_word("at") {
+            let Some(parts) = self.parse_nets() else { return false };
+            near = parts;
         }
-        let entry = |net: Ident| RouteEntry { span: net.span, net, width: width.clone() };
+        let entry =
+            |net: Ident| RouteEntry { span: net.span, net, width: width.clone(), near: near.clone() };
         entries.extend(nets.into_iter().map(entry));
         true
     }

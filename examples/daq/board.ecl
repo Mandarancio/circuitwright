@@ -5,9 +5,9 @@
 board "daq" {
     size 100, 62 corner 3
     holes m3
-    layers 4
-    plane GND on inner1 within 0, 0 to 47.3, 62
-    plane GNDA on inner1 within 52.7, 0 to 100, 62
+    layers auto     # two are enough
+    plane GND within 0, 0 to 47.3, 62
+    plane GNDA within 52.7, 0 to 100, 62
     rules {
         clearance   0.15mm
         track_width 0.2mm

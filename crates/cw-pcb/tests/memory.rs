@@ -147,3 +147,38 @@ fn the_vias_to_a_plane_are_kept_and_no_others_are_made() {
     sound(&board, &second);
     assert_eq!(vias(&second), vias(&first));
 }
+
+#[test]
+fn a_track_laid_by_hand_is_routed_around_again() {
+    let (mut board, plan) = (board(), plan());
+    let first = route(&board, &plan, &never()).unwrap();
+    let memory = Memory::of(&board, &plan, &first);
+    // The first net's track is in the way of the third and the fourth.
+    let track = |from, to| cw_pcb::Segment { start: from, end: to, width: 0.25, layer: Layer::Fcu, net: 1 };
+    board.segments = vec![track([0.0, 2.0], [8.0, 2.0]), track([8.0, 2.0], [8.0, 9.0])];
+    let second = reroute(&board, &plan, &memory, &never()).unwrap();
+    sound(&board, &second);
+    assert_ne!(tracks(&second, 3), tracks(&first, 3));
+    assert_eq!(tracks(&second, 7), tracks(&first, 7));
+    // Without it all is as it was.
+    let memory = Memory::of(&board, &plan, &second);
+    board.segments.clear();
+    let third = reroute(&board, &plan, &memory, &never()).unwrap();
+    sound(&board, &third);
+}
+
+#[test]
+fn a_board_that_took_more_layers_has_them_again() {
+    let (mut board, mut plan) = (board(), plan());
+    plan.wider = Some(cw_pcb::Wider { layers: Layer::stack(4), zones: Vec::new() });
+    // Made up: that it took them.
+    let mut first = route(&board, &plan, &never()).unwrap();
+    assert!(first.wider.is_none());
+    first.wider = plan.wider.clone();
+    let memory = Memory::of(&board, &plan, &first);
+    let again = reroute(&board, &plan, &memory, &AtomicBool::new(true)).unwrap();
+    assert_eq!(again, first);
+    // Once something changes, two may do.
+    board.footprints[0].at = [0.0, 0.0];
+    assert!(reroute(&board, &plan, &memory, &never()).unwrap().wider.is_none());
+}

@@ -85,6 +85,37 @@ pub(crate) fn on_plane(board: &Board, net: usize) -> Vec<bool> {
     pads.map(|(index, _)| planes.contains(&group(&groups, index))).collect()
 }
 
+/// A track or a via of a net. A via has no length, and no layer: it is on all.
+pub(crate) struct Laid {
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    pub width: f64,
+    pub layer: Option<Layer>,
+    /// The same groups as those of [`pad_groups`].
+    pub group: usize,
+    pub on_plane: bool,
+}
+
+/// The tracks and vias a net has.
+pub(crate) fn tracks(board: &Board, net: usize) -> Vec<Laid> {
+    if !board.segments.iter().any(|t| t.net == net) && !board.vias.iter().any(|via| via.net == net) {
+        return Vec::new();
+    }
+    let (copper, groups) = connected(by_net(board).remove(&net).unwrap_or_default());
+    let planes = copper.iter().enumerate().filter(|(_, copper)| matches!(copper, Copper::Zone(..)));
+    let planes: Vec<usize> = planes.map(|(index, _)| group(&groups, index)).collect();
+    let laid = copper.iter().enumerate().filter_map(|(index, copper)| {
+        let layer = match copper {
+            Copper::Track(track) => Some(track.layer),
+            Copper::Via(_) => None,
+            _ => return None,
+        };
+        let ((start, end, width), group) = (line(*copper), group(&groups, index));
+        Some(Laid { start, end, width, layer, group, on_plane: planes.contains(&group) })
+    });
+    laid.collect()
+}
+
 /// The ratsnest of `board`: for every net, the lines that would join those
 /// of its pads that no copper joins.
 pub fn ratsnest(board: &Board) -> Vec<Rat> {

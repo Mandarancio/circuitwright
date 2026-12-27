@@ -33,8 +33,8 @@ circuitwright-cli formats                          # standard boards and cases, 
 
 - `check` fails with `problems` when the code has errors, and with
   `design_rules` when the board breaks its rules. Connections that have no track
-  yet are counted in `board.unrouted`, and are no failure. `board.outline_in_code`
-  is false when the code gives no size: the edge is then only a guess.
+  yet are counted in `board.unrouted`, and are no failure. `board.layers` is
+  how many layers of copper it has. `board.outline_in_code` is false when the code gives no size: the edge is then only a guess.
 - The tracks of a board that takes a while are kept in `.elec/routes`, and only
   what has changed is routed again. Delete the file to route all of it anew.
 - `sim` lists the parts it left out for want of a model in `left_out`.

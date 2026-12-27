@@ -1182,7 +1182,7 @@ impl<'a> Elaborator<'a> {
     }
 
     /// The numbers and the names of a part's pins, by number.
-    fn pins_of(&self, part: usize) -> Vec<(String, String)> {
+    pub(crate) fn pins_of(&self, part: usize) -> Vec<(String, String)> {
         let id = &self.parts[part].symbol;
         let symbol = self.library.iter().find(|symbol| symbol.lib_id == *id);
         let pins = symbol.iter().flat_map(|symbol| &symbol.pins);
@@ -1469,6 +1469,15 @@ impl<'a> Elaborator<'a> {
             || sheet.own(first).is_some()
             || self.rail_names.contains_key(first);
         known.then(|| self.find(path, SHEET, Span::new(0, 0)).ok())?
+    }
+
+    /// The parts in a circuit in use, those of the circuits in it included.
+    pub fn parts_in(&self, scope: usize) -> Vec<usize> {
+        let mut parts: Vec<usize> = self.scopes[scope].parts.values().copied().collect();
+        for inner in self.scopes[scope].instances.values() {
+            parts.extend(self.parts_in(*inner));
+        }
+        parts
     }
 
     /// Something connected to `node`.

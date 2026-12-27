@@ -29,8 +29,9 @@ use uuid::Uuid;
 
 use crate::arrange::{Drawing, Net, arrange};
 use crate::meaning::Meanings;
-use crate::elaborate::{Elaborator, End, Named, Part, did_you_mean};
+use crate::elaborate::{Elaborator, End, Named, Part, did_you_mean, pin_called};
 use crate::section::Section;
+use crate::track::{self, Pins};
 use crate::{package, symbol};
 
 /// Vertical distance between two consecutive parts, in millimetres.
@@ -94,6 +95,8 @@ pub struct Routing {
     orders: Vec<Span>,
     pairs: Vec<Span>,
     matches: Vec<Span>,
+    /// Where the code says how many layers there are.
+    layers: Option<Span>,
 }
 
 impl Routing {
@@ -140,7 +143,27 @@ impl Routing {
             );
             Some(Diagnostic::warning(self.matches[group], message))
         });
-        unrouted.chain(uncoupled).chain(unmatched).collect()
+        let mut warnings: Vec<Diagnostic> = unrouted.chain(uncoupled).chain(unmatched).collect();
+        // Where all found a way, there may be layers that nothing is on.
+        let tracks = board.segments.iter().chain(&routed.segments).map(|track| track.layer);
+        let inner = tracks.chain(board.zones.iter().map(|zone| zone.layer)).filter_map(|layer| match layer {
+            PcbLayer::Inner(number) => Some(usize::from(number)),
+            _ => None,
+        });
+        let needed = inner.max().map_or(2, |inner| (inner + 2).next_multiple_of(2));
+        if let Some(span) = self.layers
+            && routed.unrouted.is_empty()
+            && needed < board.copper().len()
+        {
+            let empty: Vec<String> = board.copper()[needed - 1..board.copper().len() - 1]
+                .iter()
+                .map(|layer| format!("`{}`", layer_name(*layer)))
+                .collect();
+            let message =
+                format!("nothing is on {}: `layers {needed}` is enough", empty.join(" and "));
+            warnings.push(Diagnostic::warning(span, message));
+        }
+        warnings
     }
 }
 
@@ -216,7 +239,7 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
             _ => {}
         }
     }
-    let mut names = Names { netlist, schematic: &schematic, circuit };
+    let mut names = Names { netlist, schematic: &schematic, circuit, pins: Pins::new() };
     for check in lowered.tests.iter().flat_map(|test| &test.checks) {
         let name = match check.kind {
             ast::TestKind::Node => names.net(&check.target),
@@ -232,7 +255,7 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
     if !board_items.is_empty() {
         let items = names.board(board_items, &mut lowered.warnings);
         let Lowered { library, warnings, .. } = &mut lowered;
-        let (board, routing) = board_from(&items, &schematic, library, warnings);
+        let (board, routing) = board_from(&items, &names.pins, &schematic, library, warnings);
         (lowered.board, lowered.routing) = (Some(board), routing);
     }
     lowered.schematic = schematic;
@@ -472,6 +495,8 @@ struct Names<'a, 'c> {
     schematic: &'a Schematic,
     /// The schematic's nets.
     netlist: cw_netlist::Netlist,
+    /// The pins that tracks laid by hand go to.
+    pins: Pins,
 }
 
 impl Names<'_, '_> {
@@ -490,16 +515,65 @@ impl Names<'_, '_> {
             End::Rail(rail) => return Some(self.circuit.rails[*rail].net.clone()),
             End::Pin(part, number) => (*part, number.clone()),
         };
-        // The parts are the sheet's first symbols, in the same order.
-        let symbol = self.schematic.items.iter().filter_map(|item| match item {
-            Item::Symbol(symbol) => Some(symbol.uuid),
-            _ => None,
-        });
-        let symbol = symbol.into_iter().nth(part)?;
+        let symbol = self.symbol(part)?;
         let on = |net: &&cw_netlist::Net| {
             net.pins.iter().any(|pin| pin.symbol == symbol && pin.number == number)
         };
         self.netlist.nets.iter().find(on).map(|net| net.name.clone())
+    }
+
+    fn symbol(&self, part: usize) -> Option<Uuid> {
+        // The parts are the sheet's first symbols, in the same order.
+        let mut symbols = self.schematic.items.iter().filter_map(|item| match item {
+            Item::Symbol(symbol) => Some(symbol.uuid),
+            _ => None,
+        });
+        symbols.nth(part)
+    }
+
+    /// What `route` can name: a net, all nets of a part or of a circuit in
+    /// use, those that supply something with `power`, and `all`.
+    fn routed(&mut self, path: &str) -> Option<Vec<String>> {
+        if let Some(net) = self.net(path) {
+            return Some(vec![net]);
+        }
+        let parts = match (self.circuit.known_as(path), path) {
+            (Some(Named::Part(part)), _) => vec![part],
+            (Some(Named::Instance(scope)), _) => self.circuit.parts_in(scope),
+            (_, "all") => return Some(self.netlist.nets.iter().map(|net| net.name.clone()).collect()),
+            (_, "power") => return Some(self.supplies()),
+            _ => return None,
+        };
+        let symbols: Vec<Uuid> = parts.into_iter().filter_map(|part| self.symbol(part)).collect();
+        let on = |net: &&cw_netlist::Net| net.pins.iter().any(|pin| symbols.contains(&pin.symbol));
+        Some(self.netlist.nets.iter().filter(on).map(|net| net.name.clone()).collect())
+    }
+
+    /// The nets that a supply, or a pin for the power of a chip, is on.
+    fn supplies(&self) -> Vec<String> {
+        let rails: Vec<&str> = self.circuit.rails.iter().map(|rail| rail.net.as_str()).collect();
+        let mut powered = Vec::new();
+        for (index, part) in self.circuit.parts.iter().enumerate() {
+            let lib = self.circuit.library.iter().find(|lib| lib.lib_id == part.symbol);
+            let pins = lib.iter().flat_map(|lib| &lib.pins);
+            let power = pins.filter(|pin| matches!(pin.pin_type, PinType::PowerIn | PinType::PowerOut));
+            let symbol = self.symbol(index);
+            powered.extend(power.map(|pin| (symbol, pin.number.as_str())));
+        }
+        let supplies = |net: &&cw_netlist::Net| {
+            rails.contains(&net.name.as_str())
+                || net.pins.iter().any(|pin| powered.contains(&(Some(pin.symbol), pin.number.as_str())))
+        };
+        self.netlist.nets.iter().filter(supplies).map(|net| net.name.clone()).collect()
+    }
+
+    /// The part and the numbers of the pin at `path`.
+    fn pin(&mut self, path: &str) -> Option<(String, Vec<String>)> {
+        let (part, name) = path.rsplit_once('.')?;
+        let Named::Part(part) = self.circuit.known_as(part)? else { return None };
+        let pins = self.circuit.pins_of(part);
+        let numbers = pin_called(&pins, name).into_iter().map(|pin| pins[pin].0.clone()).collect::<Vec<_>>();
+        (!numbers.is_empty()).then(|| (self.circuit.parts[part].reference.clone(), numbers))
     }
 
     fn unknown(&self, name: &str, span: Span) -> Diagnostic {
@@ -534,19 +608,23 @@ impl Names<'_, '_> {
                 ast::BoardItem::Route(mut route) => {
                     let mut entries = Vec::new();
                     for entry in route.entries {
-                        let nets: Vec<String> = match self.net(&entry.net.name) {
-                            Some(net) => vec![net],
-                            None if entry.net.name == "all" => {
-                                let nets = &self.netlist.nets;
-                                nets.iter().map(|net| net.name.clone()).collect()
-                            }
-                            None => {
-                                warnings.push(self.unknown(&entry.net.name, entry.span));
-                                continue;
-                            }
+                        let Some(nets) = self.routed(&entry.net.name) else {
+                            warnings.push(self.unknown(&entry.net.name, entry.span));
+                            continue;
                         };
+                        let mut near = Vec::new();
+                        for part in &entry.near {
+                            match self.part(&part.name) {
+                                Some(name) => near.push(ast::Ident { name, span: part.span }),
+                                None => warnings.push(self.unknown(&part.name, part.span)),
+                            }
+                        }
+                        if near.is_empty() && !entry.near.is_empty() {
+                            continue;
+                        }
                         entries.extend(nets.into_iter().map(|name| ast::RouteEntry {
                             net: ast::Ident { name, span: entry.net.span },
+                            near: near.clone(),
                             ..entry.clone()
                         }));
                     }
@@ -567,6 +645,45 @@ impl Names<'_, '_> {
                     if let Ok(nets) = <[ast::Ident; 2]>::try_from(nets) {
                         pair.nets = nets;
                         known.push(ast::BoardItem::Pair(pair));
+                    }
+                }
+                ast::BoardItem::Via(mut via) => {
+                    let Some(net) = self.net(&via.net.name) else {
+                        warnings.push(self.unknown(&via.net.name, via.net.span));
+                        continue;
+                    };
+                    via.net.name = net;
+                    known.push(ast::BoardItem::Via(via));
+                }
+                ast::BoardItem::Track(mut track) => {
+                    let mut named = Vec::from_iter(track.net.take());
+                    let stated = named.len();
+                    self.nets(&mut named, warnings);
+                    if named.len() < stated {
+                        continue;
+                    }
+                    track.net = named.pop();
+                    let pins = track.corners.iter().filter_map(|corner| match &corner.at {
+                        ast::Spot::Pin(pin) => Some(pin),
+                        ast::Spot::Point(_) => None,
+                    });
+                    let mut sound = true;
+                    for pin in pins {
+                        match self.pin(&pin.name) {
+                            Some(found) => _ = self.pins.insert(pin.name.clone(), found),
+                            None => {
+                                let message = format!(
+                                    "`{}` is no pin of a part: a track goes to a pin or to a place, \
+                                     as in `to R1.2 to 15, 8`",
+                                    pin.name
+                                );
+                                warnings.push(Diagnostic::warning(pin.span, message));
+                                sound = false;
+                            }
+                        }
+                    }
+                    if sound {
+                        known.push(ast::BoardItem::Track(track));
                     }
                 }
                 other => known.push(other),
@@ -591,7 +708,7 @@ impl Names<'_, '_> {
 }
 
 /// The copper a part is on, by its name or as the side of the board.
-fn side(layer: &str) -> Option<PcbLayer> {
+pub(crate) fn side(layer: &str) -> Option<PcbLayer> {
     match layer {
         "top" | "front" => Some(PcbLayer::Fcu),
         "bottom" | "back" => Some(PcbLayer::Bcu),
@@ -603,7 +720,7 @@ fn side(layer: &str) -> Option<PcbLayer> {
 }
 
 /// How the code calls a layer.
-fn layer_name(layer: PcbLayer) -> String {
+pub(crate) fn layer_name(layer: PcbLayer) -> String {
     match layer {
         PcbLayer::Fcu => "top".into(),
         PcbLayer::Inner(number) => format!("inner{number}"),
@@ -626,6 +743,115 @@ fn stack(count: &cw_lang::units::Value, span: Span, warnings: &mut Vec<Diagnosti
     PcbLayer::stack(used)
 }
 
+/// The net of a plane, its layer and its region, if that is not all of the
+/// board.
+type Plane = (usize, PcbLayer, Region);
+type Region = Option<Vec<[f64; 2]>>;
+
+/// The planes of a board with these `layers`, and where their nets are in
+/// the code.
+fn planes_on(
+    items: &[ast::BoardItem],
+    layers: &[PcbLayer],
+    nets: &[PcbNet],
+    warnings: &mut Vec<Diagnostic>,
+) -> (Vec<Plane>, Vec<(usize, Span)>) {
+    let index = |name: &str| nets.iter().find(|n| n.name == name).map(|n| n.index);
+    let mut planes: Vec<Plane> = Vec::new();
+    let mut implied = Vec::new();
+    for item in items {
+        let ast::BoardItem::Plane(plane) = item else { continue };
+        let wanted = plane.layer.as_ref().map(|layer| (layer, side(&layer.name)));
+        if let Some((layer, on)) = wanted
+            && on.is_none_or(|on| !layers.contains(&on))
+        {
+            let there: Vec<String> =
+                layers.iter().map(|layer| format!("`{}`", layer_name(*layer))).collect();
+            let mut message = format!(
+                "there is no layer `{}`: this board has {}",
+                layer.name,
+                there.join(", ")
+            );
+            if let Some(PcbLayer::Inner(number)) = on {
+                let needed = usize::from(number) + 2;
+                message += &format!(", and more with `layers {}`", needed.max(4).next_multiple_of(2));
+            }
+            warnings.push(Diagnostic::warning(layer.span, message));
+            continue;
+        }
+        for net in &plane.nets {
+            let Some(number) = index(&net.name).filter(|net| *net != 0) else { continue };
+            // Two planes can be on one layer when each says where.
+            let region = plane.within.as_ref().map(|corners| region(corners));
+            let shared = |other: &(usize, PcbLayer, Region)| {
+                matches!((&other.2, &region), (Some(a), Some(b)) if !pcb::overlap(a, b))
+            };
+            let free = |layer: &PcbLayer| {
+                planes.iter().all(|plane| plane.1 != *layer || shared(plane))
+            };
+            let on = wanted.and_then(|wanted| wanted.1).unwrap_or_else(|| {
+                let inner = layers.iter().filter(|l| matches!(l, PcbLayer::Inner(_)));
+                inner.copied().find(free).unwrap_or(PcbLayer::Bcu)
+            });
+            let whole = |plane: &&(usize, PcbLayer, Region)| {
+                plane.1 == on && plane.2.is_none() && region.is_none()
+            };
+            if let Some(other) = planes.iter().find(whole) {
+                if other.0 != number {
+                    let message = format!(
+                        "the plane of `{}` is on `{}` already: put `{}` on another layer, or say \
+                         where on this one with `within`",
+                        nets[other.0].name,
+                        layer_name(on),
+                        net.name
+                    );
+                    warnings.push(Diagnostic::warning(net.span, message));
+                }
+                continue;
+            }
+            planes.push((number, on, region));
+            implied.push((number, net.span));
+        }
+    }
+    (planes, implied)
+}
+
+/// `planes` as what the board has. `whole` is the region of one that has
+/// none of its own.
+fn zones(planes: Vec<Plane>, whole: &[[f64; 2]], clearance: f64) -> Vec<pcb::Zone> {
+    let zone = |(net, layer, region): Plane| pcb::Zone {
+        net,
+        layer,
+        polygon: region.unwrap_or_else(|| whole.to_vec()),
+        min_thickness: 0.2,
+        clearance,
+        priority: 0,
+        fill: Vec::new(),
+    };
+    let mut zones: Vec<pcb::Zone> = planes.into_iter().map(zone).collect();
+    // The smaller one is on top.
+    let sizes: Vec<f64> = zones.iter().map(|zone| pcb::area(&zone.polygon)).collect();
+    for (i, zone) in zones.iter_mut().enumerate() {
+        let below = |j: usize| sizes[j] > sizes[i] || sizes[j] == sizes[i] && j < i;
+        zone.priority = (0..sizes.len()).filter(|j| below(*j)).count() as u32;
+    }
+    zones
+}
+
+/// The least layers that the code names one of.
+fn named_layers(items: &[ast::BoardItem]) -> usize {
+    let named = items.iter().flat_map(|item| match item {
+        ast::BoardItem::Plane(plane) => plane.layer.iter().collect::<Vec<_>>(),
+        ast::BoardItem::Track(track) => track.corners.iter().filter_map(|c| c.layer.as_ref()).collect(),
+        _ => Vec::new(),
+    });
+    let inner = named.filter_map(|layer| match side(&layer.name) {
+        Some(PcbLayer::Inner(number)) => Some(usize::from(number)),
+        _ => None,
+    });
+    inner.max().map_or(2, |inner| (inner + 2).next_multiple_of(2))
+}
+
 /// Lower the items of a `board` block into a typed [`PcbBoard`]: a net
 /// table resolved from the schematic, one footprint per `place` entry that
 /// matches a placed part, and what its `route` entries and `rules` ask for.
@@ -634,6 +860,7 @@ fn stack(count: &cw_lang::units::Value, span: Span, warnings: &mut Vec<Diagnosti
 /// absolute board coordinates, rotation is the part's rotation in degrees.
 fn board_from(
     items: &[ast::BoardItem],
+    pins: &Pins,
     schematic: &Schematic,
     library: &[LibSymbol],
     warnings: &mut Vec<Diagnostic>,
@@ -678,10 +905,21 @@ fn board_from(
             }
         }
     }
+    let mut routing = Routing::default();
     let mut layers = PcbLayer::stack(2);
+    // What the board may have more, if it needs them.
+    let mut wider = None;
     for item in items {
         match item {
-            ast::BoardItem::Layers(said) => layers = stack(&said.count, said.span, warnings),
+            ast::BoardItem::Layers(ast::Layers { count: Some(count), span }) => {
+                layers = stack(count, *span, warnings);
+                (routing.layers, wider) = (Some(*span), None);
+            }
+            ast::BoardItem::Layers(ast::Layers { count: None, .. }) => {
+                let least = named_layers(items);
+                (layers, routing.layers) = (PcbLayer::stack(least), None);
+                wider = (least == 2).then(|| PcbLayer::stack(4));
+            }
             ast::BoardItem::Stackup(said) => {
                 if let Some(count) = &said.count {
                     layers = stack(count, said.span, warnings);
@@ -690,13 +928,13 @@ fn board_from(
             _ => {}
         }
     }
-    let mut routing = Routing::default();
     routing.plan.rules = rules;
     let index = |name: &str| nets.iter().find(|n| n.name == name).map(|n| n.index);
     // Nets that are to be routed though no `route` says so.
     let mut implied: Vec<(usize, Span)> = Vec::new();
-    type Region = Option<Vec<[f64; 2]>>;
-    let mut planes: Vec<(usize, PcbLayer, Region)> = Vec::new();
+    let (planes, over) = planes_on(items, &layers, &nets, warnings);
+    // The nets that have another width near some parts.
+    let mut nears: Vec<(usize, &[ast::Ident], f64, Span)> = Vec::new();
 
     for item in items {
         match item {
@@ -785,6 +1023,12 @@ fn board_from(
                 for entry in &route.entries {
                     let width = entry.width.as_ref().map(|v| v.length_mm());
                     let net = index(&entry.net.name);
+                    if let (Some(net), Some(width)) = (net, width.filter(|width| *width > 0.0))
+                        && !entry.near.is_empty()
+                    {
+                        nears.push((net, &entry.near, width, entry.span));
+                        continue;
+                    }
                     // The first entry for a net counts: `route VCC 1mm`,
                     // then `route all 0.25mm`.
                     if let Some(net) = net.filter(|net| *net != 0)
@@ -794,59 +1038,6 @@ fn board_from(
                         routing.plan.orders.push(pcb::Order { net, width });
                         routing.orders.push(entry.span);
                     }
-                }
-            }
-            ast::BoardItem::Plane(plane) => {
-                let wanted = plane.layer.as_ref().map(|layer| (layer, side(&layer.name)));
-                if let Some((layer, on)) = wanted
-                    && on.is_none_or(|on| !layers.contains(&on))
-                {
-                    let there: Vec<String> =
-                        layers.iter().map(|layer| format!("`{}`", layer_name(*layer))).collect();
-                    let mut message = format!(
-                        "there is no layer `{}`: this board has {}",
-                        layer.name,
-                        there.join(", ")
-                    );
-                    if let Some(PcbLayer::Inner(number)) = on {
-                        let needed = usize::from(number) + 2;
-                        message += &format!(", and more with `layers {}`", needed.max(4).next_multiple_of(2));
-                    }
-                    warnings.push(Diagnostic::warning(layer.span, message));
-                    continue;
-                }
-                for net in &plane.nets {
-                    let Some(number) = index(&net.name).filter(|net| *net != 0) else { continue };
-                    // Two planes can be on one layer when each says where.
-                    let region = plane.within.as_ref().map(|corners| region(corners));
-                    let shared = |other: &(usize, PcbLayer, Option<Vec<[f64; 2]>>)| {
-                        matches!((&other.2, &region), (Some(a), Some(b)) if !pcb::overlap(a, b))
-                    };
-                    let free = |layer: &PcbLayer| {
-                        planes.iter().all(|plane| plane.1 != *layer || shared(plane))
-                    };
-                    let on = wanted.and_then(|wanted| wanted.1).unwrap_or_else(|| {
-                        let inner = layers.iter().filter(|l| matches!(l, PcbLayer::Inner(_)));
-                        inner.copied().find(free).unwrap_or(PcbLayer::Bcu)
-                    });
-                    let whole = |plane: &&(usize, PcbLayer, Option<Vec<[f64; 2]>>)| {
-                        plane.1 == on && plane.2.is_none() && region.is_none()
-                    };
-                    if let Some(other) = planes.iter().find(whole) {
-                        if other.0 != number {
-                            let message = format!(
-                                "the plane of `{}` is on `{}` already: put `{}` on another layer, or say \
-                                 where on this one with `within`",
-                                nets[other.0].name,
-                                layer_name(on),
-                                net.name
-                            );
-                            warnings.push(Diagnostic::warning(net.span, message));
-                        }
-                        continue;
-                    }
-                    planes.push((number, on, region));
-                    implied.push((number, net.span));
                 }
             }
             ast::BoardItem::Pair(pair) => {
@@ -882,9 +1073,30 @@ fn board_from(
             }
             ast::BoardItem::Shape(_)
             | ast::BoardItem::Holes(_)
+            | ast::BoardItem::Plane(_)
+            | ast::BoardItem::Track(_)
+            | ast::BoardItem::Via(_)
             | ast::BoardItem::Layers(_)
             | ast::BoardItem::Stackup(_)
             | ast::BoardItem::Rules(_) => {}
+        }
+    }
+    implied.extend(over);
+    for (net, parts, width, span) in nears {
+        for part in parts {
+            let Some(part) = footprints.iter().find(|f| f.reference == part.name) else { continue };
+            if !part.pads.iter().any(|pad| pad.net == net) {
+                continue;
+            }
+            let edge = |pick: fn(f64, f64) -> f64, from: f64, out: f64| {
+                [0, 1].map(|axis| {
+                    let at = |pad: &pcb::Pad| part.pad_centre(pad)[axis] + out * pad.extent()[axis] / 2.0;
+                    part.pads.iter().map(at).fold(from, pick) + out * NEAR
+                })
+            };
+            let area = [edge(f64::min, f64::INFINITY, -1.0), edge(f64::max, f64::NEG_INFINITY, 1.0)];
+            routing.plan.near.push(pcb::Near { net, area, width });
+            implied.push((net, span));
         }
     }
     for (net, span) in implied {
@@ -913,26 +1125,15 @@ fn board_from(
             true => vec![min, [max[0], min[1]], max, [min[0], max[1]]],
             false => board.outline.clone(),
         };
-        let mut zones: Vec<pcb::Zone> = planes
-            .into_iter()
-            .map(|(net, layer, region)| pcb::Zone {
-                net,
-                layer,
-                polygon: region.unwrap_or_else(|| whole.clone()),
-                min_thickness: 0.2,
-                clearance: routing.plan.rules.clearance,
-                priority: 0,
-                fill: Vec::new(),
-            })
-            .collect();
-        // The smaller one is on top.
-        let sizes: Vec<f64> = zones.iter().map(|zone| pcb::area(&zone.polygon)).collect();
-        for (i, zone) in zones.iter_mut().enumerate() {
-            let below = |j: usize| sizes[j] > sizes[i] || sizes[j] == sizes[i] && j < i;
-            zone.priority = (0..sizes.len()).filter(|j| below(*j)).count() as u32;
+        let clearance = routing.plan.rules.clearance;
+        board.zones = zones(planes, &whole, clearance);
+        if let Some(layers) = wider {
+            // Its warnings are those of the planes above.
+            let (planes, _) = planes_on(items, &layers, &board.nets, &mut Vec::new());
+            routing.plan.wider = Some(pcb::Wider { layers, zones: zones(planes, &whole, clearance) });
         }
-        board.zones = zones;
     }
+    track::lay(items, pins, &routing.plan, track_width, &mut board, warnings);
     (board, routing)
 }
 
@@ -1046,6 +1247,9 @@ fn shape(
 /// How much matched lengths may differ when the code does not say, in
 /// millimetres.
 const WITHIN: f64 = 0.5;
+
+/// How far around the pads of a part a width that is `at` it counts.
+const NEAR: f64 = 2.0;
 
 /// Takes one line of a `rules` block: `clearance 0.2mm`, or by its older
 /// form `clearance min = 150um`.

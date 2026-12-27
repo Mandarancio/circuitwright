@@ -37,7 +37,7 @@
      1 font-lock-function-name-face)
     (,(rx bol (* space)
           (group (or "import" "circuit" "part" "param" "net" "simulate" "test" "board"
-                     "project" "input" "output" "bidir" "place" "route" "plane" "pair"
+                     "project" "input" "output" "bidir" "place" "route" "track" "via" "plane" "pair"
                      "match" "layers" "rules" "left" "right" "top" "bottom" "pins"
                      "footprint" "model"))
           symbol-end)

@@ -250,6 +250,17 @@ pub fn show(
     for rat in scene.rats {
         painter.line_segment([at(rat.a), at(rat.b)], egui::Stroke::new(1.0, RATS));
     }
+    // Where the mouse is, as `place` and `track` have it.
+    if let Some(pointer) = response.hover_pos() {
+        let Point { x, y } = nav.to_document(rect, pointer);
+        painter.text(
+            rect.right_bottom() - egui::vec2(8.0, 6.0),
+            egui::Align2::RIGHT_BOTTOM,
+            format!("{:.1}, {:.1}", x.0, y.0),
+            egui::FontId::monospace(12.0),
+            SILK,
+        );
+    }
     if clicked.as_ref().is_some_and(|click| click.twice && click.on.is_none()) {
         nav.fit();
         ui.ctx().request_repaint();

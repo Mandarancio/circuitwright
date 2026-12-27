@@ -246,6 +246,21 @@ twice the first width counts, so `all` can come last for the rest. A wide track
 gets narrower where it enters a small pad. A connection that has no way is a
 warning, and is left as a ratsnest line: give the parts around it more room.
 
+A width can be for more than single nets, and for only a part of the way:
+
+```ecl
+board {
+    route all 0.15mm at U3    # within 2 mm of the pads of U3
+    route U2 0.8mm            # all nets of a part, or of a circuit in use
+    route U3.VOUT 0.6mm       # the net of a pin
+    route power 0.4mm         # the supplies, and what feeds a chip
+    route all 0.2mm
+}
+```
+
+What is `at` a part does not count as the width of the net: elsewhere that is
+the next one that names it. Of two for one place the first counts.
+
 What the copper has to keep to is in `rules`. These are the values without it:
 
 ```ecl
@@ -257,6 +272,28 @@ board {
     }
 }
 ```
+
+### Tracks laid by hand
+
+```ecl
+board {
+    track R1.2 to 15, 8 to C1.1
+    track U1.OUT to 20, 6 on bottom to 28, 6 on top to R4.1 width 0.5mm
+    track GND 10, 5 to 14, 5
+    via GND at 12, 9
+}
+```
+
+`track` goes in straight lines from one place to the next: a pin, for the middle
+of its pad, or `x, y`. `on` a layer counts from that place on, with a via there
+where the layer changes; a track begins on the layer of its pad, or else on the
+`top`. The net is that of the pins; without any it comes first. Without a `width`
+it is as wide as the net's `route`.
+
+The autorouter leaves such copper as it is, goes around it, and joins the rest of
+the net to it if the net has a `route`. A warning tells of a track that is too
+near to something else. The PCB view has the position of the mouse in its corner.
+The nets of a `pair` that are begun by hand are finished as single tracks.
 
 ### Size and mounting
 
@@ -306,9 +343,11 @@ board {
 }
 ```
 
-A board has two layers unless `layers` says more, always an even number. They
-are called `top`, `inner1`, `inner2`, … and `bottom`; KiCad's `F.Cu`, `In1.Cu`
-and `B.Cu` work too. Vias go through all of them.
+A board has two layers unless `layers` says more, always an even number. With
+`layers auto` it has two if all tracks find a way there, or else four. Tracks are
+put on inner layers only when the outer ones do not do, and a warning tells of
+layers that nothing is on. The layers are called `top`, `inner1`, `inner2`, …
+and `bottom`; KiCad's `F.Cu`, `In1.Cu` and `B.Cu` work too. Vias go through all of them.
 
 `plane` fills a layer with the copper of a net, around everything else there.
 Without `on` it is on the first free layer inside the board, or else on the

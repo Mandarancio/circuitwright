@@ -495,3 +495,68 @@ fn routes_3_to_6() -> Plan {
     let orders = (3..=6).map(|net| Order { net, width: 0.2 }).collect();
     Plan { orders, ..Plan::default() }
 }
+
+#[test]
+fn inner_layers_are_left_empty_when_the_outer_ones_do() {
+    let mut start = scattered(2, 16);
+    start.layers = Layer::stack(4);
+    let board = routed(start.clone(), &all(&start, 0.25), &Rules::default());
+    assert!(ratsnest(&board).is_empty());
+    assert!(board.segments.iter().all(|track| !matches!(track.layer, Layer::Inner(_))));
+}
+
+#[test]
+fn a_board_gets_more_layers_only_when_it_needs_them() {
+    let holes = (0..16).map(|i| pad(i, [0.0, i as f64], [1.8, 1.8], 0, Some(0.9)));
+    let wall = part("W1", [10.0, -7.5], holes.collect());
+    let ends = |name: &str, x: f64, count: usize| {
+        let place = |i: usize| pad(i, [0.0, i as f64 - 7.5], [1.0, 0.5], i + 1, None);
+        part(name, [x, 0.0], (0..count).map(place).collect())
+    };
+    let of = |count: usize| {
+        let start = board(vec![wall.clone(), ends("J1", 0.0, count), ends("J2", 20.0, count)]);
+        let wider = Some(cw_pcb::Wider { layers: Layer::stack(4), zones: Vec::new() });
+        let plan = Plan { orders: all(&start, 0.25), wider, ..Plan::default() };
+        let (board, _) = planned(start, &plan);
+        assert!(ratsnest(&board).is_empty());
+        board.copper().len()
+    };
+    assert_eq!((of(4), of(16)), (2, 4));
+}
+
+#[test]
+fn the_rest_of_a_net_goes_on_from_the_end_of_a_track() {
+    // From the first pad most of the way, but far to the side.
+    let mut start = columns(&[1, 2]);
+    let track = |from, to| Segment { start: from, end: to, width: 0.25, layer: Layer::Fcu, net: 1 };
+    start.segments = vec![track([0.0, 0.0], [0.0, -8.0]), track([0.0, -8.0], [16.0, -8.0])];
+    let board = routed(start.clone(), &all(&start, 0.25), &Rules::default());
+    assert!(ratsnest(&board).is_empty());
+    let new = &board.segments[2..];
+    let own = |t: &Segment| new.contains(t) && t.net == 1;
+    assert!(length(&board, own) < 10.0, "it goes on from where the track ends");
+    // One that no pad is on yet is used as well.
+    start.segments.remove(0);
+    let board = routed(start.clone(), &all(&start, 0.25), &Rules::default());
+    assert!(ratsnest(&board).is_empty());
+    let ends: Vec<_> = board.segments[1..].iter().filter(|t| t.net == 1).flat_map(|t| [t.start, t.end]).collect();
+    assert!(ends.iter().filter(|at| (at[1] + 8.0).abs() < 1e-6).count() >= 2, "{ends:?}");
+}
+
+#[test]
+fn a_width_can_be_for_the_surroundings_of_a_part() {
+    let start = columns(&[1, 2]);
+    let near = vec![cw_pcb::Near { net: 1, area: [[-3.0, -3.0], [3.0, 5.0]], width: 0.6 }];
+    let plan = Plan { orders: all(&start, 0.25), near, ..Plan::default() };
+    let (board, _) = planned(start, &plan);
+    assert!(ratsnest(&board).is_empty());
+    for track in &board.segments {
+        let middle = (track.start[0] + track.end[0]) / 2.0;
+        // On the pad and just at the border it may be as either.
+        if track.net == 2 || middle > 3.5 {
+            assert_eq!(track.width, 0.25, "{track:?}");
+        }
+    }
+    let wide = length(&board, |track| track.net == 1 && track.width == 0.6);
+    assert!((1.5..=4.0).contains(&wide), "{wide}");
+}

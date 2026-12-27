@@ -6,7 +6,7 @@
 //! the app and the tests all see the same verdicts.
 
 use crate::board::{Board, Footprint, Layer, Pad, Via};
-use crate::geometry::{between_lines, inside, line_to_pad};
+use crate::geometry::{between_lines, inside, line_to_pad, sides};
 
 /// One kind of violation the checker can report.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,6 +219,47 @@ pub(crate) fn track_on_pad(
     pad: &Pad,
 ) -> bool {
     line_to_pad(track.0, track.1, pad, footprint.pad_centre(pad)) < track.2 / 2.0 - 1e-9
+}
+
+/// What a piece of copper is too near to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Obstacle {
+    Pad { reference: String, number: String },
+    /// A track or a via, by its net.
+    Net(usize),
+    Edge,
+}
+
+/// What is nearest to a track of `net` from `from` to `to` on `layers`, of
+/// all that is not of that net, and how far away. A via is a track without
+/// length.
+pub fn nearest(
+    board: &Board,
+    net: usize,
+    (from, to): ([f64; 2], [f64; 2]),
+    width: f64,
+    layers: &[Layer],
+) -> Option<(Obstacle, f64)> {
+    let on = |has: &dyn Fn(Layer) -> bool| layers.iter().any(|layer| has(*layer));
+    let gap = |line: ([f64; 2], [f64; 2]), other: f64| {
+        between_lines((from, to), line) - (width + other) / 2.0
+    };
+    let pads = board.pads().filter(|(_, pad)| pad.net != net && on(&|layer| pad_on(pad, layer)));
+    let pads = pads.map(|(footprint, pad)| {
+        let (reference, number) = (footprint.reference.clone(), pad.number.clone());
+        let off = line_to_pad(from, to, pad, footprint.pad_centre(pad)) - width / 2.0;
+        (Obstacle::Pad { reference, number }, off)
+    });
+    let tracks = board.segments.iter().filter(|other| other.net != net && on(&|layer| other.layer == layer));
+    let tracks = tracks.map(|other| (Obstacle::Net(other.net), gap((other.start, other.end), other.width)));
+    let vias = board.vias.iter().filter(|via| via.net != net && on(&|layer| via.on(layer)));
+    let vias = vias.map(|via| (Obstacle::Net(via.net), gap((via.at, via.at), via.size)));
+    let edge = (board.outline.len() >= 3).then(|| {
+        let outside = !inside(from, &board.outline) || !inside(to, &board.outline);
+        let off = sides(&board.outline).map(|side| gap(side, 0.0)).fold(f64::INFINITY, f64::min);
+        (Obstacle::Edge, if outside { -1.0 } else { off })
+    });
+    pads.chain(tracks).chain(vias).chain(edge).min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// The least distance between copper of different nets where a track, a via

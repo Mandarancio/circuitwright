@@ -46,7 +46,9 @@ fn a_board_has_two_layers_unless_the_code_says_more() {
 fn a_plane_is_inside_where_there_is_an_inside() {
     let plane = |board: &str| {
         let lowered = lowered(board);
-        assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
+        // On the top it leaves the inner layers empty, which is told.
+        let others = lowered.warnings.iter().filter(|w| !w.message.contains("is enough"));
+        assert_eq!(others.count(), 0, "{:?}", lowered.warnings);
         let board = lowered.board.unwrap();
         assert!(!board.zones[0].fill.is_empty());
         let gnd = board.zones[0].net;
@@ -114,4 +116,26 @@ fn a_length_there_is_no_room_for_is_told() {
     let l = with_r6_at(12.2, "route all\nmatch b, c within 0.1mm");
     let short = l.warnings.iter().find(|w| w.message.contains("shorter"));
     assert!(short.is_some_and(|w| w.message.contains("`c`")), "{:?}", l.warnings);
+}
+
+#[test]
+fn layers_that_nothing_is_on_are_told() {
+    let all = "route all 0.25mm";
+    assert!(told(&lowered(&format!("layers 4\n{all}")), "`layers 2` is enough"));
+    assert!(told(&lowered(&format!("layers 6\nplane GND\n{all}")), "`inner3` and `inner4`"));
+    assert!(!told(&lowered(&format!("layers 4\nplane GND\n{all}")), "enough"));
+    assert!(!told(&lowered(&format!("layers 2\n{all}")), "enough"));
+}
+
+#[test]
+fn a_board_can_have_as_many_layers_as_it_needs() {
+    let layers = |board: &str| {
+        let lowered = lowered(&format!("layers auto\n{board}"));
+        assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
+        let zones = lowered.routing.plan.wider.as_ref().map(|wider| wider.zones.clone());
+        (lowered.board.unwrap().copper().len(), zones.map(|zones| zones.iter().map(|z| z.layer).collect::<Vec<_>>()))
+    };
+    // With more, the plane would be inside.
+    assert_eq!(layers("plane GND\nroute all 0.25mm"), (2, Some(vec![Layer::Inner(1)])));
+    assert_eq!(layers("plane GND on inner1\nroute all 0.25mm"), (4, None));
 }

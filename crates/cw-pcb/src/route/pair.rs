@@ -9,7 +9,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::AtomicBool;
 
 use super::tune::Room;
-use super::{Ahead, Open, Order, Others, Pair, Router, Rules, STEPS, TURNS, Task, VIA_COST};
+use super::{Ahead, Open, Order, Others, Pair, Plan, Router, Rules, STEPS, TURNS, Task, VIA_COST};
 use crate::board::{Board, Layer, Pad, Segment, Via};
 use crate::drc::pad_on;
 use crate::geometry::between_lines;
@@ -176,9 +176,9 @@ pub(super) fn route(
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
-        let link = [0.1, 0.05]
-            .into_iter()
-            .find_map(|pitch| connect(board, pair, rules, [&ends[from], &ends[to]], pitch));
+        let ways = super::depths(board).flat_map(|depth| [(depth, 0.1), (depth, 0.05)]);
+        let link = { ways }
+            .find_map(|(depth, pitch)| connect(board, pair, rules, [&ends[from], &ends[to]], pitch, depth));
         let Some(link) = link else { continue };
         let (segments, vias) = link.copper(pair, rules);
         board.segments.extend(segments);
@@ -226,6 +226,7 @@ fn connect(
     rules: &Rules,
     ends: [&Ends; 2],
     pitch: f64,
+    depth: usize,
 ) -> Option<Link> {
     let (track, via) = offsets(pair, rules);
     let width = 2.0 * pair.width + pair.gap;
@@ -246,8 +247,9 @@ fn connect(
     merged.segments.iter_mut().for_each(|segment| one(&mut segment.net));
     merged.vias.iter_mut().for_each(|via| one(&mut via.net));
     let wide = Rules { via_size: 2.0 * via + rules.via_size, ..rules.clone() };
+    let wide = Plan { rules: wide, ..Plan::default() };
     let order = Order { net: pair.nets[0], width };
-    let mut router = Router::new(&merged, &[order], &wide, pitch, false)?;
+    let mut router = Router::new(&merged, &[order], &wide, pitch, false, depth)?;
     router.nets[0].narrow = router.nets[0].wide;
 
     let gates = ends.map(|ends| gates(&router, board, pair, rules, ends, track));

@@ -50,6 +50,8 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("circuit", "param", "a value an instance can replace: `param r = 1k`"),
     ("board", "place", "puts a part somewhere, in mm: `place R1 at 10, 5`"),
     ("board", "route", "lays the tracks of nets: `route VCC, GND 0.5mm`"),
+    ("board", "track", "a track laid by hand: `track R1.2 to 15, 8 on bottom to C1.1 width 0.5mm`"),
+    ("board", "via", "a via laid by hand: `via GND at 10, 5`"),
     ("board", "plane", "fills a layer with a net: `plane GND on inner1`"),
     ("board", "size", "how large the board is, in mm: `size 100, 80 corner 3`"),
     ("board", "format", "a standard board or case: `format din_4`"),
@@ -58,7 +60,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("board", "holes", "a mounting hole in each corner: `holes m3 inset 4`"),
     ("board", "pair", "two nets side by side: `pair P, N 0.2mm gap 0.15mm`"),
     ("board", "match", "makes nets equally long: `match D0, D1 within 0.3mm`"),
-    ("board", "layers", "how many layers of copper: `layers 4`"),
+    ("board", "layers", "how many layers of copper: `layers 4`, or `layers auto` for as few as do"),
     ("board", "rules", "what the copper has to keep to"),
     ("rules", "clearance", "the least gap between two nets"),
     ("rules", "track_width", "for a route without a width"),
@@ -78,7 +80,8 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("part", "symbol", "a library's drawing and pins: `symbol \"Timer:NE555P\"`"),
     ("part", "footprint", "KiCad's name of it: `footprint \"Package_DIP:DIP-8_W7.62mm\"`"),
     ("part", "model", "how it is simulated: `model \"lm358.lib\" LM358 (3, 2, 8, 4, 1)`"),
-    ("on board", "at", "the position, in mm: `at 10, 5`"),
+    ("on board", "at", "the position, in mm: `at 10, 5`; for a width, the parts it is for"),
+    ("on board", "width", "how wide a track is: `width 0.5mm`"),
     ("on board", "on", "the layer: `on bottom`"),
     ("on board", "rotated", "the angle, in degrees: `rotated 90`"),
     ("on board", "gap", "what is between the tracks of a pair"),
@@ -222,7 +225,25 @@ impl Project {
                         });
                         known
                     }
+                    "layers" if line.len() == 1 => vec![keyword("auto", "as few as the tracks need")],
                     "layers" | "rules" | "stackup" => Vec::new(),
+                    // After the width: `route all 0.15mm at U3`.
+                    "route" if matches!(last, Some(Token::Number { .. })) => {
+                        words("on board").into_iter().filter(|word| word.label == "at").collect()
+                    }
+                    "route" if line.iter().any(|t| matches!(t, Token::Ident { name, .. } if name == "at")) => {
+                        self.things(scope)
+                    }
+                    "track" if line.len() == 1 || matches!(last, Some(Token::Ident { name, .. }) if name == "to") => {
+                        self.things(scope)
+                    }
+                    "via" if line.len() == 2 => {
+                        words("on board").into_iter().filter(|word| word.label == "at").collect()
+                    }
+                    "track" => {
+                        let known = ["to", "on", "width"];
+                        words("on board").into_iter().filter(|w| known.contains(&w.label.as_str())).collect()
+                    }
                     "format" if line.len() == 1 => {
                         cw_pcb::FORMATS.iter().map(|format| keyword(format.name, format.title)).collect()
                     }
@@ -245,6 +266,7 @@ impl Project {
                     _ if listed || line.is_empty() => {
                         let mut nets = self.things(scope);
                         if first == "route" {
+                            nets.push(keyword("power", "the supplies, and what feeds a chip"));
                             nets.push(keyword("all", "every net that is left"));
                         }
                         nets

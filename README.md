@@ -55,8 +55,8 @@ instead of a long wire. Click a name, and dashed lines show where it goes on.
   The schematic shows the whole circuit, one file, or one circuit in use.
 - **Board:** standard sizes for DIN rail cases, enclosures and add-on boards,
   mounting holes, planes, more than two layers, and an autorouter for all nets
-  together, with differential pairs and equal lengths. After an edit only what
-  changed is routed again.
+  together, with differential pairs and equal lengths, around the tracks that you
+  lay by hand. After an edit only what changed is routed again.
 - **Simulation:** operating point, AC, transient and DC sweeps with ngspice,
   using the SPICE models of the makers, and an estimate of the heat on the board.
 - **Parts:** search in the KiCad libraries you have and among the parts of

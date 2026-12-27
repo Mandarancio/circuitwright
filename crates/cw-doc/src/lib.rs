@@ -17,6 +17,7 @@ pub mod section;
 pub mod serialize;
 mod symbol;
 pub mod tests;
+mod track;
 
 pub use elaborate::{kind_pins, kinds, pin_called};
 pub use lower::{lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};

@@ -21,6 +21,8 @@ pub struct Memory {
     pub board: String,
     /// The same for the rules only: with others no copper can stay.
     pub rules: String,
+    /// Whether it took the layers of the plan's `wider`.
+    pub wider: bool,
     pub nets: Vec<Kept>,
 }
 
@@ -48,7 +50,7 @@ impl Kept {
 }
 
 /// Changed when the router would make something else of the same board.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// A number for a text, the same in every run of the program.
 fn digest(text: &str) -> String {
@@ -86,12 +88,22 @@ fn pads(board: &Board) -> BTreeMap<usize, String> {
 
 /// The number of each net that has pads, by its own.
 fn nets(board: &Board, plan: &Plan) -> BTreeMap<usize, String> {
-    let pads = pads(board);
+    let mut pads = pads(board);
+    // What is laid by hand.
+    for Segment { start, end, width, layer, net } in &board.segments {
+        *pads.entry(*net).or_default() += &format!("track {start:.4?} {end:.4?} {width:.4} {layer:?}\n");
+    }
+    for via in &board.vias {
+        *pads.entry(via.net).or_default() += &format!("via {:.4?} {:.4} {:.4}\n", via.at, via.size, via.drill);
+    }
     let of = |net: usize| pads.get(&net).map_or("", String::as_str);
     let one = |net: usize| {
         let mut text = of(net).to_string();
         if let Some(order) = plan.orders.iter().find(|order| order.net == net) {
             text += &format!("width {:.4}\n", order.width);
+        }
+        for near in plan.near.iter().filter(|near| near.net == net) {
+            text += &format!("near {:.4?} {:.4}\n", near.area, near.width);
         }
         for pair in plan.pairs.iter().filter(|pair| pair.nets.contains(&net)) {
             let other = pair.nets[usize::from(pair.nets[0] == net)];
@@ -108,7 +120,8 @@ fn nets(board: &Board, plan: &Plan) -> BTreeMap<usize, String> {
 }
 
 fn rules(board: &Board, plan: &Plan) -> String {
-    digest(&format!("{VERSION} {:?} {:?}", plan.rules, board.copper()))
+    let wider = plan.wider.as_ref().map(|wider| &wider.layers);
+    digest(&format!("{VERSION} {:?} {:?} {wider:?}", plan.rules, board.copper()))
 }
 
 /// The number of the whole board.
@@ -129,7 +142,7 @@ fn whole(board: &Board, plan: &Plan, nets: &BTreeMap<usize, String>) -> String {
 }
 
 impl Memory {
-    /// What was `routed` on `board`, which has no tracks of its own.
+    /// What was `routed` on `board`, whose own tracks are laid by hand.
     pub fn of(board: &Board, plan: &Plan, routed: &Routed) -> Self {
         let nets = nets(board, plan);
         let kept = |(net, name): (&usize, &String)| Kept {
@@ -143,6 +156,7 @@ impl Memory {
         Self {
             board: whole(board, plan, &nets),
             rules: rules(board, plan),
+            wider: routed.wider.is_some(),
             nets: nets.iter().map(kept).collect(),
         }
     }
@@ -157,6 +171,9 @@ impl Memory {
             return None;
         }
         let mut routed = Routed::default();
+        if self.wider {
+            routed.wider = Some(plan.wider.clone()?);
+        }
         let mut uncoupled = HashSet::new();
         for (net, name) in nets {
             let kept = self.nets.iter().find(|kept| kept.net == *name)?;
@@ -196,6 +213,17 @@ impl Kept {
                     || line_to_pad(from, to, pad, part.pad_centre(pad)) - width / 2.0 >= clearance - 1e-6
             })
         };
+        // Clear of what is laid by hand.
+        let clear = |from: [f64; 2], to: [f64; 2], width: f64, on: &dyn Fn(Layer) -> bool| {
+            let far = |line: ([f64; 2], [f64; 2]), other: f64| {
+                between_lines((from, to), line) - (width + other) / 2.0 >= clearance - 1e-6
+            };
+            clear(from, to, width, on)
+                && board.segments.iter().all(|track| {
+                    track.net == net || !on(track.layer) || far((track.start, track.end), track.width)
+                })
+                && board.vias.iter().all(|via| via.net == net || far((via.at, via.at), via.size))
+        };
         // On its own pads it may be as near to the edge as they are.
         let at_home = |at: [f64; 2]| {
             let own = board.pads().filter(|(_, pad)| pad.net == net);
@@ -232,7 +260,8 @@ pub fn reroute(board: &Board, plan: &Plan, before: &Memory, stop: &AtomicBool) -
     if let Some(routed) = before.again(board, plan, &nets) {
         return Some(routed);
     }
-    if before.rules != rules(board, plan) {
+    // With fewer layers there may be a way now.
+    if before.wider || before.rules != rules(board, plan) {
         return route(board, plan, stop);
     }
     let mut keep: BTreeMap<usize, &Kept> = BTreeMap::new();
@@ -267,6 +296,7 @@ pub fn reroute(board: &Board, plan: &Plan, before: &Memory, stop: &AtomicBool) -
     let open: Vec<usize> =
         (0..plan.pairs.len()).filter(|pair| !keep.contains_key(&plan.pairs[*pair].nets[0])).collect();
     let mut rest = plan.clone();
+    rest.wider = None;
     rest.pairs = open.iter().map(|pair| plan.pairs[*pair].clone()).collect();
     rest.matches.retain(|group| group.nets.iter().any(|net| !keep.contains_key(net)));
     let mut routed = route(&base, &rest, stop)?;
@@ -274,6 +304,9 @@ pub fn reroute(board: &Board, plan: &Plan, before: &Memory, stop: &AtomicBool) -
     there.segments.append(&mut routed.segments);
     there.vias.append(&mut routed.vias);
     let routed = Routed { segments: there.segments, vias: there.vias, ..routed };
+    if routed.missing() > 0 && plan.wider.is_some() {
+        return route(board, plan, stop);
+    }
     if routed.missing() > before.missing() {
         let anew = route(board, plan, stop)?;
         if anew.missing() < routed.missing() {

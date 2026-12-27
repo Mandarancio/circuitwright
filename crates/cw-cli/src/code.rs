@@ -87,6 +87,7 @@ pub fn check(cwd: &Path, project: Option<&Path>) -> Result<Value, CliError> {
         document["board"] = json!({
             "violations": violations,
             "unrouted": unrouted,
+            "layers": board.copper().len(),
             "outline_in_code": board.outline.len() >= 3,
         });
         if broken > 0 {

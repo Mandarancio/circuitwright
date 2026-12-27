@@ -65,6 +65,13 @@ have none.
   side at both ends.
 - Use `plane GND`; with four layers put it on `inner1`. Separate grounds get a
   plane each with `within`, and a gap under the isolator.
+- Use as few layers as do: two, or `layers auto`, which takes four only when the
+  tracks need them (`layers` in the result of `check`). Say `layers 4` where the
+  design needs whole planes, and tell the user why.
+- Widths by task: `route power 0.5mm`, `route U2 0.8mm` for all nets of a part,
+  `route all 0.15mm at U3` around a chip with fine pins, then `route all`.
+- Lay by hand only what matters, such as a switching loop or a sense line:
+  `track U1.SW to 12, 8 to L1.1 width 1mm`. The rest is routed around it.
 - `unrouted` above 0: give the parts there more room, turn one, or add layers.
   Do not only make the rules finer.
 - `route GND` is not needed with a plane.

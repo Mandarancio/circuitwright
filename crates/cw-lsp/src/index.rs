@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use cw_lang::ast::{
     Assign, BoardItem, CircuitDef, ImportNames, Item, NetDecl, ParamValue, PartDef, PinDirection,
-    ProjectItem, Prop, SimBlock, Term, ValueExpr,
+    ProjectItem, Prop, SimBlock, Spot, Term, ValueExpr,
 };
 use cw_lang::lexer::{Token, lex_file};
 use cw_lang::project::ProjectFiles;
@@ -739,7 +739,21 @@ impl<'a> Builder<'a> {
                             for entry in &route.entries {
                                 self.path(entry.net.span, scope, false);
                             }
+                            // Those of one line are the same for each net.
+                            for (i, entry) in route.entries.iter().enumerate() {
+                                if i == 0 || route.entries[i - 1].near != entry.near {
+                                    entry.near.iter().for_each(|part| self.path(part.span, scope, false));
+                                }
+                            }
                         }
+                        BoardItem::Track(track) => {
+                            let pins = track.corners.iter().filter_map(|corner| match &corner.at {
+                                Spot::Pin(pin) => Some(pin),
+                                Spot::Point(_) => None,
+                            });
+                            track.net.iter().chain(pins).for_each(|name| self.path(name.span, scope, false));
+                        }
+                        BoardItem::Via(via) => self.path(via.net.span, scope, false),
                         BoardItem::Plane(plane) => {
                             for net in &plane.nets {
                                 self.path(net.span, scope, false);

@@ -223,12 +223,15 @@ pub enum BoardItem {
     Match(Match),
     Shape(Shape),
     Holes(Holes),
+    Track(Track),
+    Via(Via),
 }
 
-/// `layers 4`.
+/// `layers 4`, or `layers auto` for as few as the tracks need.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layers {
-    pub count: Value,
+    /// `None` for `auto`.
+    pub count: Option<Value>,
     pub span: Span,
 }
 
@@ -296,6 +299,40 @@ pub struct Match {
     pub span: Span,
 }
 
+/// `track R1.2 to 15, 8 on bottom to C1.1 width 0.5mm`: copper laid by hand.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    /// The net; `None` when a pin it goes to tells.
+    pub net: Option<Ident>,
+    pub corners: Vec<Corner>,
+    pub width: Option<Value>,
+    pub span: Span,
+}
+
+/// A corner of a track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Corner {
+    pub at: Spot,
+    /// The layer from here on. Where it changes there is a via.
+    pub layer: Option<Ident>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Spot {
+    Point([Value; 2]),
+    /// The middle of a pin's pad.
+    Pin(Ident),
+}
+
+/// `via GND at 10, 5`
+#[derive(Debug, Clone, PartialEq)]
+pub struct Via {
+    pub net: Ident,
+    pub at: [Value; 2],
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stackup {
     /// How many layers of copper, where it says so.
@@ -350,8 +387,11 @@ pub struct Route {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RouteEntry {
+    /// A net, a part for all of its nets, or `power` or `all`.
     pub net: Ident,
     pub width: Option<Value>,
+    /// The parts the width is for the way to, where it is not for all of it.
+    pub near: Vec<Ident>,
     pub span: Span,
 }
 
