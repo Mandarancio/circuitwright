@@ -1,0 +1,483 @@
+//! AST for the `.ecl` circuit DSL.
+//!
+//! One `Document` is the root: a list of top-level items (project, board,
+//! circuit definitions, net declarations, assignments, connection chains).
+//! The document model (cw-doc) will consume this AST.
+
+use crate::span::Span;
+use crate::units::Value;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Document {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Import(Import),
+    /// A file imported by name, in place of its `Import` once resolved.
+    Module(Module),
+    /// A file of SPICE models, in place of its `Import` once resolved.
+    Models(ModelFile),
+    /// `param pull = 10k`.
+    Param(Param),
+    /// `simulate { … }` outside a project block.
+    Simulate(SimBlock),
+    Project(ProjectBlock),
+    Board(BoardBlock),
+    Circuit(CircuitDef),
+    Part(PartDef),
+    NetDecl(NetDecl),
+    Test(TestBlock),
+    Assign(Assign),
+    Connect(Connect),
+}
+
+// ---------------------------------------------------------------- import
+
+/// `import …`: another file of the same project. The path is relative to
+/// the importing file, or to the project.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    pub path: String,
+    pub names: ImportNames,
+    pub span: Span,
+}
+
+/// What an import brings in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportNames {
+    /// `import "power.ecl"`: all of it, as if it were written here.
+    All,
+    /// `import "filters.ecl" as filters`: its circuits and parameters, as
+    /// `filters.lowpass`.
+    As(Ident),
+    /// `import lowpass, highpass from "filters.ecl"`: these.
+    Only(Vec<Ident>),
+}
+
+/// A file imported by name. Only its circuits and parameters can be used:
+/// parts, nets and tests of its own are not part of the design.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub names: ImportNames,
+    pub items: Vec<Item>,
+    pub span: Span,
+}
+
+/// `import "parts.lib"`: a file of SPICE models. Parts whose value or kind
+/// is the name of a model in it use that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelFile {
+    /// The path as the code has it.
+    pub path: String,
+    pub text: std::sync::Arc<str>,
+    pub span: Span,
+}
+
+/// Whether an import is of SPICE models, going by the file's name.
+pub fn is_model_file(path: &str) -> bool {
+    const KNOWN: [&str; 16] = [
+        "lib", "mod", "model", "models", "mdl", "sub", "subckt", "cir", "ckt", "sp", "spi",
+        "spice", "inc", "dio", "bjt", "mos",
+    ];
+    let extension = path.rsplit_once('.').map(|(_, extension)| extension.to_lowercase());
+    extension.is_some_and(|extension| KNOWN.contains(&extension.as_str()))
+}
+
+/// `param pull = 10k`: a value by name. In a circuit it is the default,
+/// which `U1 = stage { pull = 1k }` replaces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: Ident,
+    pub value: ParamValue,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------- test
+
+/// A `test` block: checks over the design, by a common name.
+///
+/// ```text
+/// test "divider" {
+///     value R1 = 10k
+///     voltage out = 2.5V +- 5%
+///     current D1 < 20mA
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestBlock {
+    pub name: String,
+    pub checks: Vec<Check>,
+    pub span: Span,
+}
+
+/// One line of a `test` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub kind: TestKind,
+    /// The part, net or pin, as written.
+    pub target: String,
+    pub comparison: Comparison,
+    pub expected: Value,
+    /// How far off is still right; `None` when the code does not say.
+    pub tolerance: Option<Tolerance>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Equal,
+    Below,
+    Above,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tolerance {
+    /// A fraction of the expected value: `+- 5%`, `tolerance = 0.05`.
+    Relative(f64),
+    /// In the unit of the value: `+- 10mV`.
+    Absolute(f64),
+}
+
+/// What a test checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestKind {
+    /// `voltage <net>`, or `node <net>`: its voltage at the operating point.
+    Node,
+    /// `value <part>`: a part's `Value` property.
+    Value,
+    /// `current <part>`: the current through a part.
+    Current,
+}
+
+// ---------------------------------------------------------------- project
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectBlock {
+    pub name: String,
+    pub name_span: Span,
+    pub body: Vec<ProjectItem>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProjectItem {
+    Sim(SimBlock),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimBlock {
+    pub analyses: Vec<Analysis>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Analysis {
+    pub kind: Ident, // dc, ac, tran, op, noise, sp, temp
+    pub params: Vec<AnalysisParam>,
+    pub span: Span,
+}
+
+/// A parameter inside an analysis block: `key [ = ] value...`.
+/// Handles both `t0 = 0` and positional `dec 10 1 10meg`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnalysisParam {
+    pub key: Ident,
+    pub values: Vec<ParamValue>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParamValue {
+    Num(Value),
+    Str(String),
+    Word(String), // bare identifier like `dec` or a net/rail name
+}
+
+// ---------------------------------------------------------------- board
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardBlock {
+    pub name: String,
+    pub name_span: Span,
+    pub items: Vec<BoardItem>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoardItem {
+    Stackup(Stackup),
+    Rules(Rules),
+    Place(Box<Place>),
+    Route(Route),
+    Layers(Layers),
+    Plane(Plane),
+    Pair(Pair),
+    Match(Match),
+}
+
+/// `layers 4`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layers {
+    pub count: Value,
+    pub span: Span,
+}
+
+/// `plane GND on inner1`; without a layer it is where planes usually are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plane {
+    pub nets: Vec<Ident>,
+    pub layer: Option<Ident>,
+    pub span: Span,
+}
+
+/// `pair USB_P, USB_N 0.2mm gap 0.15mm`: two nets side by side.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pair {
+    pub nets: [Ident; 2],
+    pub width: Option<Value>,
+    pub gap: Option<Value>,
+    pub span: Span,
+}
+
+/// `match CLK, D0, D1 within 0.5mm`: nets that are to be equally long.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Match {
+    pub nets: Vec<Ident>,
+    pub within: Option<Value>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stackup {
+    /// How many layers of copper, where it says so.
+    pub count: Option<Value>,
+    pub layers: Vec<Layer>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    pub name: String,
+    pub name_span: Span,
+    pub props: Vec<LayerProp>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerProp {
+    pub key: Ident,
+    pub value: ParamValue,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rules {
+    pub rules: Vec<Rule>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rule {
+    pub name: Ident,
+    pub values: Vec<ParamValue>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub part: Ident,
+    pub x: Value,
+    pub y: Value,
+    pub layer: Option<String>,
+    pub rot: Option<Value>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    pub entries: Vec<RouteEntry>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteEntry {
+    pub net: Ident,
+    pub width: Option<Value>,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------- circuit
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CircuitDef {
+    pub name: Ident,
+    pub pins: Vec<PinDecl>,
+    pub body: Vec<Item>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinDecl {
+    pub direction: PinDirection,
+    pub name: Ident,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinDirection {
+    Input,
+    Output,
+    Bidir,
+}
+
+/// `part ne555 { … }`: a kind of part, by its pins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartDef {
+    pub name: Ident,
+    pub pins: Vec<PartPin>,
+    /// KiCad's name of its footprint, `Package_DIP:DIP-8_W7.62mm`.
+    pub footprint: Option<String>,
+    pub model: Option<ModelRef>,
+    pub span: Span,
+}
+
+/// `model "lm358.lib" LM358 (3, 2, 8, 4, 1)`: how a part is simulated. All
+/// but the file or the name may be left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelRef {
+    /// The file, which the code around the part imports.
+    pub file: Option<String>,
+    pub name: Option<String>,
+    /// The part's pins, by number or name, in the order of the model's
+    /// connections.
+    pub pins: Vec<String>,
+    pub span: Span,
+}
+
+/// `8 VCC`: a pin's number and its name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartPin {
+    pub number: String,
+    pub name: Option<String>,
+    /// Where it is on the symbol; `None` when the code leaves that open.
+    pub side: Option<Side>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetDecl {
+    pub name: Ident,
+    pub terms: Vec<Term>,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------- assignments & connections
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assign {
+    pub name: Ident,
+    pub value: ValueExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ValueExpr {
+    /// `10k pkg=R_0402`: the kind follows from the unit or the name.
+    Value {
+        value: ParamValue,
+        props: Vec<Prop>,
+        span: Span,
+    },
+    /// `resistor 10k pkg=R_0402`: part instantiation.
+    Part {
+        kind: Ident,
+        value: Option<Value>,
+        /// A value that is not a number: `led red`, `resistor pull`.
+        label: Option<ParamValue>,
+        props: Vec<Prop>,
+        span: Span,
+    },
+    /// `rail("VCC", 5V)` / `gnd()` — builtin call.
+    Call {
+        name: Ident,
+        args: Vec<ParamValue>,
+        span: Span,
+    },
+    /// `divider_stage { in = VCC }` — sub-circuit instantiation. The
+    /// circuit may be one of a module: `filters.lowpass`.
+    Instance {
+        circuit: Ident,
+        args: Vec<Prop>,
+        span: Span,
+    },
+    /// `X = Y`: a kind of part, a circuit, a parameter, or another name
+    /// for `Y`.
+    Ref {
+        name: Ident,
+        span: Span,
+    },
+}
+
+impl ValueExpr {
+    /// Span of the whole expression.
+    pub fn span(&self) -> Span {
+        match self {
+            ValueExpr::Value { span, .. }
+            | ValueExpr::Part { span, .. }
+            | ValueExpr::Call { span, .. }
+            | ValueExpr::Instance { span, .. }
+            | ValueExpr::Ref { span, .. } => *span,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prop {
+    pub name: Ident,
+    pub value: ParamValue,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Connect {
+    pub chain: Vec<Term>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Term {
+    /// Bare net/rail/pin-owner reference: `N1`, `VCC`.
+    Net(Ident),
+    /// Pin reference: `R1.1`, `R1.pin1` or `Q1.B`; or a port, `U1.out`.
+    /// The owner may be inside others: `U1.R1`.
+    Pin { owner: Ident, pin: Ident, span: Span },
+    /// Call term in a chain: `gnd()`, `rail("VCC", 5V)`.
+    Call { name: Ident, args: Vec<ParamValue>, span: Span },
+    /// Side by side: `(R2, C1)`, or `(R1 -- C1, C2)`.
+    Group { branches: Vec<Vec<Term>>, span: Span },
+}
+
+impl Term {
+    pub fn span(&self) -> Span {
+        match self {
+            Term::Net(id) => id.span,
+            Term::Pin { span, .. } | Term::Call { span, .. } | Term::Group { span, .. } => *span,
+        }
+    }
+}

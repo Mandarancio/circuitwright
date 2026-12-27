@@ -1,0 +1,408 @@
+//! What names mean, what can be written, and renaming. A `|` in the code is
+//! where the cursor is.
+
+use std::path::{Path, PathBuf};
+
+use cw_lsp::{Kind, Place, Project, apply, references, rename};
+
+/// A project's folder, gone when dropped.
+struct Files(PathBuf);
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Files {
+    /// The files, and where the one `|` in them is.
+    fn new(files: &[(&str, &str)]) -> (Self, PathBuf, usize) {
+        let dir = std::env::temp_dir().join(format!("cw-lsp-{}", uuid::Uuid::new_v4()));
+        let mut cursor = (dir.join("main.ecl"), 0);
+        for (name, text) in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if let Some(at) = text.find('|') {
+                cursor = (path.clone(), at);
+            }
+            std::fs::write(path, text.replace('|', "")).unwrap();
+        }
+        (Self(dir), cursor.0, cursor.1)
+    }
+
+    fn open(&self) -> Project {
+        Project::open(&self.0.join("main.ecl"), &self.0, &|_| None)
+    }
+}
+
+const NONE: &dyn Fn(&Path) -> Option<String> = &|_| None;
+
+/// The place as `file:line text`.
+fn shown(place: &Place) -> String {
+    let text = std::fs::read_to_string(&place.path).unwrap();
+    let line = text[..place.start].matches('\n').count() + 1;
+    let name = place.path.file_name().unwrap().to_str().unwrap();
+    format!("{name}:{line} {}", &text[place.start..place.end])
+}
+
+fn definition(files: &[(&str, &str)]) -> String {
+    let (files, path, at) = Files::new(files);
+    let project = files.open();
+    let place = project.definition(project.file(&path).unwrap(), at);
+    place.map_or("none".into(), |place| shown(&place))
+}
+
+fn labels(files: &[(&str, &str)]) -> Vec<String> {
+    let (files, path, at) = Files::new(files);
+    let project = files.open();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (_, found) = project.complete(project.file(&path).unwrap(), &text, at);
+    found.into_iter().map(|completion| completion.label).collect()
+}
+
+fn hover(files: &[(&str, &str)]) -> String {
+    let (files, path, at) = Files::new(files);
+    let project = files.open();
+    project.hover(project.file(&path).unwrap(), at).map_or("none".into(), |hover| hover.text)
+}
+
+/// The texts of all files after a rename, or why there is none.
+fn renamed(files: &[(&str, &str)], new: &str) -> Result<Vec<String>, String> {
+    let (dir, path, at) = Files::new(files);
+    let edits = rename(&dir.0, &path, at, new, NONE)?;
+    let text = |name: &str| {
+        let path = dir.0.join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        edits.get(&path).map_or(text.clone(), |edits| apply(&text, edits))
+    };
+    Ok(files.iter().map(|file| text(file.0)).collect())
+}
+
+const FILTERS: &str = "circuit lowpass {
+    input in
+    output out
+    param r = 1k
+    R1 = r
+    C1 = 100nF
+    in -- R1 -- out -- C1 -- GND
+}
+";
+
+// ---------------------------------------------------------------- definitions
+
+#[test]
+fn a_name_leads_to_where_it_is_given() {
+    let code = "VCC = 5V\nR1 = 10k\nVCC -- R|1 -- out -- C1 -- GND\nC1 = 1uF\n";
+    assert_eq!(definition(&[("main.ecl", code)]), "main.ecl:2 R1");
+    let code = "VCC = 5V\nR1 = 10k\nVCC -- R1 -- out -- C1 -- GND\nC1 = 1uF\ntest \"t\" { voltage o|ut > 1V }\n";
+    assert_eq!(definition(&[("main.ecl", code)]), "main.ecl:3 out");
+}
+
+#[test]
+fn a_path_leads_into_circuits_and_other_files() {
+    let main = |cursor: &str| {
+        let code = "import \"lib/f.ecl\" as f\nVCC = 5V\nF1 = f.lowpass { in = VCC, r = 2k }\nF1.out -- R9 -- GND\nR9 = 1k\nF1.R1.2 -- x\nboard { place F1.R1 at 1, 2 }\n";
+        code.replacen(&cursor.replace('|', ""), cursor, 1)
+    };
+    let go = |cursor| definition(&[("main.ecl", &main(cursor)), ("lib/f.ecl", FILTERS)]);
+    assert_eq!(go("f.low|pass"), "f.ecl:1 lowpass");
+    assert_eq!(go("F1.o|ut"), "f.ecl:3 out");
+    assert_eq!(go("{ i|n"), "f.ecl:2 in");
+    assert_eq!(go("r| = 2k"), "f.ecl:4 r");
+    assert_eq!(go("place F1.R|1"), "f.ecl:5 R1");
+    assert_eq!(go("F|1.out"), "main.ecl:3 F1");
+    assert_eq!(go("= |f.lowpass"), "main.ecl:1 f");
+    assert_eq!(go("\"lib/|f.ecl"), "f.ecl:1 ");
+}
+
+#[test]
+fn names_in_a_circuit_are_its_own() {
+    let code = "R1 = 1k\nr = 5\ncircuit a {\n    input in\n    R1 = 2k\n    in -- R|1 -- GND\n}\n";
+    assert_eq!(definition(&[("main.ecl", code)]), "main.ecl:5 R1");
+}
+
+#[test]
+fn a_pin_leads_to_the_definition_of_its_part() {
+    let code = "part amp {\n    left 1 IN, 2 \"IN-\"\n    right 3 OUT\n}\nU1 = amp\nU1.O|UT -- x\n";
+    assert_eq!(definition(&[("main.ecl", code)]), "main.ecl:3 OUT");
+    let code = code.replace("O|UT", "3|");
+    assert_eq!(definition(&[("main.ecl", &code)]), "main.ecl:3 OUT");
+    let code = "D1 = led red\nD1.an|ode -- x\n";
+    assert_eq!(definition(&[("main.ecl", code)]), "main.ecl:1 D1");
+}
+
+#[test]
+fn a_line_that_is_not_finished_does_not_hide_the_others() {
+    let code = "VCC = 5V\nR1 = 10k\nVCC -- R|1 -- GND\nR2 = \nboard {\n  place\n}\nR1.\n";
+    assert_eq!(definition(&[("main.ecl", code)]), "main.ecl:2 R1");
+}
+
+#[test]
+fn uses_are_found_in_every_design_of_the_folder() {
+    let one = "import lowpass from \"f.ecl\"\nVCC = 1V\nA = lowpass { in = VCC }\n";
+    let two = "import \"f.ecl\" as f\nVCC = 2V\nB = f.lowpass { in = VCC }\n";
+    let filters = FILTERS.replacen("lowpass", "low|pass", 1);
+    let (dir, path, at) = Files::new(&[("main.ecl", one), ("two.ecl", two), ("f.ecl", &filters)]);
+    let found: Vec<String> = references(&dir.0, &path, at, NONE).iter().map(shown).collect();
+    assert_eq!(
+        found,
+        ["f.ecl:1 lowpass", "main.ecl:1 lowpass", "main.ecl:3 lowpass", "two.ecl:3 lowpass"]
+    );
+}
+
+// ---------------------------------------------------------------- completion
+
+#[test]
+fn after_a_dot_come_pins_ports_and_what_a_module_has() {
+    let code = "part amp {\n    left 1 IN, 2 \"IN-\"\n    right 3 OUT\n}\nU1 = amp\nU1.|\n";
+    assert_eq!(labels(&[("main.ecl", code)]), ["2", "IN", "OUT"]);
+    let code = "D1 = led\nD1.a| -- x\n";
+    assert_eq!(labels(&[("main.ecl", code)]), ["A", "K"]);
+    let code = format!("{FILTERS}F1 = lowpass\nx -- F1.|");
+    assert_eq!(labels(&[("main.ecl", &code)]), ["in", "out", "C1", "R1"]);
+    let code = "import \"f.ecl\" as f\nF1 = f.|\n";
+    assert_eq!(labels(&[("main.ecl", code), ("f.ecl", FILTERS)]), ["lowpass"]);
+}
+
+#[test]
+fn after_an_equals_sign_come_the_kinds() {
+    let code = format!("param pull = 10k\n{FILTERS}F1 = |\n");
+    let found = labels(&[("main.ecl", &code)]);
+    for wanted in ["lowpass", "pull", "resistor", "led", "connector"] {
+        assert!(found.contains(&wanted.to_string()), "{wanted} in {found:?}");
+    }
+    assert!(!found.contains(&"circuit".into()) && !found.contains(&"res".into()));
+    let code = "param pull = 10k\nR1 = resistor p|\n";
+    assert_eq!(labels(&[("main.ecl", code)]), ["pull", "model", "pkg"]);
+}
+
+#[test]
+fn in_a_chain_come_the_things_of_its_circuit() {
+    let code = "VCC = 5V\nR9 = 1k\ncircuit a {\n    input in\n    R1 = 1k\n    in -- |\n}\n";
+    assert_eq!(labels(&[("main.ecl", code)]), ["in", "GND", "R1", "VCC"]);
+    let code = "R9 = 1k\nn -- R9 -- GND\nn -- (R9,\n  |\n";
+    assert_eq!(labels(&[("main.ecl", code)]), ["GND", "n", "R9"]);
+}
+
+#[test]
+fn in_the_braces_come_the_ports_not_given_yet() {
+    let code = format!("{FILTERS}VCC = 5V\nF1 = lowpass {{ in = VCC, | }}\n");
+    assert_eq!(labels(&[("main.ecl", &code)]), ["out", "r"]);
+    let code = format!("{FILTERS}VCC = 5V\nF1 = lowpass {{\n    in = |\n}}\n");
+    assert!(labels(&[("main.ecl", &code)]).contains(&"VCC".to_string()));
+}
+
+#[test]
+fn each_block_has_its_own_words() {
+    let at = |code: &str| labels(&[("main.ecl", code)]);
+    assert_eq!(at("simulate {\n    |\n}\n"), ["ac", "dc", "op", "tran"]);
+    assert_eq!(at("test \"t\" {\n    |\n}\n"), ["current", "value", "voltage"]);
+    assert_eq!(at("VCC = 5V\nR1 = 1k\nsimulate {\n    dc |\n}\n"), ["VCC"]);
+    assert!(at("board {\n    |\n}\n").contains(&"place".to_string()));
+    assert_eq!(at("board {\n    rules {\n        |\n    }\n}\n"), ["clearance", "track_width", "via"]);
+    assert_eq!(at("R1 = 1k\nR2 = 1k\nboard {\n    place R1 at 1, 2\n    place |\n}\n"), ["R2"]);
+    assert_eq!(at("R1 = 1k\nboard {\n    place R1 at 1, 2 |\n}\n"), ["on", "rotated"]);
+    assert_eq!(at("R1 = 1k\nboard {\n    place R1 at 1, 2 on |\n}\n"), ["bottom", "inner1", "inner2", "top"]);
+    assert!(at("circuit a {\n    |\n}\n").contains(&"input".to_string()));
+    assert!(at("R1 = 1k\nR1 -- out -- GND\nboard {\n    route |\n}\n").contains(&"all".to_string()));
+    let code = format!("{FILTERS}F1 = lowpass\nboard {{\n    place |\n}}\n");
+    assert_eq!(at(&code), ["F1.C1", "F1.R1"]);
+}
+
+#[test]
+fn nothing_comes_in_comments_strings_and_numbers() {
+    let at = |code: &str| labels(&[("main.ecl", code)]);
+    assert_eq!(at("R1 = 1k  # a|\n"), [""; 0]);
+    assert_eq!(at("R1 = 1k pkg=\"R|\n"), [""; 0]);
+    assert_eq!(at("R1 = 1|\n"), [""; 0]);
+    let files = [("main.ecl", "import \"|\n"), ("lib/f.ecl", ""), ("d.lib", ""), ("notes.txt", "")];
+    assert_eq!(labels(&files), ["d.lib", "lib/f.ecl"]);
+}
+
+// ---------------------------------------------------------------- hover
+
+#[test]
+fn a_part_is_told_with_its_nets() {
+    let code = "VCC = 5V\n# The upper half.\nR1 = 10k\nR2 = 20k\nVCC -- R|1 -- out -- R2 -- GND\n";
+    let text = hover(&[("main.ecl", code)]);
+    for wanted in ["R1 = 10k", "Resistor", "1 → `VCC`", "2 → `out`", "The upper half."] {
+        assert!(text.contains(wanted), "{wanted} in {text}");
+    }
+    let text = hover(&[("main.ecl", &code.replace("R|1", "R1").replace("out", "o|ut"))]);
+    assert!(text.contains("net") && text.contains("R1.2, R2.1"), "{text}");
+}
+
+#[test]
+fn a_circuit_is_told_by_its_ports() {
+    let code = format!("# Takes the high tones.\n{FILTERS}F1 = low|pass\n");
+    let text = hover(&[("main.ecl", &code)]);
+    for wanted in ["input in", "output out", "param r = 1k", "Takes the high tones."] {
+        assert!(text.contains(wanted), "{wanted} in {text}");
+    }
+}
+
+#[test]
+fn the_words_of_the_language_say_what_they_do() {
+    assert!(hover(&[("main.ecl", "R1 = 1k\nboard {\n    pla|ce R1 at 1, 2\n}\n")]).contains("in mm"));
+    assert!(hover(&[("main.ecl", "D1 = l|ed red\n")]).contains("kind of part"));
+    assert_eq!(hover(&[("main.ecl", "R1 = 1k # pla|ce\n")]), "none");
+}
+
+// ---------------------------------------------------------------- rename
+
+#[test]
+fn a_rename_reaches_every_file() {
+    let main = "import \"f.ecl\" as f\nVCC = 5V\nF1 = f.low|pass { in = VCC }\nF1.out -- R9 -- GND\nR9 = 1k\n";
+    let other = "import lowpass from \"f.ecl\"\nVCC = 5V\nX = lowpass { in = VCC }\n";
+    let files = [("main.ecl", main), ("f.ecl", FILTERS), ("other.ecl", other)];
+    let after = renamed(&files, "rc").unwrap();
+    assert!(after[0].contains("F1 = f.rc {") && after[1].contains("circuit rc {"));
+    assert_eq!(after[2], "import rc from \"f.ecl\"\nVCC = 5V\nX = rc { in = VCC }\n");
+    // From the other end, and a port.
+    let filters = FILTERS.replacen("output out", "output o|ut", 1);
+    let main = main.replace('|', "");
+    let after = renamed(&[("main.ecl", &main), ("f.ecl", &filters)], "smooth").unwrap();
+    assert!(after[0].contains("F1.smooth -- R9"));
+    assert!(after[1].contains("output smooth") && after[1].contains("-- smooth -- C1"));
+}
+
+#[test]
+fn a_part_is_renamed_on_the_board_and_in_the_tests() {
+    let code = "VCC = 5V\nD|1 = led\nR1 = 1k\nVCC -- R1 -- D1 -- GND\nD1.1 -- x\nx -- R1.2\ntest \"t\" { current D1 < 20mA }\nboard { place D1 at 1, 2 }\n";
+    let after = renamed(&[("main.ecl", code)], "Power").unwrap();
+    assert!(!after[0].contains("D1"), "{}", after[0]);
+    assert_eq!(after[0].matches("Power").count(), 5);
+}
+
+#[test]
+fn a_name_that_would_change_the_meaning_is_refused() {
+    let code = "VCC = 5V\nR1 = 1k\nR2 = 1k\nVCC -- R1 -- a|a -- R2 -- bb -- C1 -- GND\nC1 = 1uF\n";
+    let refused = |new: &str| renamed(&[("main.ecl", code)], new).unwrap_err();
+    assert!(refused("bb").contains("already"), "it would join the two nets");
+    assert!(refused("VCC").contains("already"), "it would short the resistor");
+    assert!(refused("C1").contains("already"));
+    assert!(refused("a b").contains("not a name") && refused("1a").contains("not a name"));
+    assert!(renamed(&[("main.ecl", code)], "cc").is_ok());
+    // It is a resistor for its name.
+    let code = "V = 5V\nR|1 = 10\nV -- R1 -- GND\n";
+    let why = renamed(&[("main.ecl", code)], "Load").unwrap_err();
+    assert!(why.contains("Load"), "{why}");
+}
+
+#[test]
+fn what_the_language_names_stays() {
+    let refused = |code: &str| renamed(&[("main.ecl", code)], "x").unwrap_err();
+    assert!(refused("R1 = 1k\nR1.1 -- G|ND\n").contains("GND"));
+    assert!(refused("D1 = l|ed red\n").contains("language"));
+    assert!(refused("part a {\n    pins 1 IN, 2 OUT\n}\nU1 = a\nU1.1| -- y\n").contains("number"));
+}
+
+#[test]
+fn a_supply_is_one_in_all_the_design() {
+    let main = "V|CC = 5V\nF1 = load\nimport load from \"f.ecl\"\n";
+    let load = "circuit load {\n    R1 = 1k\n    VCC -- R1 -- GND\n}\n";
+    let after = renamed(&[("main.ecl", main), ("f.ecl", load)], "V5").unwrap();
+    assert!(after[1].contains("V5 -- R1"));
+}
+
+// ---------------------------------------------------------------- outline
+
+#[test]
+fn an_outline_has_the_parts_under_their_circuits() {
+    let code = format!("{FILTERS}VCC = 5V\nF1 = lowpass {{ in = VCC }}\ntest \"t\" {{ voltage F1.out > 1V }}\n");
+    let (files, _, _) = Files::new(&[("main.ecl", &code)]);
+    let outline = files.open().outline(0);
+    let names: Vec<&str> = outline.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["lowpass", "VCC", "F1", "test \"t\""]);
+    assert_eq!(outline[0].kind, Some(Kind::Circuit));
+    let names: Vec<&str> = outline[0].children.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["in", "out", "r", "R1", "C1"]);
+}
+
+#[test]
+fn every_name_in_the_examples_is_known() {
+    for example in ["blinker", "sensor"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(example);
+        let project = Project::open(&dir.join("main.ecl"), &dir, NONE);
+        for (file, text) in project.files.texts.iter().enumerate() {
+            if project.files.files[file].extension().is_none_or(|e| e != "ecl") {
+                continue;
+            }
+            // Every connection is of names only.
+            let mut at = 0;
+            for line in text.split_inclusive('\n') {
+                let code = line.split('#').next().unwrap();
+                if code.contains("--") {
+                    for (start, c) in code.char_indices().filter(|(_, c)| c.is_alphanumeric()) {
+                        let known = project.index.at(file as u32, at + start);
+                        assert!(known.is_some(), "`{c}` at {start} in {line}");
+                    }
+                }
+                at += line.len();
+            }
+        }
+    }
+}
+
+/// What the views show for the cursor: `part`, `part.pin` and `~net`.
+fn focus(files: &[(&str, &str)]) -> Vec<String> {
+    let (files, path, at) = Files::new(files);
+    let project = files.open();
+    let (lowered, problems) = cw_doc::lower_project(&project.files);
+    let lowered = lowered.unwrap_or_else(|| panic!("{problems:?}"));
+    let references: Vec<String> =
+        lowered.netlist.symbols.iter().map(cw_thermal::reference_of).collect();
+    let found = project.focus(project.file(&path).unwrap(), at, &lowered.meanings, &references);
+    let mut all: Vec<String> = found.parts.into_iter().collect();
+    all.extend(found.pins.into_iter().map(|(part, pin)| format!("{part}.{pin}")));
+    // A net nobody named goes by its number of pins.
+    all.extend(found.nets.into_iter().map(|net| {
+        let known = lowered.netlist.nets.iter().find(|other| other.name == net).expect("a net");
+        match uuid::Uuid::parse_str(&net) {
+            Ok(_) => format!("~{}", known.pins.iter().filter(|p| !references.is_empty() && !p.number.is_empty()).count()),
+            Err(_) => format!("~{net}"),
+        }
+    }));
+    all
+}
+
+#[test]
+fn the_cursor_is_on_a_part_a_pin_or_a_net() {
+    let at = |code: &str| focus(&[("main.ecl", code)]);
+    assert_eq!(at("VCC = 5V\nR|1 = 10k\nD1 = led\nVCC -- R1 -- mid -- D1 -- GND\n"), ["R1"]);
+    assert_eq!(at("VCC = 5V\nR1 = 10k\nD1 = led\nVCC -- R1 -- mid -- D|1 -- GND\n"), ["D1"]);
+    assert_eq!(at("VCC = 5V\nR1 = 10k\nD1 = led\nVCC -- R1 -- mi|d -- D1 -- GND\n"), ["~mid"]);
+    assert_eq!(at("V|CC = 5V\nR1 = 10k\nVCC -- R1 -- GND\n"), ["~VCC"]);
+    assert_eq!(at("VCC = 5V\nR1 = 10k\nVCC -- R1.|1\nR1.2 -- GND\n"), ["R1.1"]);
+    assert_eq!(at("VCC = 5V\nR1, |R2 = 10k\nVCC -- R1 -- R2 -- GND\n"), ["R2"]);
+    // The wire between two parts.
+    assert_eq!(at("VCC = 5V\nR1, R2 = 10k\nVCC -- R1 -|- R2 -- GND\n"), ["~2"]);
+    assert_eq!(at("VCC = 5V\nR1, R2 = 10k\nVCC -- R1 -- R2 -|- GND\n"), ["~GND"]);
+    assert_eq!(at("VCC = 5V # su|pply\nR1 = 10k\nVCC -- R1 -- GND\n"), [""; 0]);
+}
+
+const CHIP: &str = "part chip { pins 1 IN, 2 OUT }\n";
+
+#[test]
+fn the_cursor_is_on_the_pins_of_a_kind_of_ones_own() {
+    let at = |code: &str| focus(&[("main.ecl", &format!("{CHIP}{code}"))]);
+    assert_eq!(at("U1, U2 = chip\nU1.O|UT -- U2.IN\nU1.IN -- U2.OUT\n"), ["U1.2"]);
+    assert_eq!(at("U1, U2 = ch|ip\nU1.OUT -- U2.IN\nU1.IN -- U2.OUT\n"), ["U1", "U2"]);
+}
+
+/// A circuit's code is there once, and its parts as often as it is used.
+#[test]
+fn the_cursor_in_a_circuit_is_on_all_its_uses() {
+    let circuit = "circuit low {\n input a\n output b\n R1 = 1k\n C1 = 1n\n a -- R1 -- b -- C1 -- GND\n}\n";
+    let used = "F1 = low { a = VCC }\nF2 = low { a = F1.b }\nF2.b -- R9 -- GND\nR9 = 1k\nVCC = 5V\n";
+    let all = |mark: &str, with: &str| {
+        let code = format!("{circuit}{used}");
+        assert!(code.contains(mark));
+        focus(&[("main.ecl", &code.replacen(mark, with, 1))])
+    };
+    assert_eq!(all(" R1 = 1k", " R|1 = 1k"), ["F1_R1", "F2_R1"]);
+    assert_eq!(all("F1 = low", "F|1 = low"), ["F1_C1", "F1_R1"]);
+    assert_eq!(all("circuit low", "circuit l|ow"), ["F1_C1", "F1_R1", "F2_C1", "F2_R1"]);
+    assert_eq!(all("F2.b --", "F2.|b --"), all("F2.b -- R9", "F2.b -|- R9"));
+    assert_eq!(all(" output b", " output |b").len(), 2);
+}

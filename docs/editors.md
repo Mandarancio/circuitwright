@@ -1,6 +1,6 @@
 # `.ecl` in your own editor
 
-`elec lsp` is a language server for circuit code. Any editor that speaks the
+`circuitwright-cli lsp` is a language server for circuit code. Any editor that speaks the
 Language Server Protocol gets from it:
 
 - completion of parts, nets, pins, ports, kinds and keywords;
@@ -15,7 +15,26 @@ The application's own editor has the same: `Ctrl+.` completes, `F12` (or
 `Ctrl` and a click) goes to the definition, `Shift+F12` finds the uses, `F2`
 renames and `Ctrl+Shift+I` formats.
 
-Put `elec` on your path first: `cargo install --path crates/elec-cli`.
+With `Settings` → `General` → `Editing` it has the modes and the keys of Vim or
+of Helix. The line below the code shows the mode and what is typed of a command.
+
+- Vim: motions with counts, `f` `t` `%` `{` `}` `*` and `/`; `d` `c` `y` `>` `<`
+  `gc` `gu` `gU` with a motion or an object (`iw`, `i"`, `a(`, `ip`); `v` and `V`;
+  `p` `r` `J` `~` `o` `u` `Ctrl+R` and `.`; `:s/a/b/g`, `:%s/a/b/g` and `:12`.
+  There are no macros, marks, named registers or block selection.
+- Helix: selections first, with `w` `e` `b` `x` `%` `f` `t` `v` `mi(` `ma"` and
+  `g` with `g` `e` `h` `l` `s`; then `d` `c` `y` `p` `R` `r` `>` `<` `J` `u` `U`
+  `.` and `Ctrl+C` for a comment. There is one cursor only.
+- Both: `gd` for the definition, `gr` for the uses, `:w` `:wa` `:q` `:wq` and
+  `:fmt`. What is yanked goes to the system's clipboard too; `Ctrl+V` pastes that.
+
+A click on a part in the schematic, the PCB or the 3D view shows its place in the
+code; a double click puts the cursor there to write.
+
+The window's own keys, such as `Ctrl+B` to build and `Ctrl+W` to close an area,
+come first. They can be changed under `Settings` → `Keys`.
+
+Put `circuitwright-cli` on your path first: `cargo xtask install`.
 
 A project is the folder with a `main.ecl` nearest to the file.
 
@@ -24,7 +43,7 @@ A project is the folder with a `main.ecl` nearest to the file.
 Needs Emacs 29 or later.
 
 ```elisp
-(add-to-list 'load-path "…/elecagent/emacs/ecl-mode")
+(add-to-list 'load-path "…/circuitwright/emacs/ecl-mode")
 (require 'ecl-mode)
 (add-hook 'ecl-mode-hook #'eglot-ensure)
 ```
@@ -38,12 +57,12 @@ Needs Neovim 0.11 or later.
 
 ```lua
 vim.filetype.add({ extension = { ecl = "ecl" } })
-vim.lsp.config("elec", {
-  cmd = { "elec", "lsp" },
+vim.lsp.config("circuitwright", {
+  cmd = { "circuitwright-cli", "lsp" },
   filetypes = { "ecl" },
   root_markers = { "main.ecl", ".git" },
 })
-vim.lsp.enable("elec")
+vim.lsp.enable("circuitwright")
 ```
 
 ## Helix
@@ -52,7 +71,7 @@ In `languages.toml`:
 
 ```toml
 [language-server.elec]
-command = "elec"
+command = "circuitwright-cli"
 args = ["lsp"]
 
 [[language]]
@@ -62,11 +81,11 @@ file-types = ["ecl"]
 comment-token = "#"
 indent = { tab-width = 4, unit = "    " }
 roots = ["main.ecl"]
-language-servers = ["elec"]
+language-servers = ["circuitwright"]
 ```
 
 ## Formatting in scripts
 
-`elec fmt main.ecl` lays files out by their blocks and leaves the spaces
-within a line alone. `elec fmt --check main.ecl` changes nothing and fails
+`circuitwright-cli fmt main.ecl` lays files out by their blocks and leaves the spaces
+within a line alone. `circuitwright-cli fmt --check main.ecl` changes nothing and fails
 when a file is not laid out.

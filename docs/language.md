@@ -21,11 +21,11 @@ R1 = 10k                        # the kind follows from the name…
 Cload = 1uF                     # …or from the unit
 R2, R3, R4 = 4k7                # several alike parts
 D1 = led red                    # else, say the kind first
-R5 = resistor 10k pkg=R_0402    # further properties are name=value
+R5 = resistor 10k pkg=0402      # further properties are name=value
 ```
 
-The kinds are `resistor`, `capacitor`, `inductor`, `led`, `diode`, `npn`,
-`connector` and `resistor_pack`; short forms such as `res`, `cap` and `ind` work
+The kinds are `resistor`, `capacitor`, `inductor`, `led`, `diode`,
+`schottky`, `npn`, `connector` and `resistor_pack`; short forms such as `res`, `cap` and `ind` work
 too. `connector 4` has four pins; without a number it has two.
 
 Values are written as engineers write them: `10k`, `4k7`, `2R2`, `1M`, `100nF`,
@@ -56,8 +56,12 @@ Pins of the same name are reached together: `U1.GND` is all of them.
 
 A `footprint` is one of KiCad's libraries, which must be installed. Without one
 the board shows simple pads. A single part may have another, as in
-`U1 = ne555 pkg="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"`, and so may the built-in
-kinds: `R1 = 10k pkg="Resistor_SMD:R_0603_1608Metric"`.
+`U1 = ne555 pkg="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"`.
+
+The built-in kinds have a usual package: 0805 for resistors, capacitors,
+inductors and LEDs, SOD-123 for diodes, TO-92 for transistors and a pin header
+for connectors. A size is enough for another chip, `R1 = 10k pkg=0603`, and any
+footprint can be named in full: `pkg="Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P7.62mm_Horizontal"`.
 
 ## Simulation models
 

@@ -1,0 +1,23 @@
+[package]
+name = "cw-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "circuitwright-cli"
+path = "src/main.rs"
+
+[dependencies]
+cw-build = { path = "../cw-build" }
+cw-core = { path = "../cw-core" }
+cw-kicad = { path = "../cw-kicad" }
+cw-lang = { path = "../cw-lang" }
+cw-lsp = { path = "../cw-lsp" }
+cw-doc = { path = "../cw-doc" }
+cw-pcb = { path = "../cw-pcb" }
+cw-sim = { path = "../cw-sim" }
+cw-thermal = { path = "../cw-thermal" }
+cw-netlist = { path = "../cw-netlist" }
+serde_json = "1"
+uuid = "1"
+

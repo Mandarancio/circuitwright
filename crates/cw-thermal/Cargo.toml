@@ -1,0 +1,13 @@
+[package]
+name = "cw-thermal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cw-core = { path = "../cw-core" }
+cw-doc = { path = "../cw-doc" }
+cw-kicad = { path = "../cw-kicad" }
+cw-lang = { path = "../cw-lang" }
+cw-netlist = { path = "../cw-netlist" }
+cw-sim = { path = "../cw-sim" }
+uuid = "1"

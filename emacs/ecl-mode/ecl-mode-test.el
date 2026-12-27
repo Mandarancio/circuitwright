@@ -1,9 +1,9 @@
 ;;; ecl-mode-test.el --- The mode, and eglot on a real server  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Needs `elec' on the path, or its place in the variable ELEC:
-;;   cargo build -p elec-cli
-;;   ELEC=…/target/debug/elec emacs -Q --batch -L . -l ecl-mode-test.el \
+;; Needs `circuitwright-cli' on the path, or its place in the variable CIRCUITWRIGHT_CLI:
+;;   cargo build -p cw-cli
+;;   CIRCUITWRIGHT_CLI=…/target/debug/circuitwright-cli emacs -Q --batch -L . -l ecl-mode-test.el \
 ;;     -f ert-run-tests-batch-and-exit
 
 ;;; Code:
@@ -36,13 +36,13 @@ R9 = 1k
                    "circuit a { # {\n    input in\n    x -- (R1,\n        R2)\n}\n"))))
 
 (ert-deftest ecl-eglot-completes-goes-and-renames ()
-  (let* ((elec (or (getenv "ELEC") (executable-find "elec")))
-         (ecl-server (list elec "lsp"))
+  (let* ((server (or (getenv "CIRCUITWRIGHT_CLI") (executable-find "circuitwright-cli")))
+         (ecl-server (list server "lsp"))
          (dir (file-name-as-directory (make-temp-file "ecl" t)))
          (eglot-autoshutdown t)
          (eglot-confirm-server-edits nil)
          (project-find-functions (list (lambda (_) (cons 'transient dir)))))
-    (skip-unless elec)
+    (skip-unless server)
     (unwind-protect
         (progn
           (write-region ecl-test-main nil (concat dir "main.ecl"))

@@ -1,0 +1,10 @@
+[package]
+name = "cw-sim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cw-core = { path = "../cw-core" }
+cw-lang = { path = "../cw-lang" }
+cw-netlist = { path = "../cw-netlist" }
+uuid = "1"

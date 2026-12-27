@@ -1,0 +1,42 @@
+[package]
+name = "cw-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cw-ai = { path = "../cw-ai" }
+cw-build = { path = "../cw-build" }
+cw-core = { path = "../cw-core" }
+cw-lang = { path = "../cw-lang" }
+cw-lsp = { path = "../cw-lsp" }
+cw-doc = { path = "../cw-doc" }
+cw-netlist = { path = "../cw-netlist" }
+cw-sim = { path = "../cw-sim" }
+cw-thermal = { path = "../cw-thermal" }
+egui_extras = { version = "0.32", features = ["syntect"] }
+syntect = "5.3"
+pulldown-cmark = { version = "0.13", default-features = false }
+cw-kicad = { path = "../cw-kicad" }
+cw-pcb = { path = "../cw-pcb" }
+cw-view3d = { path = "../cw-view3d" }
+toml = "0.9"
+serde = { version = "1", features = ["derive"] }
+uuid = "1"
+glam = "0.30"
+eframe = { version = "0.32", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+png = "0.17"
+# The system's own dialogs, for choosing a folder.
+rfd = "0.15"
+
+[[bin]]
+name = "circuitwright"
+path = "src/main.rs"
+
+[dev-dependencies]
+serde_json = "1"
+png = "0.17"

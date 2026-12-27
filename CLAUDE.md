@@ -2,90 +2,100 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-elecagent is an open-source EDA workbench: a Rust/egui desktop app with circuit code (the `.ecl` DSL) beside live schematic, PCB, simulation and thermal views. KiCad 10 files are the interchange format.
+Circuitwright is an open-source EDA workbench: a Rust/egui desktop app with circuit code (the `.ecl` DSL) beside live schematic, PCB, simulation and thermal views. KiCad 10 files are the interchange format.
 
 ## Which docs to trust
 
-- `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `elec-plot` is not built, and the crate renames/merges in its reuse map were not done.
-- `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `elec-doc/tests/guide.rs` checks both; change them with the language.
+- `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `cw-plot` is not built, and the crate renames/merges in its reuse map were not done.
+- `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `cw-doc/tests/guide.rs` checks both; change them with the language.
+- `docs/cli.md` is the guide to the `circuitwright-cli` command.
 - `docs/editors.md` is the guide to the language server in Emacs, Neovim and Helix.
 - `docs/features.md`, `tasks/retarget-opensource-eda.md` and `tasks/prd*` predate the rebuild. Their statements that Emacs or Python is the delivery target are superseded.
 
 ## Commands
 
 ```sh
-cargo xtask                 # fmt check, clippy -D warnings, tests; stops at first failure
-cargo xtask test            # a single gate: fmt | clippy | test
-cargo test -p elec-doc                          # one crate
-cargo test -p elec-app --test pcb_view          # one integration test file
-cargo test -p elec-netlist <name_substring>     # one test
+cargo xtask                                         # fmt check, clippy -D warnings, tests; stops at first failure
+cargo xtask install                                 # both programs, with their short names cw and cw-cli
+cargo xtask test                                    # a single gate: fmt | clippy | test
+cargo test -p cw-doc                                # one crate
+cargo test -p cw-app --test pcb_view                # one integration test file
+cargo test -p cw-netlist <name_substring>           # one test
 
-cargo run -p elec-app -- [<dir|.ecl|.kicad_pro>]     # GUI (binary `elec-agent`)
-cargo run -p elec-app -- --screenshot <scene> --out <png> <dir|.kicad_pro>
-cargo run -p elec-cli -- --project <dir> netlist     # headless CLI (binary `elec`)
-cargo run -p elec-cli -- fmt [--check] <file.ecl>...   # layout of the code
-cargo run -p elec-cli -- lsp                           # language server on stdio
+cargo run -p cw-app -- [<dir|.ecl|.kicad_pro>]      # GUI (binary `circuitwright`)
+cargo run -p cw-app -- --screenshot <scene> --out <png> <dir|.kicad_pro>
+cargo run -p cw-cli -- --project <dir> netlist      # headless CLI (binary `circuitwright-cli`)
+cargo run -p cw-cli -- --project <dir|.ecl> check|sim|test|build
+cargo run -p cw-cli -- fmt [--check] <file.ecl>...  # layout of the code
+cargo run -p cw-cli -- lsp                          # language server on stdio
 ```
 
 `--screenshot` renders off-screen without a display, but needs a `.kicad_pro`; it does not work on a pure `.ecl` project. Without an argument the GUI opens on the welcome dialog and writes nothing; a directory *named* that has no project gets a starter `main.ecl`.
 
-Python toolkit (from `python/`): `python -m elecagent.cli --help`
+Python toolkit (from `python/`): `python -m circuitwright.cli --help`
 
-Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
-`emacs -Q --batch -L . -l elecagent-emacs-test.el -f ert-run-tests-batch-and-exit`
+Emacs tests (from `emacs/circuitwright-emacs/`; same pattern for `atopile-emacs`):
+`emacs -Q --batch -L . -l circuitwright-emacs-test.el -f ert-run-tests-batch-and-exit`
 
 `emacs/ecl-mode` is the mode for `.ecl`, whose test runs eglot on the real server; it skips that without one:
-`ELEC=<target>/debug/elec emacs -Q --batch -L . -l ecl-mode-test.el -f ert-run-tests-batch-and-exit`
+`CIRCUITWRIGHT_CLI=<target>/debug/circuitwright-cli emacs -Q --batch -L . -l ecl-mode-test.el -f ert-run-tests-batch-and-exit`
 
 ### External tools
 
 - `kicad-cli` (KiCad 10): ERC, Gerber export, the 3D view's model and netlist parity. Tests comparing against it silently return early when it is missing, so a green run without it does not prove KiCad compatibility.
-- `ngspice`: simulation. `elec-app/tests/thermal.rs` runs it for real and fails without it; `ELECAGENT_NGSPICE` overrides the binary there.
+- `ngspice`: simulation. `cw-app/tests/thermal.rs` runs it for real and fails without it; `CIRCUITWRIGHT_NGSPICE` overrides the binary there.
 
 ## Architecture
 
 ### Data flow
 
 ```
-.ecl text ─ elec-lang ─► AST ─ elec-doc::lower ─► Schematic (elec-core) ─► elec-netlist ─► elec-sim (ngspice) ─► elec-thermal
-                                      └─────────► Board (elec-pcb) ─► DRC, ratsnest, .kicad_pcb ─► Gerbers (kicad-cli)
-.kicad_sch ◄─ elec-kicad ─► Schematic
+.ecl text ─ cw-lang ─► AST ─ cw-doc::lower ─► Schematic (cw-core) ─► cw-netlist ─► cw-sim (ngspice) ─► cw-thermal
+                                      └─────────► Board (cw-pcb) ─► DRC, ratsnest, .kicad_pcb ─► Gerbers (kicad-cli)
+.kicad_sch ◄─ cw-kicad ─► Schematic
 ```
 
-- `elec_core::schematic::Schematic` is the hub: the DSL and KiCad files both become one, and every tool reads it.
-- **Connectivity is geometric.** `Schematic` stores wires, labels and pins at coordinates, not nets. `elec-netlist` derives nets from coincident points and labels. The DSL has no coordinates, so `elec-doc/src/arrange.rs` places the parts and routes the wires. A wire that touches a foreign pin, or runs along a foreign wire, shorts two nets for every tool downstream; `arrange` therefore compares the drawn nets with those the code states. Take pin positions from `elec_netlist::pin_at`, never from hard-coded offsets.
-- `elec_doc::serialize` writes a `Schematic` back to `.ecl`. It preserves connectivity, not layout.
-- `elec-doc/src/elaborate.rs` gives the code its meaning before anything is drawn: it unfolds circuits (`F1.R1` becomes the part `F1_R1`), decides what each name is and collects the nets. `lower.rs` draws the result. A new built-in kind needs an entry in its `KINDS` and a symbol in `elec_kicad::seed_symbols`. Kinds that a design defines (`part … { }`) and `connector N` get symbols and simple pads from `symbol.rs`.
+- `cw_core::schematic::Schematic` is the hub: the DSL and KiCad files both become one, and every tool reads it.
+- **Connectivity is geometric.** `Schematic` stores wires, labels and pins at coordinates, not nets. `cw-netlist` derives nets from coincident points and labels. The DSL has no coordinates, so `cw-doc/src/arrange.rs` places the parts and routes the wires. A wire that touches a foreign pin, or runs along a foreign wire, shorts two nets for every tool downstream; `arrange` therefore compares the drawn nets with those the code states. Take pin positions from `cw_netlist::pin_at`, never from hard-coded offsets.
+- `cw_doc::serialize` writes a `Schematic` back to `.ecl`. It preserves connectivity, not layout.
+- `cw-doc/src/elaborate.rs` gives the code its meaning before anything is drawn: it unfolds circuits (`F1.R1` becomes the part `F1_R1`), decides what each name is and collects the nets. `lower.rs` draws the result. A new built-in kind needs an entry in its `KINDS` and a symbol in `cw_kicad::seed_symbols`. Kinds that a design defines (`part … { }`) and `connector N` get symbols and simple pads from `symbol.rs`.
 - A lowered schematic is only complete with `Lowered::library`, which has the design's own symbols. Resolve, draw, simulate and serialise with that, not with `seed_symbols::prefixed_symbols()`: a symbol that is missing there has no pins, so its nets silently come apart.
-- `elec_pcb::library::pads` reads pads from the installed KiCad footprint libraries (`pkg="lib:name"`). Without them the board gets simple pads and a warning, so tests that need real pads return early.
-- `elec_pcb::autoroute` (`route.rs`) routes all nets together on a grid, by negotiation (PathFinder), and measures clearances on the real pad shapes. `elec_doc::lower` routes too; `lower_unrouted` leaves it to the caller, which is what the window does (`elec-app/src/routing.rs`), because a large board takes seconds. `tests/route.rs` measures the gaps on the finished board: keep that independent of the router.
-- `elec_pcb::route` does a whole `Plan` in a fixed order: pairs (`route/pair.rs`), all other nets, equal lengths (`route/tune.rs`), then planes. Planes are the board's `zones`; `plane.rs` computes the copper itself (`Zone::fill`), which the ratsnest, `least_gap`, the PCB view and the `.kicad_pcb` all use. After adding copper to a board with zones, call `pour_all` again.
+- The built-in symbols are KiCad's: `cargo run -p cw-kicad --example seed` writes `seed_symbols.kicad_sym` from the installed libraries. Do not edit that file.
+- `cw-doc/src/package.rs` has the usual footprint of each built-in kind and the short sizes (`pkg=0603`). `cw_pcb::library::footprint` reads pads and 3D models from the installed KiCad libraries (`pkg="lib:name"`). Without them the board gets simple pads and, for a footprint that the code names, a warning, so tests that need real pads return early.
+- `cw_pcb::autoroute` (`route.rs`) routes all nets together on a grid, by negotiation (PathFinder), and measures clearances on the real pad shapes. `cw_doc::lower` routes too; `lower_unrouted` leaves it to the caller, which is what the window does (`cw-app/src/routing.rs`), because a large board takes seconds. `tests/route.rs` measures the gaps on the finished board: keep that independent of the router.
+- `cw_pcb::route` does a whole `Plan` in a fixed order: pairs (`route/pair.rs`), all other nets, equal lengths (`route/tune.rs`), then planes. Planes are the board's `zones`; `plane.rs` computes the copper itself (`Zone::fill`), which the ratsnest, `least_gap`, the PCB view and the `.kicad_pcb` all use. After adding copper to a board with zones, call `pour_all` again.
 - `Board::layers` is the copper from the top, empty for two layers: read it with `Board::copper()`. A via names only its two ends; ask `Via::on(layer)`.
-- `elec_lang::project::resolve` reads a file and its imports into one `Document`. A plain `import` merges the file; `import … as` and `import … from` make an `Item::Module`, which gives only circuits and params. `Span::file` is an index into `ProjectFiles::files`; never use a span's offsets on a text without checking its file.
+- `cw_lang::project::resolve` reads a file and its imports into one `Document`. A plain `import` merges the file; `import … as` and `import … from` make an `Item::Module`, which gives only circuits and params. `Span::file` is an index into `ProjectFiles::files`; never use a span's offsets on a text without checking its file.
 - Write quantities for ngspice with `units::Value::spice`: ngspice reads `1M` as milli and does not know `4k7`.
-- The 3D view builds a `.glb` with `kicad-cli` on a background thread (`elec-app/src/view3d.rs`) after each change to the board. `elec-view3d` draws it with a software depth-buffer rasteriser, because egui has no depth test. `Board` holds no outline, so a DSL board gets a rectangle around its parts in the PCB and 3D views, but not in Gerbers.
-- SPICE models: a model file becomes an `Item::Models`; `elec-doc/src/models.rs` reads it and `elaborate.rs` picks the model of each part and matches its pins. The choice travels as hidden `Sim.*` fields, and `Lowered::models` has the text of only the models used. Simulate with `spice::emit_with` and that text, or every such part is left out. With models, ngspice runs with `ngbehavior=ltpsa`, for vendors' files are in PSpice's and LTspice's dialects.
-- ngspice knows nodes as `n1`, `n2`, …; only `elec_sim::spice::Emitted` can map them back to nets. Read an operating point with `Emitted::op_point`, not `parse_op`.
-- `elec-ai` talks to a language model over HTTP (Ollama's protocol and OpenAI's) and knows nothing of the window. It sends `docs/language.md` to the model with every question, so that guide is part of the product: keep it short and right. `elec-app/src/assistant.rs` is the talk itself: it describes the project, tries a proposed file with `Workbench::check`, sends it back at most twice when it has errors, and puts it in the editor (`Workbench::replace`, unsaved) only when the user accepts. Tests use the stand-in server in `elec-ai/tests/common`; no test needs a model.
-- `elec-lsp` knows what names in the code mean. `index.rs` follows the name rules of `elaborate.rs` over the code as written, not unfolded, and goes on where that stops at an error: change the two together. Completion words are in `complete.rs` (`WORDS`), so a new keyword needs an entry there. `rename` tries its edits on a copy and refuses when any name then means something else. `server.rs` is the protocol for other editors (synchronous, on `lsp-server`); the app calls `elec_lsp::Project` directly (`Workbench::names`, `desk/helper.rs`).
-- `elec_lang::format` indents by blocks and changes nothing within a line.
-- DSL `test` blocks are evaluated by `elec-doc/src/tests.rs`. That is product code, not the crate's unit tests.
+- The 3D view builds a `.glb` with `kicad-cli` on a background thread (`cw-app/src/view3d.rs`) after each change to the board. `cw-view3d` draws it with a software depth-buffer rasteriser, because egui has no depth test. `Board` holds no outline, so a DSL board gets a rectangle around its parts in the PCB and 3D views, but not in Gerbers.
+- SPICE models: a model file becomes an `Item::Models`; `cw-doc/src/models.rs` reads it and `elaborate.rs` picks the model of each part and matches its pins. The choice travels as hidden `Sim.*` fields, and `Lowered::models` has the text of only the models used. Simulate with `spice::emit_with` and that text, or every such part is left out. With models, ngspice runs with `ngbehavior=ltpsa`, for vendors' files are in PSpice's and LTspice's dialects.
+- ngspice knows nodes as `n1`, `n2`, …; only `cw_sim::spice::Emitted` can map them back to nets. Read an operating point with `Emitted::op_point`, not `parse_op`.
+- `cw-ai` talks to a language model over HTTP (Ollama's protocol and OpenAI's) and knows nothing of the window. It sends `docs/language.md` to the model with every question, so that guide is part of the product: keep it short and right. `cw-app/src/assistant.rs` is the talk itself: it describes the project, tries a proposed file with `Workbench::check`, sends it back at most twice when it has errors, and puts it in the editor (`Workbench::replace`, unsaved) only when the user accepts. Tests use the stand-in server in `cw-ai/tests/common`; no test needs a model.
+- `cw-lsp` knows what names in the code mean. `index.rs` follows the name rules of `elaborate.rs` over the code as written, not unfolded, and goes on where that stops at an error: change the two together. Completion words are in `complete.rs` (`WORDS`), so a new keyword needs an entry there. `rename` tries its edits on a copy and refuses when any name then means something else. `server.rs` is the protocol for other editors (synchronous, on `lsp-server`); the app calls `cw_lsp::Project` directly (`Workbench::names`, `desk/helper.rs`).
+- `cw-build` is what the app and the CLI both do with a project of code: find its first file (`find`), read, lower and route it (`Design`), simulate and test it (`sim::run_all`), write its files (`export`), and the user's settings (`settings`). Put such an operation there, not in a front end. `cw-cli/src/code.rs` only shapes the JSON.
+- `cw_build::export::sheet` turns a lowered schematic into one that KiCad loads; `lowered.schematic` itself is not. KiCad refuses a sheet with a wire of more than two points or a second colon in a library id, and says only "Failed to load schematic". `cw-build/tests/kicad.rs` compares our nets, names included, with KiCad's.
+- `cw_lang::format` indents by blocks and changes nothing within a line.
+- DSL `test` blocks are evaluated by `cw-doc/src/tests.rs`. That is product code, not the crate's unit tests.
 
-### elec-app: state and window
+### cw-app: state and window
 
 - `Workbench` (`workbench.rs`) is all the state of a code project: buffer, unsaved drafts, diagnostics, and the schematic, board, 3D and simulation state. Every edit calls `refresh`, which brings the views up to date; on errors they keep the last sound version, while warnings do not hold them back. The document is that of the *entry* file: while a file that the entry imports is open, the views show the whole project (`Workbench::resolve`). Files changed on disk are picked up by `check_disk`.
-- `Layout` (`layout/`) is the Blender-like tree of areas in workspaces, without egui. It is stored in the project's `.elec/layout.toml`, starting from the user's default in `~/.config/elecagent/layout.toml`, or else from `Layout::factory`.
-- `Desk` (`desk/`) is the window: it draws the layout and turns the mouse, keys and menus into calls on the two above. A new view is a `View` variant plus its arms in `desk/views.rs`; a new action is a `Command`. `desk/tests.rs` drives it with synthetic events and no display. 
-- `Host` (`host.rs`) is what `app.rs` runs in eframe: the `Desk` of the open project, the `Welcome` dialog (`welcome.rs`), or that over the desk. It changes projects by building a new `Desk`, and keeps the latest ones in `~/.config/elecagent/recent.toml` (`recent.rs`).
+- `Layout` (`layout/`) is the Blender-like tree of areas in workspaces, without egui. It is stored in the project's `.elec/layout.toml`, starting from the user's default in `~/.config/circuitwright/layout.toml`, or else from `Layout::factory`.
+- `Desk` (`desk/`) is the window: it draws the layout and turns the mouse, keys and menus into calls on the two above. A new view is a `View` variant plus its arms in `desk/views.rs`; a new action is a `Command`, whose usual key is `Command::shortcut()`. The key in force is in `desk/keys.rs`, which the user's settings change: take it from `Keys` (`Keys::hint` for tooltips), and never write a key into a text. `desk/tests.rs` drives it with synthetic events and no display. 
+- The settings are in `~/.config/circuitwright/settings.toml`, beside the layout. `Desk::follow_settings` applies and writes `Desk::settings` each time it changes, so the dialog (`desk/preferences.rs`) only edits them.
+- What the cursor in the code is on is pointed out in all views: `cw_lsp::Project::focus` finds the parts, pins and nets with `Lowered::meanings` (`cw-doc/src/meaning.rs`), and `highlight.rs` turns them into what each view lights. A part picked in a view goes the same way (`Workbench::lit`).
+- `modal/` is Vim's and Helix's editing without egui: keys in, text and selection out, with `Act` for what the program is to do. Its tests are tables of text, keys and result. `desk/modes.rs` takes the events before the text field does; what is typed in insert mode is the field's own.
+- `desk/rich.rs` draws Markdown, for the assistant's answers and the hovers.
+- `Host` (`host.rs`) is what `app.rs` runs in eframe: the `Desk` of the open project, the `Welcome` dialog (`welcome.rs`), or that over the desk. It changes projects by building a new `Desk`, and keeps the latest ones in `~/.config/circuitwright/recent.toml` (`recent.rs`).
 - `Shell` (`shell.rs`, drawn by `view.rs`) is the older modal, keyboard-driven KiCad schematic editor, shown in the `Sheet` view. It exists only when the project has a `.kicad_pro`. It takes plain `key::Key` values and knows nothing about egui (`tests/shell.rs`); `render.rs` draws it off-screen to PNG.
 
 ### Editing and the CLI
 
-- Schematic edits are `ChangeSet`s (`elec-core/src/change.rs`): applying one returns its inverse, which is how undo works, and a change set that does not apply leaves the document untouched.
-- `elec-core/src/command.rs` is the command bus shared by CLI and GUI. It does no I/O; callers load and save. Put new project operations there rather than in one front end.
-- `elec` prints exactly one JSON document: the result on stdout, or an error object on stderr (`elec lsp` excepted, whose stdout is the protocol). Exit code 1 is a failed command, 2 is a usage error.
+- Schematic edits are `ChangeSet`s (`cw-core/src/change.rs`): applying one returns its inverse, which is how undo works, and a change set that does not apply leaves the document untouched.
+- `cw-core/src/command.rs` is the command bus shared by CLI and GUI. It does no I/O; callers load and save. Put new project operations there rather than in one front end.
+- `circuitwright-cli` prints exactly one JSON document: the result on stdout, or an error object on stderr (`circuitwright-cli lsp` excepted, whose stdout is the protocol). Exit code 1 is a failed command, 2 is a usage error.
 - KiCad project metadata (such as registered boards) lives in the `.elec/project.toml` sidecar beside the `.kicad_pro`.
 
 ### Outside the Rust workspace
 
-`python/elecagent` is a separate circuit-as-Python toolkit with its own KiCad writer and simulation code, kept for scripting and CI; it shares no code with the crates. `emacs/elecagent-emacs` drives that toolkit, and `emacs/atopile-emacs` targets atopile, which the project has abandoned.
+`python/circuitwright` is a separate circuit-as-Python toolkit with its own KiCad writer and simulation code, kept for scripting and CI; it shares no code with the crates. `emacs/circuitwright-emacs` drives that toolkit, and `emacs/atopile-emacs` targets atopile, which the project has abandoned.

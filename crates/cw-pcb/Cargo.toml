@@ -1,0 +1,9 @@
+[package]
+name = "cw-pcb"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cw-kicad = { path = "../cw-kicad" }
+
+[dev-dependencies]

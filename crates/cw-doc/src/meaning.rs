@@ -1,0 +1,57 @@
+//! What the names in the code became on the sheet: the way from a place in
+//! the code to what is drawn.
+
+use std::collections::HashMap;
+
+use cw_lang::span::Span;
+
+/// A thing on the sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Thing {
+    /// A part, by its reference.
+    Part(String),
+    /// A net, by the name the schematic's netlist gives it.
+    Net(String),
+    /// A circuit in use, by what the references in it begin with: `F1_`.
+    Instance(String),
+}
+
+/// The name of a circuit where it is written, with its file; `None` for the
+/// sheet itself.
+pub type Circuit = Option<(u32, String)>;
+
+/// What every name of the code is on the sheet. A name in a circuit is as
+/// many things as the circuit is in use.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Meanings {
+    /// With each thing, what references and names around it begin with.
+    pub(crate) things: HashMap<(Circuit, String), Vec<(String, Thing)>>,
+    /// The nets that `--` joins, by the place between two things.
+    pub(crate) wires: Vec<(Span, String)>,
+}
+
+impl Meanings {
+    /// What `name` of `circuit` is, wherever that is in use, with what the
+    /// references there begin with.
+    pub fn of(&self, circuit: &Circuit, name: &str) -> &[(String, Thing)] {
+        self.things.get(&(circuit.clone(), name.to_string())).map_or(&[], Vec::as_slice)
+    }
+
+    /// What the references in each use of a circuit begin with.
+    pub fn uses(&self, circuit: &Circuit) -> Vec<&str> {
+        let inside = self.things.iter().filter(|(key, _)| key.0 == *circuit);
+        let mut uses: Vec<&str> = inside.flat_map(|(_, all)| all).map(|one| one.0.as_str()).collect();
+        uses.sort_unstable();
+        uses.dedup();
+        uses
+    }
+
+    /// The nets a connection makes at a place between two of its members.
+    pub fn wires_at(&self, file: u32, offset: usize) -> impl Iterator<Item = &str> {
+        let on = move |span: &Span| span.file == file && span.start <= offset && offset <= span.end;
+        // Of a group within a chain, the inner connection.
+        let least = self.wires.iter().filter(|w| on(&w.0)).map(|w| w.0.len()).min();
+        let here = self.wires.iter().filter(move |w| on(&w.0) && Some(w.0.len()) == least);
+        here.map(|wire| wire.1.as_str())
+    }
+}

@@ -1,4 +1,4 @@
-# elecagent Rebuild Plan
+# circuitwright Rebuild Plan
 
 Branch: `rebuild`. Product: a single Rust application — an EDA workbench with
 a side-by-side **code | view** layout, file-tree sidebar, and AI chat sidebar.
@@ -29,9 +29,9 @@ Everything open-source; KiCad 10 is the canonical interchange format.
   generate circuit stubs). Local models (Ollama) or OpenAI-compatible
   endpoints; no cloud dependency required.
 
-Language server: the DSL has a proper LSP (`elec-lsp`, §3.4) —
+Language server: the DSL has a proper LSP (`cw-lsp`, §3.4) —
 cross-references, completion, hover, rename — usable both embedded in the
-app and standalone (`elec lsp`) from any LSP editor.
+app and standalone (`circuitwright-cli lsp`) from any LSP editor.
 
 ## 2. Architecture
 
@@ -39,46 +39,46 @@ app and standalone (`elec lsp`) from any LSP editor.
 
 ```
 crates/
-  elec-lang/      NEW  DSL: lexer, parser, AST, formatter, diagnostics
-  elec-doc/       NEW  Document model: Schematic/PCB/Project as a single
-                       undoable document (evolve elec-core)
-  elec-sch/       RENAME elec-kicad  (sexpr read/write, ERC, library)
-  elec-pcb/       GROW from stub: zones, tracks, vias, DRC, gerber output
-  elec-sim/       GROW: ngspice driver, raw parser, analysis runner
-  elec-plot/      NEW  Plot widget data (x/y series, markers, cursors, axis)
-  elec-thermal/   NEW  Thermal model (existing python sim.thermal_estimate port)
-  elec-view3d/    NEW  3D viewer: load .step/.glb via egui + custom mesh render
+  cw-lang/      NEW  DSL: lexer, parser, AST, formatter, diagnostics
+  cw-doc/       NEW  Document model: Schematic/PCB/Project as a single
+                       undoable document (evolve cw-core)
+  cw-sch/       RENAME cw-kicad  (sexpr read/write, ERC, library)
+  cw-pcb/       GROW from stub: zones, tracks, vias, DRC, gerber output
+  cw-sim/       GROW: ngspice driver, raw parser, analysis runner
+  cw-plot/      NEW  Plot widget data (x/y series, markers, cursors, axis)
+  cw-thermal/   NEW  Thermal model (existing python sim.thermal_estimate port)
+  cw-view3d/    NEW  3D viewer: load .step/.glb via egui + custom mesh render
                        or egui_glow, orbit/pan/zoom
-  elec-ai/        GROW: chat client (OpenAI-compatible + Ollama), diff proposal
-  elec-app/       THE application (egui), restructured around the layout above
-  elec-cli/       headless CLI: build/sim/bom/thermal/render/gerber/view
-  elec-lsp/       NEW  LSP server for the DSL (lsp-server): cross-refs,
+  cw-ai/        GROW: chat client (OpenAI-compatible + Ollama), diff proposal
+  cw-app/       THE application (egui), restructured around the layout above
+  cw-cli/       headless CLI: build/sim/bom/thermal/render/gerber/view
+  cw-lsp/       NEW  LSP server for the DSL (lsp-server): cross-refs,
                        completion, hover, diagnostics, rename — runs both
-                       standalone (`elec lsp`) and embedded in elec-app
-elec-python/      EXISTING python core — stays as scripting/automation layer,
+                       standalone (`circuitwright-cli lsp`) and embedded in cw-app
+cw-python/      EXISTING python core — stays as scripting/automation layer,
                   eventually deprecated once DSL covers its features
 ```
 
-Dependency direction: `elec-app` → all crates; `elec-lang` → `elec-doc`;
-`elec-doc` → geometry/selection/history only. No cycles.
+Dependency direction: `cw-app` → all crates; `cw-lang` → `cw-doc`;
+`cw-doc` → geometry/selection/history only. No cycles.
 
 ### 2.2 Reuse map (what survives from the current code)
 
 | Current crate | Fate |
 |---|---|
-| `elec-core` (3.5k LOC: Schematic, History, Selection, Placement) | → `elec-doc`, becomes the single source of truth for both editor and view |
-| `elec-kicad` (5.8k LOC: sexpr, sch read/write, ERC, seed symbols) | → `elec-sch`, unchanged API |
-| `elec-netlist` (1.7k LOC: netlist extraction, sheet flattening) | → folded into `elec-doc`/`elec-sch` |
-| `elec-pcb`, `elec-sim`, `elec-ai` (stubs) | rewritten/grown |
-| `elec-app` view.rs canvas (~1000 LOC egui interactive canvas) | reused as the view pane's schematic tab |
-| `python/elecagent` | stays for batch/CI use; the app never shells out to it except `kicad-cli` for 3D/SVG export |
+| `cw-core` (3.5k LOC: Schematic, History, Selection, Placement) | → `cw-doc`, becomes the single source of truth for both editor and view |
+| `cw-kicad` (5.8k LOC: sexpr, sch read/write, ERC, seed symbols) | → `cw-sch`, unchanged API |
+| `cw-netlist` (1.7k LOC: netlist extraction, sheet flattening) | → folded into `cw-doc`/`cw-sch` |
+| `cw-pcb`, `cw-sim`, `cw-ai` (stubs) | rewritten/grown |
+| `cw-app` view.rs canvas (~1000 LOC egui interactive canvas) | reused as the view pane's schematic tab |
+| `python/circuitwright` | stays for batch/CI use; the app never shells out to it except `kicad-cli` for 3D/SVG export |
 
 ## 3. The DSL
 
 A small, declarative, indentation-optional language (`.ecl` files). Goals:
 readable, diffable, one construct per concept, no semicolon noise, designed
 for IDE support (diagnostics with spans, completions, hover — served by the
-`elec-lsp` server, §3.4).
+`cw-lsp` server, §3.4).
 
 ### 3.1 Syntax sketch
 
@@ -160,30 +160,30 @@ route {
 - **Simulation blocks** live inside `project`/`board` and map directly to
   ngspice analyses (`op`, `dc`, `ac`, `tran`, `noise`, `sp`, `temp`).
 - **Everything is a document**: the parser produces an AST; the app applies
-  it to `elec-doc` (the same document the interactive canvas edits). Editing
+  it to `cw-doc` (the same document the interactive canvas edits). Editing
   in the view pane re-serializes to the DSL (round-trip), so code and view
   are two projections of one state — never two copies.
 
 ### 3.3 Implementation
 
-`elec-lang` crate:
+`cw-lang` crate:
 - Hand-written lexer + Pratt parser (~2-3k LOC, no codegen dependencies).
 - Diagnostics: span-based errors with "expected X, found Y" + fix-its where
   obvious (e.g. unknown pin → suggest nearest).
-- Formatter (`elec fmt`): canonical formatting for diffs.
+- Formatter (`circuitwright-cli fmt`): canonical formatting for diffs.
 - No external parser frameworks — keeps the build simple and the error
   messages ours.
 
-### 3.4 LSP (`elec-lsp`)
+### 3.4 LSP (`cw-lsp`)
 
 A proper language server for the DSL, built on `lsp-server` (not `tower-lsp`: nothing here needs an async runtime; the Rust LSP
 server library), decoupled from the app so it runs both **standalone** and
 **integrated**:
 
-- **Standalone**: `elec lsp` binary — speaks LSP over stdio (and later TCP)
+- **Standalone**: `circuitwright-cli lsp` binary — speaks LSP over stdio (and later TCP)
   for any editor (Emacs eglot, Neovim, VS Code via a shim). One server
   process per workspace root.
-- **Integrated**: `elec-app` embeds the same server core in-process (no
+- **Integrated**: `cw-app` embeds the same server core in-process (no
   stdio round-trip); the editor pane talks to it directly.
 - **Cross-references**: `textDocument/definition` (go to the definition of
   a part, net, or circuit), `textDocument/references` (find all uses),
@@ -196,36 +196,36 @@ server library), decoupled from the app so it runs both **standalone** and
 - **Hover**: `textDocument/hover` — part value, pin net, simulation block
   summary, thermal estimate at the cursor.
 - **Diagnostics**: push diagnostics on edit (span-based errors from
-  `elec-lang`, plus semantic ones — unknown pin, duplicate ref, net
+  `cw-lang`, plus semantic ones — unknown pin, duplicate ref, net
   conflict).
 - **Symbol outline**: `textDocument/documentSymbol` — project/board
   hierarchy, parts, nets, circuits.
 - **Rename**: `textDocument/rename` — rename a part/net/circuit and update
   all references in the file (and across files in the project).
-- **Formatting**: `textDocument/formatting` — delegates to `elec fmt`.
-- **Implementation**: `elec-lang` gains a semantic index (symbol table:
+- **Formatting**: `textDocument/formatting` — delegates to `circuitwright-cli fmt`.
+- **Implementation**: `cw-lang` gains a semantic index (symbol table:
   parts, nets, circuits, pins) built from the AST. The LSP server is a thin
-  adapter over that index + `elec-doc` lowering. No new parser — the same
+  adapter over that index + `cw-doc` lowering. No new parser — the same
   parser the app uses.
 
 ## 4. Analysis & simulation
 
 ### 4.1 SPICE (ngspice)
 
-`elec-sim` grows into a real module:
-- Netlist emission from `elec-doc` (reuse existing `circuit_to_spice` logic,
-  ported from `python/elecagent/sim.py` — LED/diode model refs, convergence
+`cw-sim` grows into a real module:
+- Netlist emission from `cw-doc` (reuse existing `circuit_to_spice` logic,
+  ported from `python/circuitwright/sim.py` — LED/diode model refs, convergence
   options `gmin=1e-9 reltol=1e-3 vntol=1e-4 abstol=1e-9 method=trap`).
 - `.control` blocks generated per analysis; run `ngspice -b`; parse `.raw`
   into typed `Series` (voltage/current/power/frequency sweeps).
-- **Plot pane** (`elec-plot`): egui line plot widget — multiple series,
+- **Plot pane** (`cw-plot`): egui line plot widget — multiple series,
   axis autoscale, logarithmic y, cursors with value readout, marker lines
   (e.g. -3dB point), export PNG/SVG. Replaces the current "dump tail to
   buffer" approach; plots render *inside* the app as a tab of the view pane.
 
 ### 4.2 Thermal
 
-`elec-thermal` crate (port of `thermal_estimate`):
+`cw-thermal` crate (port of `thermal_estimate`):
 - Per-part power dissipation: an explicit `Power` property on a part wins
   (the demo's `power=0.05`); else the op point's branch current `|V·I|`;
   else, for a resistor, ΔV²/R from its `Value` (ngspice `print all` prints
@@ -238,7 +238,7 @@ server library), decoupled from the app so it runs both **standalone** and
   PCB-view overlay landed with R7 (footprint bodies tinted with the shared
   ramp, under the pads).
 
-### 4.3 3D viewer (`elec-view3d`)
+### 4.3 3D viewer (`cw-view3d`)
 
 - Load STEP (via `stepik`/custom tessellation) or glTF/GLB of the board.
 - Orbit/pan/zoom controls, wireframe/shaded toggle, board outline overlay.
@@ -247,7 +247,7 @@ server library), decoupled from the app so it runs both **standalone** and
 
 ## 5. AI chat (right sidebar)
 
-`elec-ai` grows:
+`cw-ai` grows:
 - Providers: Ollama (local, default), OpenAI-compatible endpoint; configured
   via settings UI, not env vars only.
 - Chat modes: **ask** (explain netlist/analysis), **propose** (generate a
@@ -257,7 +257,7 @@ server library), decoupled from the app so it runs both **standalone** and
 - Context builder: current document AST + netlist + last analysis results,
   trimmed to token budget.
 
-## 6. The application (`elec-app` rebuild)
+## 6. The application (`cw-app` rebuild)
 
 egui/eframe app. Layout as a 3-column dock:
 
@@ -269,7 +269,7 @@ egui/eframe app. Layout as a 3-column dock:
   (Blender-like split/join/resize, §6.5). The default layout is two panes:
   - **Code pane** (`text-editor` viewport): egui `CodeEditor`
     (egui_extras) with DSL syntax highlighting, live diagnostics (gutter
-    markers from `elec-lang`), and LSP-driven completion (pins, kinds,
+    markers from `cw-lang`), and LSP-driven completion (pins, kinds,
     params, nets), go-to-definition, hover, and rename (§3.4).
   - **View pane**: a `schematic` viewport by default, reusing the existing
     interactive canvas (select, move, wire-draw, property edit, undo/redo).
@@ -314,7 +314,7 @@ the user shapes freely, Blender-style:
   close viewport, `space v <1..9>` switch focus, `space v <arrow>` resize,
   `space v s` split, `space v j` join. Matches the leader-key scheme in
   §6.
-- **Implementation**: `elec-app` gains a `ViewManager` holding a
+- **Implementation**: `cw-app` gains a `ViewManager` holding a
   `ViewportTree` (enum: `Leaf(Viewport)` | `Split { direction, ratio,
   children }`), rendered recursively in the center panel. Each `Viewport`
   is `{ id, kind, state }`. The existing `workbench` state (schematic,
@@ -325,30 +325,30 @@ the user shapes freely, Blender-style:
 
 | # | Deliverable | Acceptance |
 |---|---|---|
-| R1 | `elec-lang`: lexer+parser+AST for circuit DSL, unit tests | parses §3.1 sketch; error spans on bad input |
-| R2 | `elec-doc` merge: DSL AST → Schematic document; round-trip serializer | `ecl` → doc → `.kicad_sch` via elec-sch; doc edits re-serialize to `ecl` |
+| R1 | `cw-lang`: lexer+parser+AST for circuit DSL, unit tests | parses §3.1 sketch; error spans on bad input |
+| R2 | `cw-doc` merge: DSL AST → Schematic document; round-trip serializer | `ecl` → doc → `.kicad_sch` via cw-sch; doc edits re-serialize to `ecl` |
 | R3 | App shell: 3-column layout, file tree, code editor with highlighting+diagnostics | open a project, edit DSL, see errors inline |
 | R4 | Schematic tab live: DSL buffer drives canvas; canvas edits write back to DSL | split view stays in sync both directions |
 | R5 | Sim pipeline: ngspice op/dc/ac/tran from DSL `simulate` block; plot pane | divider op = 3.33V plotted; AC bode plot with cursors ✅ |
 | R6 | Thermal: power→temp table + PCB heatmap overlay ✅ | R2 in demo at 28°C, heatmap colors match |
-| R7 | PCB model: `elec-pcb` Board/Pad/Track/Via/Zone + DRC + ratsnest + app PCB view (layers, ratsnest, thermal overlay) ✅ | demo board DRC clean, board renders with overlay |
-| R8 | PCB lowering: `board{}` DSL blocks → `elec_pcb::Board` (option 1); gerber export via kicad-cli | `.ecl` board block lowers + renders + DRCs clean; gerbers zip |
+| R7 | PCB model: `cw-pcb` Board/Pad/Track/Via/Zone + DRC + ratsnest + app PCB view (layers, ratsnest, thermal overlay) ✅ | demo board DRC clean, board renders with overlay |
+| R8 | PCB lowering: `board{}` DSL blocks → `cw_pcb::Board` (option 1); gerber export via kicad-cli | `.ecl` board block lowers + renders + DRCs clean; gerbers zip |
 | R9 | 3D viewer: glb load, orbit, export ✅ | demo board renders in 3D |
 | R10 | AI chat: Ollama ask/propose-diff with accept/reject ✅ | "propose: add decoupling cap" produces reviewable diff |
-| R11 | LSP: `elec-lsp` server — cross-refs, completion, hover, diagnostics, rename; standalone (`elec lsp`) + embedded in app ✅ | eglot in Emacs gets completions + go-to-def on a `.ecl` file |
+| R11 | LSP: `cw-lsp` server — cross-refs, completion, hover, diagnostics, rename; standalone (`circuitwright-cli lsp`) + embedded in app ✅ | eglot in Emacs gets completions + go-to-def on a `.ecl` file |
 | R12 | Viewport system: Blender-like view manager — create/edit/remove views, pick kind, persist layout ✅ | user splits center into 3 panes (editor + schematic + plot), closes one, reopens it |
-| R13 | Polish: keybindings, settings persistence, CLI parity (`elec build/sim/...`) | CLI and app share one core |
+| R13 | Polish: keybindings, settings persistence, CLI parity (`circuitwright-cli build/sim/...`) ✅ | CLI and app share one core |
 
 ## 8. Non-goals (for now)
 
-- REPL in-app (DSL files are the interface; `elec run` covers scripting).
+- REPL in-app (DSL files are the interface; `circuitwright-cli run` covers scripting).
 - Multi-user/collab, version-control integration beyond plain git.
 - Windows/macOS packaging (Linux first).
 - Proprietary part APIs (jlcparts SQLite + LCSC unofficial only).
 
 ## 9. Immediate next steps
 
-1. `cargo new crates/elec-lang` — lexer for the DSL (tokens: ident, number
+1. `cargo new crates/cw-lang` — lexer for the DSL (tokens: ident, number
    with units, string, `--`, `.`, `{ }`, `=`, newlines-as-separators).
 2. Parser skeleton + AST types matching §3.1.
 3. First test: parse `divider.ecl` from §3.1 into a typed AST.

@@ -1,0 +1,10 @@
+[package]
+name = "cw-netlist"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cw-core = { path = "../cw-core" }
+cw-kicad = { path = "../cw-kicad" }
+serde = { version = "1", features = ["derive"] }
+uuid = "1"

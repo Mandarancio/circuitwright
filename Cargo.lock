@@ -749,6 +749,183 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "cw-ai"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "similar",
+ "ureq",
+]
+
+[[package]]
+name = "cw-app"
+version = "0.1.0"
+dependencies = [
+ "cw-ai",
+ "cw-build",
+ "cw-core",
+ "cw-doc",
+ "cw-kicad",
+ "cw-lang",
+ "cw-lsp",
+ "cw-netlist",
+ "cw-pcb",
+ "cw-sim",
+ "cw-thermal",
+ "cw-view3d",
+ "eframe",
+ "egui_extras",
+ "glam",
+ "png 0.17.16",
+ "pulldown-cmark",
+ "rfd",
+ "serde",
+ "serde_json",
+ "syntect",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "cw-build"
+version = "0.1.0"
+dependencies = [
+ "cw-core",
+ "cw-doc",
+ "cw-kicad",
+ "cw-lang",
+ "cw-netlist",
+ "cw-pcb",
+ "cw-sim",
+ "cw-thermal",
+ "serde",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "cw-cli"
+version = "0.1.0"
+dependencies = [
+ "cw-build",
+ "cw-core",
+ "cw-doc",
+ "cw-kicad",
+ "cw-lang",
+ "cw-lsp",
+ "cw-netlist",
+ "cw-pcb",
+ "cw-sim",
+ "cw-thermal",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "cw-core"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "cw-doc"
+version = "0.1.0"
+dependencies = [
+ "cw-core",
+ "cw-kicad",
+ "cw-lang",
+ "cw-netlist",
+ "cw-pcb",
+ "uuid",
+]
+
+[[package]]
+name = "cw-kicad"
+version = "0.1.0"
+dependencies = [
+ "cw-core",
+ "serde",
+ "serde_json",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "cw-lang"
+version = "0.1.0"
+
+[[package]]
+name = "cw-lsp"
+version = "0.1.0"
+dependencies = [
+ "cw-doc",
+ "cw-lang",
+ "cw-netlist",
+ "cw-thermal",
+ "lsp-server",
+ "lsp-types",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "cw-netlist"
+version = "0.1.0"
+dependencies = [
+ "cw-core",
+ "cw-kicad",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "cw-pcb"
+version = "0.1.0"
+dependencies = [
+ "cw-kicad",
+]
+
+[[package]]
+name = "cw-sim"
+version = "0.1.0"
+dependencies = [
+ "cw-core",
+ "cw-lang",
+ "cw-netlist",
+ "uuid",
+]
+
+[[package]]
+name = "cw-thermal"
+version = "0.1.0"
+dependencies = [
+ "cw-core",
+ "cw-doc",
+ "cw-kicad",
+ "cw-lang",
+ "cw-netlist",
+ "cw-sim",
+ "uuid",
+]
+
+[[package]]
+name = "cw-view3d"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "glam",
+ "gltf",
+ "serde_json",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -952,159 +1129,6 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "winit",
-]
-
-[[package]]
-name = "elec-ai"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "similar",
- "ureq",
-]
-
-[[package]]
-name = "elec-app"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui_extras",
- "elec-ai",
- "elec-core",
- "elec-doc",
- "elec-kicad",
- "elec-lang",
- "elec-lsp",
- "elec-netlist",
- "elec-pcb",
- "elec-sim",
- "elec-thermal",
- "elec-view3d",
- "glam",
- "png 0.17.16",
- "rfd",
- "serde",
- "serde_json",
- "syntect",
- "toml",
- "uuid",
-]
-
-[[package]]
-name = "elec-cli"
-version = "0.1.0"
-dependencies = [
- "elec-core",
- "elec-kicad",
- "elec-lang",
- "elec-lsp",
- "elec-netlist",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "elec-core"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "serde",
- "serde_json",
- "toml",
- "uuid",
-]
-
-[[package]]
-name = "elec-doc"
-version = "0.1.0"
-dependencies = [
- "elec-core",
- "elec-kicad",
- "elec-lang",
- "elec-netlist",
- "elec-pcb",
- "uuid",
-]
-
-[[package]]
-name = "elec-kicad"
-version = "0.1.0"
-dependencies = [
- "elec-core",
- "serde",
- "serde_json",
- "toml",
- "uuid",
-]
-
-[[package]]
-name = "elec-lang"
-version = "0.1.0"
-
-[[package]]
-name = "elec-lsp"
-version = "0.1.0"
-dependencies = [
- "elec-doc",
- "elec-lang",
- "elec-netlist",
- "elec-thermal",
- "lsp-server",
- "lsp-types",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "elec-netlist"
-version = "0.1.0"
-dependencies = [
- "elec-core",
- "elec-kicad",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "elec-pcb"
-version = "0.1.0"
-dependencies = [
- "elec-kicad",
-]
-
-[[package]]
-name = "elec-sim"
-version = "0.1.0"
-dependencies = [
- "elec-core",
- "elec-lang",
- "elec-netlist",
- "uuid",
-]
-
-[[package]]
-name = "elec-thermal"
-version = "0.1.0"
-dependencies = [
- "elec-core",
- "elec-doc",
- "elec-kicad",
- "elec-lang",
- "elec-netlist",
- "elec-sim",
- "uuid",
-]
-
-[[package]]
-name = "elec-view3d"
-version = "0.1.0"
-dependencies = [
- "egui",
- "glam",
- "gltf",
- "serde_json",
 ]
 
 [[package]]
@@ -2731,6 +2755,17 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]

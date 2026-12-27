@@ -1,0 +1,8 @@
+[package]
+name = "cw-lang"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+
+[dev-dependencies]

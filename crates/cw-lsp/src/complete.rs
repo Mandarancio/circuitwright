@@ -1,0 +1,555 @@
+//! What can be written at a place in the code.
+//!
+//! The code there is seldom whole, so this goes by the words before the
+//! place, and by the names of the last version that could be read.
+
+use std::path::Path;
+
+use cw_lang::ast::is_model_file;
+use cw_lang::lexer::{Token, lex};
+
+use crate::index::{Kind, Made, SHEET};
+use crate::project::{Project, clean, same_file};
+
+/// What a completion is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    Name(Kind),
+    /// A kind of part of the language.
+    Builtin,
+    Keyword,
+    Property,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completion {
+    pub label: String,
+    pub sort: Sort,
+    /// A few words about it.
+    pub detail: String,
+}
+
+/// The words of the language, where they can be, and what they say.
+const WORDS: &[(&str, &str, &str)] = &[
+    ("sheet", "circuit", "a block to use several times: `circuit lowpass { … }`"),
+    ("sheet", "part", "a kind of part, by its pins: `part ne555 { left 2 TRIG … }`"),
+    ("sheet", "param", "a value by name: `param r = 1k`"),
+    ("sheet", "import", "another file: `import \"power.ecl\"`"),
+    ("sheet", "net", "a net by its pins: `net out { R1.2 R2.1 }`"),
+    ("sheet", "simulate", "what to simulate: `simulate { op }`"),
+    ("sheet", "test", "what has to be true: `test \"x\" { voltage out = 3.3V }`"),
+    ("sheet", "board", "where the parts are and what is routed"),
+    ("circuit", "input", "a port that has to be connected: `input in`"),
+    ("circuit", "output", "a port: `output out`"),
+    ("circuit", "bidir", "a port for both directions"),
+    ("circuit", "param", "a value an instance can replace: `param r = 1k`"),
+    ("board", "place", "puts a part somewhere, in mm: `place R1 at 10, 5`"),
+    ("board", "route", "lays the tracks of nets: `route VCC, GND 0.5mm`"),
+    ("board", "plane", "fills a layer with a net: `plane GND on inner1`"),
+    ("board", "pair", "two nets side by side: `pair P, N 0.2mm gap 0.15mm`"),
+    ("board", "match", "makes nets equally long: `match D0, D1 within 0.3mm`"),
+    ("board", "layers", "how many layers of copper: `layers 4`"),
+    ("board", "rules", "what the copper has to keep to"),
+    ("rules", "clearance", "the least gap between two nets"),
+    ("rules", "track_width", "for a route without a width"),
+    ("rules", "via", "its size and its drill: `via 0.6mm 0.3mm`"),
+    ("simulate", "op", "the resting point; the tests need it"),
+    ("simulate", "ac", "over frequency: `ac 1Hz to 1MHz points 20`"),
+    ("simulate", "tran", "over time: `tran 10ms step 1us`"),
+    ("simulate", "dc", "over a supply's voltage: `dc VCC 0V to 5V step 100mV`"),
+    ("test", "voltage", "of a net: `voltage out = 3.3V +- 1%`"),
+    ("test", "current", "through a part: `current D1 < 20mA`"),
+    ("test", "value", "of a part: `value R1 = 10k`"),
+    ("part", "left", "pins on the left: `left 2 TRIG, 6 THRES`"),
+    ("part", "right", "pins on the right"),
+    ("part", "top", "pins at the top"),
+    ("part", "bottom", "pins at the bottom"),
+    ("part", "pins", "pins anywhere: `pins 1 OUT, 2 IN`"),
+    ("part", "footprint", "KiCad's name of it: `footprint \"Package_DIP:DIP-8_W7.62mm\"`"),
+    ("part", "model", "how it is simulated: `model \"lm358.lib\" LM358 (3, 2, 8, 4, 1)`"),
+    ("on board", "at", "the position, in mm: `at 10, 5`"),
+    ("on board", "on", "the layer: `on bottom`"),
+    ("on board", "rotated", "the angle, in degrees: `rotated 90`"),
+    ("on board", "gap", "what is between the tracks of a pair"),
+    ("on board", "within", "how much the lengths may differ"),
+];
+
+/// What a word of the language says.
+pub(crate) fn word(word: &str) -> Option<&'static str> {
+    WORDS.iter().find(|known| known.1 == word).map(|known| known.2)
+}
+
+const LAYERS: [&str; 4] = ["top", "inner1", "inner2", "bottom"];
+
+/// The block the place is in, by its first word; `with` for the braces of an
+/// instance, whose circuit is the path.
+#[derive(Debug, Clone, PartialEq)]
+struct Block {
+    word: String,
+    circuit: Vec<String>,
+    /// The name after the word, and where it is.
+    name: Option<(String, usize)>,
+}
+
+fn is_letter(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The names in a path: `F1.out` is two.
+fn path_of(tokens: &[Token], text: &str) -> Vec<String> {
+    let mut path = Vec::new();
+    for pair in tokens.rchunks(2) {
+        let [step, Token::Dot] = pair else { break };
+        match step {
+            Token::Ident { name, .. } => path.push(name.clone()),
+            Token::Number { span } => path.push(text[span.start..span.end].to_string()),
+            _ => break,
+        }
+    }
+    path.reverse();
+    path
+}
+
+impl Project {
+    /// What can be written at `offset` of a file, whose text may be newer
+    /// than the project. Also returns where the word there begins.
+    pub fn complete(&self, file: u32, text: &str, offset: usize) -> (usize, Vec<Completion>) {
+        let offset = offset.min(text.len());
+        let start = text[..offset].rfind(|c| !is_letter(c)).map_or(0, |at| {
+            at + text[at..].chars().next().map_or(1, char::len_utf8)
+        });
+        let before = &text[..start];
+        let line_start = before.rfind('\n').map_or(0, |end| end + 1);
+        // In quotes there are only files, in comments nothing.
+        let (line_tokens, errors) = lex(&before[line_start..]);
+        if let Some(open) = errors.iter().find(|error| error.message.starts_with("unterminated")) {
+            let quote = line_start + open.span.start + 1;
+            let import = matches!(line_tokens.first(), Some(Token::Ident { name, .. }) if name == "import")
+                || matches!(line_tokens.first(), Some(Token::Ident { name, .. }) if name == "model");
+            let found = if import { self.importable(file) } else { Vec::new() };
+            return (quote, found);
+        }
+        if in_comment(&before[line_start..]) {
+            return (start, Vec::new());
+        }
+        // The word being written may be a number, which nothing completes.
+        if text[start..offset].starts_with(|c: char| c.is_ascii_digit()) && !before.ends_with('.') {
+            return (start, Vec::new());
+        }
+
+        let (tokens, _) = lex(before);
+        let (blocks, line) = blocks(&tokens[..tokens.len() - 1], before);
+        let circuit = blocks.iter().rev().find(|block| block.word == "circuit");
+        let named = circuit.and_then(|block| block.name.as_ref());
+        let scope = self.index.scope_in(file, named.map(|(name, at)| (name.as_str(), *at)));
+        let mut found = self.fitting(blocks.last(), line, before, scope);
+        // The word itself is a name as well, for being there.
+        let typed = &text[start..offset];
+        let own = |c: &Completion| c.label == typed && matches!(c.sort, Sort::Name(Kind::Net));
+        found.retain(|completion| !own(completion));
+        found.sort_by_key(|c| (rank(c.sort), c.label.to_lowercase()));
+        found.dedup_by(|a, b| a.label == b.label);
+        (start, found)
+    }
+
+    fn fitting(
+        &self,
+        block: Option<&Block>,
+        line: &[Token],
+        text: &str,
+        scope: usize,
+    ) -> Vec<Completion> {
+        let word = block.map_or("", |block| block.word.as_str());
+        if matches!(line.last(), Some(Token::Dot)) {
+            return self.members(&path_of(line, text), scope);
+        }
+        let first = match line.first() {
+            Some(Token::Ident { name, .. }) => name.as_str(),
+            _ => "",
+        };
+        let last = line.last();
+        let listed = matches!(last, Some(Token::Comma)) || line.len() == 1;
+        match word {
+            "" | "circuit" => self.statement(line, first, scope, word == "circuit"),
+            "with" => self.given(block.expect("it has a word"), line, scope),
+            "net" => self.things(scope),
+            "board" if line.is_empty() => words("board"),
+            "board" | "route" => {
+                if matches!(last, Some(Token::Ident { name, .. }) if name == "on") {
+                    return LAYERS.iter().map(|layer| keyword(layer, "a layer")).collect();
+                }
+                match first {
+                    "place" if line.len() == 1 => self.unplaced(),
+                    "place" => {
+                        let has = |word: &str| line.iter().any(|token| {
+                            matches!(token, Token::Ident { name, .. } if name == word)
+                        });
+                        let mut known = words("on board");
+                        known.retain(|word| match word.label.as_str() {
+                            "at" => !has("at"),
+                            "on" | "rotated" => has("at") && !has(&word.label),
+                            _ => false,
+                        });
+                        known
+                    }
+                    "layers" | "rules" | "stackup" => Vec::new(),
+                    _ if listed || line.is_empty() => {
+                        let mut nets = self.things(scope);
+                        if first == "route" {
+                            nets.push(keyword("all", "every net that is left"));
+                        }
+                        nets
+                    }
+                    _ => {
+                        let wanted = match first {
+                            "plane" => "on",
+                            "pair" => "gap",
+                            "match" => "within",
+                            _ => return Vec::new(),
+                        };
+                        words("on board").into_iter().filter(|word| word.label == wanted).collect()
+                    }
+                }
+            }
+            "simulate" if line.is_empty() => words("simulate"),
+            "simulate" if first == "dc" && line.len() == 1 => {
+                let mut supplies = self.things(scope);
+                supplies.retain(|net| net.sort == Sort::Name(Kind::Supply));
+                supplies
+            }
+            "test" if line.is_empty() => words("test"),
+            "test" if line.len() == 1 => match first {
+                "voltage" | "node" => self.things(scope),
+                _ => self.all_parts(),
+            },
+            "part" | "rules" if line.is_empty() => words(word),
+            _ => Vec::new(),
+        }
+    }
+
+    /// In a line of a sheet or a circuit.
+    fn statement(
+        &self,
+        line: &[Token],
+        first: &str,
+        scope: usize,
+        circuit: bool,
+    ) -> Vec<Completion> {
+        let Some(last) = line.last() else {
+            let mut known = self.things(scope);
+            if circuit {
+                known.extend(words("circuit"));
+            }
+            known.extend(words("sheet"));
+            return known;
+        };
+        let given = line.iter().position(|token| *token == Token::Eq);
+        let declares = |word: &str| first == word && !matches!(line.get(1), Some(Token::Eq));
+        match given {
+            Some(at) if at + 1 == line.len() => {
+                if declares("param") {
+                    return self.defs(scope, &[Kind::Param, Kind::Module]);
+                }
+                let mut known =
+                    self.defs(scope, &[Kind::Circuit, Kind::PartKind, Kind::Param, Kind::Module]);
+                known.extend(cw_doc::kinds().map(|kind| {
+                    let pins = cw_doc::kind_pins(kind, None).map_or(0, |pins| pins.len());
+                    let detail = format!("a kind of part with {pins} pins");
+                    Completion { label: kind.into(), sort: Sort::Builtin, detail }
+                }));
+                known
+            }
+            Some(_) if *last == Token::Eq => self.defs(scope, &[Kind::Param, Kind::Module]),
+            // `R1 = resistor `: a param, or a property.
+            Some(_) if !matches!(last, Token::RBrace | Token::RParen | Token::Comma) => {
+                let mut known = vec![
+                    property("pkg", "its package: `pkg=0603`, or a footprint of KiCad, `pkg=\"Library:Name\"`"),
+                    property("model", "its SPICE model, from a file that is imported"),
+                ];
+                known.extend(self.defs(scope, &[Kind::Param]));
+                known
+            }
+            Some(_) => Vec::new(),
+            None => match last {
+                Token::DashDash | Token::LParen | Token::Comma => self.things(scope),
+                Token::Str { .. } if first == "import" && line.len() == 2 => {
+                    vec![keyword("as", "to use what is in it by this name")]
+                }
+                Token::Ident { .. } if first == "import" && line.len() > 1 => {
+                    vec![keyword("from", "the file it is in")]
+                }
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    /// Between the braces of an instance.
+    fn given(&self, block: &Block, line: &[Token], scope: usize) -> Vec<Completion> {
+        let path: Vec<&str> = block.circuit.iter().map(String::as_str).collect();
+        let circuit = self.index.defined(&path, scope).and_then(|found| found.last().copied());
+        let Some(circuit) = circuit else { return Vec::new() };
+        // Several may be in a line: `{ in = a, r = 1k }`.
+        let since = line.iter().rposition(|token| *token == Token::Comma).map_or(0, |at| at + 1);
+        let ports = self.ports(circuit);
+        match &line[since..] {
+            [] => {
+                let taken = |name: &str| line.iter().any(|token| {
+                    matches!(token, Token::Ident { name: other, .. } if other == name)
+                });
+                let known = ports.into_iter().map(|(port, line)| self.named(port, line));
+                known.filter(|port| !taken(&port.label)).collect()
+            }
+            [Token::Ident { name, .. }, Token::Eq] => {
+                let port = ports.iter().find(|port| self.index.symbols[port.0].name == *name);
+                match port.map(|port| self.index.symbols[port.0].kind) {
+                    Some(Kind::Param) => self.defs(scope, &[Kind::Param, Kind::Module]),
+                    _ => self.things(scope),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn named(&self, symbol: usize, detail: String) -> Completion {
+        let known = &self.index.symbols[symbol];
+        Completion { label: known.name.clone(), sort: Sort::Name(known.kind), detail }
+    }
+
+    /// A symbol under the name it has here.
+    fn called(&self, name: &str, symbol: usize) -> Completion {
+        let known = &self.index.symbols[symbol];
+        let detail = match known.kind {
+            Kind::Part | Kind::Supply | Kind::Instance | Kind::Param | Kind::Alias => {
+                let code = known.code.map(|code| self.slice(code)).unwrap_or_default();
+                let value = code.split_once('=').map_or("", |parts| parts.1.trim());
+                value.lines().next().unwrap_or_default().to_string()
+            }
+            kind => kind.name().to_string(),
+        };
+        Completion { label: name.into(), sort: Sort::Name(known.kind), detail }
+    }
+
+    /// Everything that can be connected in a scope.
+    fn things(&self, scope: usize) -> Vec<Completion> {
+        let own = self.index.scopes[scope].things.iter();
+        let mut known: Vec<Completion> = own.map(|(name, s)| self.called(name, *s)).collect();
+        let rails = self.index.rails.iter().filter(|(name, _)| *name != "gnd");
+        known.extend(rails.map(|(name, symbol)| self.called(name, *symbol)));
+        known
+    }
+
+    fn defs(&self, scope: usize, kinds: &[Kind]) -> Vec<Completion> {
+        let mut known = Vec::new();
+        let mut at = Some(scope);
+        while let Some(index) = at {
+            let here = self.index.scopes[index].defs.iter();
+            let fitting = here.filter(|(_, s)| kinds.contains(&self.index.symbols[**s].kind));
+            known.extend(fitting.map(|(name, symbol)| self.called(name, *symbol)));
+            at = self.index.scopes[index].around;
+        }
+        known
+    }
+
+    /// What can come after `path.`
+    fn members(&self, path: &[String], scope: usize) -> Vec<Completion> {
+        let steps: Vec<&str> = path.iter().map(String::as_str).collect();
+        let Some((first, rest)) = steps.split_first() else { return Vec::new() };
+        if let Some(thing) = self.index.thing(first, scope) {
+            let mut owner = thing;
+            for step in rest {
+                match self.index.member(owner, step) {
+                    Some(crate::Target::Symbol(next)) => owner = next,
+                    _ => return Vec::new(),
+                }
+            }
+            if let Some(inner) = self.index.inside(owner) {
+                let things = self.index.scopes[inner].things.iter();
+                return things.map(|(name, symbol)| self.called(name, *symbol)).collect();
+            }
+            let pins = self.index.pins(owner).unwrap_or_default();
+            let plain = |name: &str| !name.is_empty() && name.chars().all(is_letter);
+            return pins
+                .into_iter()
+                .map(|(number, name)| match plain(&name) && name != number {
+                    true => (name, format!("pin {number}")),
+                    false => (number, if name == "~" { "pin".into() } else { format!("pin {name}") }),
+                })
+                .map(|(label, detail)| Completion { label, sort: Sort::Name(Kind::Pin), detail })
+                .collect();
+        }
+        let Some(found) = self.index.defined(&steps, scope) else { return Vec::new() };
+        match found.last().map(|symbol| &self.index.symbols[*symbol].made) {
+            Some(Made::Module(inner)) => {
+                let defs = self.index.scopes[*inner].defs.iter();
+                defs.map(|(name, symbol)| self.called(name, *symbol)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The parts of the design by their paths, those in circuits too.
+    fn all_parts(&self) -> Vec<Completion> {
+        let mut parts = Vec::new();
+        self.parts_in(SHEET, "", 0, &mut parts);
+        parts
+    }
+
+    fn unplaced(&self) -> Vec<Completion> {
+        let mut parts = self.all_parts();
+        parts.retain(|part| !self.index.placed.contains(&part.label));
+        parts
+    }
+
+    fn parts_in(&self, scope: usize, prefix: &str, depth: usize, parts: &mut Vec<Completion>) {
+        for (name, symbol) in &self.index.scopes[scope].things {
+            let path = format!("{prefix}{name}");
+            match self.index.symbols[*symbol].kind {
+                Kind::Part => parts.push(self.called(&path, *symbol)),
+                Kind::Instance if depth < 4 => {
+                    if let Some(inner) = self.index.inside(*symbol) {
+                        self.parts_in(inner, &format!("{path}."), depth + 1, parts);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The files an import can name, from the file it is in.
+    fn importable(&self, file: u32) -> Vec<Completion> {
+        let Some(from) = self.files.files.get(file as usize) else { return Vec::new() };
+        let from = clean(from);
+        let folder = from.parent().unwrap_or(Path::new("."));
+        let mut found = Vec::new();
+        let mut folders = vec![folder.to_path_buf()];
+        for _ in 0..3 {
+            for inner in std::mem::take(&mut folders) {
+                for path in std::fs::read_dir(inner).into_iter().flatten().flatten() {
+                    let path = path.path();
+                    let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+                    if hidden || same_file(&path, &from) || found.len() > 200 {
+                        continue;
+                    }
+                    if path.is_dir() {
+                        folders.push(path);
+                        continue;
+                    }
+                    let name = path.strip_prefix(folder).unwrap_or(&path);
+                    let name = name.to_string_lossy().replace('\\', "/");
+                    let detail = match name.ends_with(".ecl") {
+                        true => "code",
+                        false if is_model_file(&name) => "SPICE models",
+                        false => continue,
+                    };
+                    found.push(Completion { label: name, sort: Sort::File, detail: detail.into() });
+                }
+            }
+        }
+        found.sort_by(|a, b| a.label.cmp(&b.label));
+        found
+    }
+}
+
+fn rank(sort: Sort) -> u8 {
+    match sort {
+        Sort::Name(Kind::Port(_) | Kind::Pin) => 0,
+        Sort::Name(_) => 1,
+        Sort::Property => 2,
+        Sort::Builtin => 3,
+        Sort::Keyword => 4,
+        Sort::File => 5,
+    }
+}
+
+fn keyword(word: &str, detail: &str) -> Completion {
+    Completion { label: word.into(), sort: Sort::Keyword, detail: detail.into() }
+}
+
+fn property(word: &str, detail: &str) -> Completion {
+    Completion { label: word.into(), sort: Sort::Property, detail: detail.into() }
+}
+
+fn words(place: &str) -> Vec<Completion> {
+    let here = WORDS.iter().filter(|word| word.0 == place);
+    here.map(|word| keyword(word.1, word.2)).collect()
+}
+
+/// Whether a line's end is in a comment.
+fn in_comment(line: &str) -> bool {
+    let mut quoted = false;
+    let mut last = ' ';
+    for c in line.chars() {
+        match c {
+            '"' if last != '\\' => quoted = !quoted,
+            '#' if !quoted => return true,
+            '/' if !quoted && last == '/' => return true,
+            _ => {}
+        }
+        last = c;
+    }
+    false
+}
+
+/// The blocks the end of the code is in, and the statement it is in, as far
+/// as that goes.
+fn blocks<'a>(tokens: &'a [Token], text: &str) -> (Vec<Block>, &'a [Token]) {
+    let mut blocks = Vec::new();
+    let mut begin = 0;
+    let mut brackets = 0;
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LBrace => {
+                let line = &tokens[begin..at];
+                // The brace may be in the line after its word.
+                let given = line.iter().rposition(|token| *token == Token::Eq);
+                let block = match given {
+                    Some(given) => {
+                        let mut path = line[given + 1..].to_vec();
+                        path.push(Token::Dot);
+                        Block { word: "with".into(), circuit: path_of(&path, text), name: None }
+                    }
+                    None => {
+                        let mut names = line.iter().filter_map(|token| match token {
+                            Token::Ident { name, span } => Some((name.clone(), span.start)),
+                            _ => None,
+                        });
+                        let word = names.next().map(|word| word.0).unwrap_or_default();
+                        Block { word, circuit: Vec::new(), name: names.next() }
+                    }
+                };
+                blocks.push(block);
+                begin = at + 1;
+                brackets = 0;
+            }
+            Token::RBrace => {
+                blocks.pop();
+                begin = at + 1;
+                brackets = 0;
+            }
+            Token::LParen => brackets += 1,
+            Token::RParen => brackets = (brackets - 1).max(0),
+            Token::Newline => {
+                let before = at.checked_sub(1).map(|before| &tokens[before]);
+                let goes_on = brackets > 0
+                    || matches!(before, Some(Token::DashDash | Token::Comma))
+                    || matches!(tokens.get(at + 1), Some(Token::DashDash | Token::LBrace));
+                // An empty line ends whatever was left open.
+                if !goes_on || matches!(before, Some(Token::Newline)) {
+                    begin = at + 1;
+                    brackets = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut line = &tokens[begin..];
+    while let [Token::Newline, rest @ ..] = line {
+        line = rest;
+    }
+    // One that goes on in the next line.
+    while let [rest @ .., Token::Newline] = line {
+        line = rest;
+    }
+    (blocks, line)
+}

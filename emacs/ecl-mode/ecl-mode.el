@@ -1,4 +1,4 @@
-;;; ecl-mode.el --- Circuit code of elecagent  -*- lexical-binding: t; -*-
+;;; ecl-mode.el --- Circuit code of circuitwright  -*- lexical-binding: t; -*-
 
 ;; Version: 0.1
 ;; Package-Requires: ((emacs "29.1"))
@@ -8,18 +8,18 @@
 
 ;; A major mode for `.ecl' files: colours, comments and indentation.
 ;; Completion, definitions, renaming, problems and formatting come from the
-;; language server, `elec lsp', by eglot:
+;; language server, `circuitwright-cli lsp', by eglot:
 ;;
 ;;   (require 'ecl-mode)
 ;;   (add-hook 'ecl-mode-hook #'eglot-ensure)
 
 ;;; Code:
 
-(defgroup ecl nil "Circuit code of elecagent." :group 'languages)
+(defgroup ecl nil "Circuit code of circuitwright." :group 'languages)
 
 (defcustom ecl-indent 4 "The columns a block is indented by." :type 'integer :safe #'integerp)
 
-(defcustom ecl-server '("elec" "lsp") "The command of the language server."
+(defcustom ecl-server '("circuitwright-cli" "lsp") "The command of the language server."
   :type '(repeat string))
 
 (defvar ecl-mode-syntax-table
@@ -58,7 +58,7 @@
 
 ;;;###autoload
 (define-derived-mode ecl-mode prog-mode "ECL"
-  "Circuit code of elecagent."
+  "Circuit code of circuitwright."
   (setq-local comment-start "# "
               comment-start-skip (rx (or (+ "#") "//") (* space))
               font-lock-defaults '(ecl-font-lock)

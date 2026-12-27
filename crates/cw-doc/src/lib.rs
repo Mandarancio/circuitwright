@@ -1,0 +1,39 @@
+//! The document model: lowering a `.ecl` DSL document into a typed schematic
+//! (cw-core) and serialising a schematic back to `.ecl` text.
+//!
+//! One document, two projections: the DSL text is what a human edits, the
+//! schematic is what every tool reads. [`lower`] turns a parsed AST into a
+//! [`Schematic`] whose wires and pins form real nets (resolved by
+//! cw-netlist); [`serialize`] writes a schematic back out as DSL, so the
+//! two never drift apart once saved.
+
+mod arrange;
+mod elaborate;
+pub mod lower;
+pub mod meaning;
+mod models;
+mod package;
+pub mod serialize;
+mod symbol;
+pub mod tests;
+
+pub use elaborate::{kind_pins, kinds, pin_called};
+pub use lower::{lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};
+pub use meaning::{Meanings, Thing};
+pub use serialize::serialize;
+pub use tests::{Outcome, TestResult, all_passed};
+
+/// The symbols the DSL has by itself, parsed once. A design adds those of
+/// its own parts: see [`Lowered::library`].
+fn library() -> &'static [cw_kicad::sch::LibSymbol] {
+    static LIBRARY: std::sync::OnceLock<Vec<cw_kicad::sch::LibSymbol>> =
+        std::sync::OnceLock::new();
+    LIBRARY.get_or_init(|| {
+        let mut symbols = cw_kicad::seed_symbols::prefixed_symbols();
+        // A connector of two pins looks like one of any other number.
+        for symbol in symbols.iter_mut().filter(|s| s.lib_id == "elec-seed:Conn_01x02") {
+            *symbol = symbol::connector(&symbol.lib_id, 2);
+        }
+        symbols
+    })
+}

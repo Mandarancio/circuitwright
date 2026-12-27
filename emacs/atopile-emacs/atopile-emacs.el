@@ -5,7 +5,7 @@
 ;; Author: Martino <martino@localhost>
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1"))
-;; URL: https://github.com/martino/elecagent
+;; URL: https://github.com/martino/circuitwright
 ;; Keywords: hardware, electronics, atopile, ngspice, freecad, tools
 
 ;; This program is free software: you can redistribute it and/or modify

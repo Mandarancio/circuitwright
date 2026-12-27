@@ -1,5 +1,7 @@
-//! Quality-gate runner: `cargo xtask [fmt|clippy|test]`.
+//! Quality-gate runner: `cargo xtask [fmt|clippy|test]`, and
+//! `cargo xtask install`.
 
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// Gate name followed by the arguments passed to `cargo`.
@@ -19,10 +21,17 @@ const GATES: [(&str, &[&str]); 3] = [
     ("test", &["test", "--workspace"]),
 ];
 
-const USAGE: &str = "usage: cargo xtask [fmt|clippy|test]
+/// The programs: their crate, their name and the short one.
+const PROGRAMS: [(&str, &str, &str); 2] =
+    [("cw-app", "circuitwright", "cw"), ("cw-cli", "circuitwright-cli", "cw-cli")];
+
+const USAGE: &str = "usage: cargo xtask [fmt|clippy|test|install]
 
 With no gate name, runs fmt, clippy and test in that order and stops at the
-first failure. `fmt` only checks; run `cargo fmt --all` to reformat.";
+first failure. `fmt` only checks; run `cargo fmt --all` to reformat.
+
+`install` puts circuitwright and circuitwright-cli where cargo installs
+programs, with cw and cw-cli as short names for them.";
 
 fn main() -> ExitCode {
     ExitCode::from(run(std::env::args().skip(1)))
@@ -30,6 +39,9 @@ fn main() -> ExitCode {
 
 fn run(args: impl Iterator<Item = String>) -> u8 {
     let args: Vec<String> = args.collect();
+    if args == ["install"] {
+        return install();
+    }
     let gates = match plan(&args) {
         Ok(gates) => gates,
         Err(message) => {
@@ -44,6 +56,49 @@ fn run(args: impl Iterator<Item = String>) -> u8 {
         }
     }
     0
+}
+
+fn install() -> u8 {
+    let set = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let home = || set("HOME").map(|home| home.join(".cargo"));
+    let root = set("CARGO_INSTALL_ROOT").or_else(|| set("CARGO_HOME")).or_else(home);
+    let Some(root) = root else {
+        eprintln!("xtask: there is no home directory to install to");
+        return 1;
+    };
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("");
+    for (name, _, _) in PROGRAMS {
+        println!("==> cargo install {name}");
+        let mut command = cargo(&["install", "--locked", "--path"]);
+        command.arg(crates.join(name)).arg("--root").arg(&root);
+        if let Err(code) = status_of(&mut command) {
+            return code;
+        }
+    }
+    let mut code = 0;
+    for (_, program, short) in PROGRAMS {
+        match link(&root.join("bin"), program, short) {
+            Ok(()) => println!("{short} is {program}"),
+            Err(why) => {
+                eprintln!("xtask: {short} is not made: {why}");
+                code = 1;
+            }
+        }
+    }
+    code
+}
+
+/// Makes `short` another name for `program` in `dir`. Whatever else has that
+/// name stays.
+fn link(dir: &Path, program: &str, short: &str) -> Result<(), String> {
+    let at = dir.join(short);
+    if at.symlink_metadata().is_ok() {
+        return match std::fs::read_link(&at) {
+            Ok(target) if target == Path::new(program) => Ok(()),
+            _ => Err(format!("{} is something else", at.display())),
+        };
+    }
+    std::os::unix::fs::symlink(program, &at).map_err(|error| error.to_string())
 }
 
 fn cargo(args: &[&str]) -> Command {
@@ -95,6 +150,22 @@ mod tests {
     }
 
     #[test]
+    fn a_short_name_is_made_once_and_takes_nobodys_place() {
+        let dir = std::env::temp_dir().join(format!("cw-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("circuitwright"), "it").unwrap();
+        for _ in 0..2 {
+            assert_eq!(link(&dir, "circuitwright", "cw"), Ok(()));
+            assert_eq!(std::fs::read_to_string(dir.join("cw")).unwrap(), "it");
+        }
+        // As the program for Morse code is called on some systems.
+        std::fs::write(dir.join("cw-cli"), "other").unwrap();
+        assert!(link(&dir, "circuitwright-cli", "cw-cli").is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("cw-cli")).unwrap(), "other");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn no_arguments_runs_every_gate_in_order() {
         assert_eq!(names(&plan(&args(&[])).unwrap()), ["fmt", "clippy", "test"]);
     }
@@ -137,6 +208,6 @@ mod tests {
 
     #[test]
     fn a_missing_program_fails_non_zero() {
-        assert_ne!(status_of(&mut Command::new("elec-no-such-program")), Ok(()));
+        assert_ne!(status_of(&mut Command::new("cw-no-such-program")), Ok(()));
     }
 }

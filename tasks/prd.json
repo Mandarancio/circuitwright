@@ -1,14 +1,14 @@
 {
-  "name": "elecagent",
-  "description": "elecagent is a native Rust desktop application (egui) for designing, simulating, validating and producing electronics. It stores projects in KiCad 10 file formats, so the KiCad ecosystem (symbol/footprint libraries, kicad-cli) is reused rather than rebuilt. An AI assistant, reachable through any OpenAI-compatible or Anthropic endpoint, acts on the project through the same headless command API that the GUI uses. Every AI edit is a reviewable change set the user applies or rejects.\n\nPhases, in order: 0 foundations, 1 schematic editor, 2 simulation, 3 AI assistant, 4 PCB, 5 completion.\n\nArchitecture:\n- Cargo workspace. Crates: elec-core (model, change sets, command bus), elec-kicad (s-expressions, file I/O, library tables, kicad-cli wrapper), elec-netlist (connectivity, flattening), elec-sim (Simulator trait, ngspice, plot data, tests), elec-pcb (placement, routing geometry, panelisation), elec-ai (providers, tools, proposals, component sources), elec-cli (binary `elec`), elec-app (binary `elec-agent`, egui), xtask (gate runner).\n- The GUI is a thin layer over the same command bus as the CLI. AI tools are JSON Schema descriptions of that bus.\n- Every document mutation, from GUI, CLI or AI, is a ChangeSet applied through the command bus. AI-originated change sets are never applied without user approval, except in categories the user enabled for auto-apply (off by default).\n- Project layout: `<name>.kicad_pro`, root `<name>.kicad_sch`, zero or more `<name>-<board>.kicad_pcb`, sidecar `.elec/` (tests/, sim/, ai/, autosave/).\n- User config lives in `~/.config/elecagent/` (keymap.toml, ai.toml).\n\nDecisions already made (do not re-open):\n- File format is KiCad 10. The installed kicad-cli is 10.0.8. The exact `(version ...)` value is read from a fixture saved by KiCad 10.0.8, never guessed.\n- GUI framework is egui (eframe/wgpu). Keymap is vim-like single keys, user-remappable, defined as data per context.\n- Simulation backend is ngspice loaded at runtime from libngspice.so behind a Simulator trait.\n- AI access is provider-agnostic: OpenAI-compatible and Anthropic endpoints, including local servers. Provider tests run against a local HTTP fixture server, never a live API.\n- AI autonomy: propose, then reviewable diff, then apply.\n- Component sources: KiCad official libraries plus SnapEDA, Ultra Librarian and Digi-Key, all pluggable behind a ComponentSource trait. Imported components carry licence metadata; sources without a licence are refused.\n- Impedance: closed-form formulas for v1, replaceable through an ImpedanceSolver trait.\n- Reports: interactive plotter plus a printable PDF test report.\n- Interactive routing is walkaround with violation highlighting; no push-and-shove router.\n- Target platform for packaging is Linux; code must not assume Linux beyond library loading paths.\n- The project describes itself as KiCad-compatible and does not use the KiCad trademark.\n- Quality gates: cargo xtask fmt, cargo xtask clippy, cargo xtask test. No TypeScript anywhere.",
-  "branchName": "ralph/elecagent-harness",
+  "name": "circuitwright",
+  "description": "circuitwright is a native Rust desktop application (egui) for designing, simulating, validating and producing electronics. It stores projects in KiCad 10 file formats, so the KiCad ecosystem (symbol/footprint libraries, kicad-cli) is reused rather than rebuilt. An AI assistant, reachable through any OpenAI-compatible or Anthropic endpoint, acts on the project through the same headless command API that the GUI uses. Every AI edit is a reviewable change set the user applies or rejects.\n\nPhases, in order: 0 foundations, 1 schematic editor, 2 simulation, 3 AI assistant, 4 PCB, 5 completion.\n\nArchitecture:\n- Cargo workspace. Crates: cw-core (model, change sets, command bus), cw-kicad (s-expressions, file I/O, library tables, kicad-cli wrapper), cw-netlist (connectivity, flattening), cw-sim (Simulator trait, ngspice, plot data, tests), cw-pcb (placement, routing geometry, panelisation), cw-ai (providers, tools, proposals, component sources), cw-cli (binary `circuitwright`), cw-app (binary `circuitwright`, egui), xtask (gate runner).\n- The GUI is a thin layer over the same command bus as the CLI. AI tools are JSON Schema descriptions of that bus.\n- Every document mutation, from GUI, CLI or AI, is a ChangeSet applied through the command bus. AI-originated change sets are never applied without user approval, except in categories the user enabled for auto-apply (off by default).\n- Project layout: `<name>.kicad_pro`, root `<name>.kicad_sch`, zero or more `<name>-<board>.kicad_pcb`, sidecar `.elec/` (tests/, sim/, ai/, autosave/).\n- User config lives in `~/.config/circuitwright/` (keymap.toml, ai.toml).\n\nDecisions already made (do not re-open):\n- File format is KiCad 10. The installed kicad-cli is 10.0.8. The exact `(version ...)` value is read from a fixture saved by KiCad 10.0.8, never guessed.\n- GUI framework is egui (eframe/wgpu). Keymap is vim-like single keys, user-remappable, defined as data per context.\n- Simulation backend is ngspice loaded at runtime from libngspice.so behind a Simulator trait.\n- AI access is provider-agnostic: OpenAI-compatible and Anthropic endpoints, including local servers. Provider tests run against a local HTTP fixture server, never a live API.\n- AI autonomy: propose, then reviewable diff, then apply.\n- Component sources: KiCad official libraries plus SnapEDA, Ultra Librarian and Digi-Key, all pluggable behind a ComponentSource trait. Imported components carry licence metadata; sources without a licence are refused.\n- Impedance: closed-form formulas for v1, replaceable through an ImpedanceSolver trait.\n- Reports: interactive plotter plus a printable PDF test report.\n- Interactive routing is walkaround with violation highlighting; no push-and-shove router.\n- Target platform for packaging is Linux; code must not assume Linux beyond library loading paths.\n- The project describes itself as KiCad-compatible and does not use the KiCad trademark.\n- Quality gates: cargo xtask fmt, cargo xtask clippy, cargo xtask test. No TypeScript anywhere.",
+  "branchName": "ralph/circuitwright-harness",
   "userStories": [
     {
       "id": "US-001",
       "title": "Workspace and gate runner",
       "description": "As a developer, I want a Cargo workspace and a single gate command so that every story is verified the same way.",
       "acceptanceCriteria": [
-        "Cargo workspace contains crates elec-core, elec-kicad, elec-netlist, elec-sim, elec-pcb, elec-ai, elec-cli, elec-app and xtask",
+        "Cargo workspace contains crates cw-core, cw-kicad, cw-netlist, cw-sim, cw-pcb, cw-ai, cw-cli, cw-app and xtask",
         "`cargo xtask fmt|clippy|test` exist and exit non-zero on failure",
         "Each crate has at least one test and the workspace builds without warnings",
         "cargo xtask fmt passes",
@@ -165,7 +165,7 @@
       "title": "Project and sidecar model",
       "description": "As a user, I want a project to contain any number of PCBs, including none, so that schematic-only work is valid.",
       "acceptanceCriteria": [
-        "`elec-core` models a project: `.kicad_pro` path, root schematic, a sidecar `.elec/` directory, and a list of boards each naming the schematic sheets that feed it",
+        "`cw-core` models a project: `.kicad_pro` path, root schematic, a sidecar `.elec/` directory, and a list of boards each naming the schematic sheets that feed it",
         "A project with zero boards is valid",
         "Sidecar files round-trip through TOML",
         "cargo xtask fmt passes",
@@ -183,10 +183,10 @@
     {
       "id": "US-010",
       "title": "CLI skeleton and project commands",
-      "description": "As a user, I want a headless `elec` binary so that projects can be created without the GUI.",
+      "description": "As a user, I want a headless `circuitwright` binary so that projects can be created without the GUI.",
       "acceptanceCriteria": [
-        "`elec project init <name>` creates `<name>.kicad_pro`, root `<name>.kicad_sch` and `.elec/`",
-        "`elec board add|remove|list` work; removing the last board leaves a valid project",
+        "`circuitwright-cli project init <name>` creates `<name>.kicad_pro`, root `<name>.kicad_sch` and `.elec/`",
+        "`circuitwright-cli board add|remove|list` work; removing the last board leaves a valid project",
         "Output is JSON; errors exit non-zero with a structured message",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
@@ -205,8 +205,8 @@
       "title": "Command bus and apply command",
       "description": "As an AI agent and as a test harness, I want every project operation behind one command bus so that the GUI is not required.",
       "acceptanceCriteria": [
-        "A command bus in `elec-core` exposes every project operation as a function that the CLI and GUI both call",
-        "`elec apply` applies a change set from a file or stdin and prints the resulting document summary as JSON",
+        "A command bus in `cw-core` exposes every project operation as a function that the CLI and GUI both call",
+        "`circuitwright-cli apply` applies a change set from a file or stdin and prints the resulting document summary as JSON",
         "An invalid change set is rejected without touching the document",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
@@ -247,7 +247,7 @@
       "title": "Keymap file and vim-like defaults",
       "description": "As a user, I want vim-like single-key bindings that I can remap so that the editor feels familiar.",
       "acceptanceCriteria": [
-        "Keymap loads from `~/.config/elecagent/keymap.toml`; a missing file falls back to built-in vim-like single-key defaults",
+        "Keymap loads from `~/.config/circuitwright/keymap.toml`; a missing file falls back to built-in vim-like single-key defaults",
         "Keymap is data: contexts (`global`, `schematic`, `pcb`, `plotter`) map keys to action IDs",
         "Tests fail on unbound action IDs and on duplicate keys within one context",
         "Command-layer test: a key from the file dispatches its action",
@@ -269,7 +269,7 @@
       "title": "Off-screen screenshot mode",
       "description": "As a developer, I want scripted rendering of named scenes so that UI stories can be verified.",
       "acceptanceCriteria": [
-        "`cargo run -p elec-app -- --screenshot <scene> --out <png>` renders a named scene and exits 0",
+        "`cargo run -p cw-app -- --screenshot <scene> --out <png>` renders a named scene and exits 0",
         "Unknown scene names fail with a list of available scenes",
         "A smoke test renders one scene to a temp PNG and checks it is a valid non-empty image",
         "cargo xtask fmt passes",
@@ -317,7 +317,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 16,
       "passes": true,
@@ -332,7 +332,7 @@
       "title": "Placement operations",
       "description": "As a user, I want place, move, rotate, mirror and delete as change sets so that edits are undoable.",
       "acceptanceCriteria": [
-        "Place, move, rotate and mirror exist as change-set builders in `elec-core`",
+        "Place, move, rotate and mirror exist as change-set builders in `cw-core`",
         "Movement snaps to the grid; rotation is in 90 degree steps",
         "Each builder returns exactly one change set",
         "cargo xtask fmt passes",
@@ -341,7 +341,7 @@
       ],
       "priority": 17,
       "passes": true,
-      "notes": "elec-core/src/placement.rs: place/move_item/rotate/mirror/delete builders, one change set each; Grid::snap (2.54mm default) in geometry.rs; quarter turns exact; mirror toggles the symbol flag per axis. 70 lib tests green, clippy/fmt/test all pass.",
+      "notes": "cw-core/src/placement.rs: place/move_item/rotate/mirror/delete builders, one change set each; Grid::snap (2.54mm default) in geometry.rs; quarter turns exact; mirror toggles the symbol flag per axis. 70 lib tests green, clippy/fmt/test all pass.",
       "dependsOn": [
         "US-005",
         "US-006"
@@ -359,7 +359,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 18,
       "passes": true,
@@ -382,7 +382,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 19,
       "passes": true,
@@ -407,7 +407,7 @@
       ],
       "priority": 20,
       "passes": true,
-      "notes": "elec-netlist/src/lib.rs resolve(): union-find over quantized points; wire polylines, junctions and placed library pins (rotated/mirrored via placement transform) join; endpoint-on-wire merges nets; crossing wires stay separate; lone pins reported unconnected. 7 tests green.",
+      "notes": "cw-netlist/src/lib.rs resolve(): union-find over quantized points; wire polylines, junctions and placed library pins (rotated/mirrored via placement transform) join; endpoint-on-wire merges nets; crossing wires stay separate; lone pins reported unconnected. 7 tests green.",
       "dependsOn": [
         "US-007"
       ]
@@ -425,7 +425,7 @@
       ],
       "priority": 21,
       "passes": true,
-      "notes": "Net naming: KiCad priority (global > power > local), labels touch-only graph nodes, auto names from first UUID. 12 elec-netlist tests.",
+      "notes": "Net naming: KiCad priority (global > power > local), labels touch-only graph nodes, auto names from first UUID. 12 cw-netlist tests.",
       "dependsOn": [
         "US-020"
       ]
@@ -442,7 +442,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 22,
       "passes": true,
@@ -464,7 +464,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 23,
       "passes": true,
@@ -487,7 +487,7 @@
       ],
       "priority": 24,
       "passes": true,
-      "notes": "Netlist parity committed 46c79a69: elec-netlist vs kicad-cli parity tests, skip when kicad-cli absent.",
+      "notes": "Netlist parity committed 46c79a69: cw-netlist vs kicad-cli parity tests, skip when kicad-cli absent.",
       "dependsOn": [
         "US-021",
         "US-008"
@@ -524,7 +524,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 26,
       "passes": false,
@@ -557,7 +557,7 @@
       "title": "Annotation",
       "description": "As a user, I want references assigned automatically so that the design is complete.",
       "acceptanceCriteria": [
-        "`elec annotate` assigns unique references and leaves existing references unchanged",
+        "`circuitwright-cli annotate` assigns unique references and leaves existing references unchanged",
         "Test: annotating twice changes nothing the second time",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
@@ -582,7 +582,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 29,
       "passes": true,
@@ -605,7 +605,7 @@
       ],
       "priority": 30,
       "passes": true,
-      "notes": "Selection: HashSet<Uuid>, click/shift-click/box-select in view, SELECT amber, SelectAll/ClearSelection actions, keymap a/Esc. All elec-app tests green.",
+      "notes": "Selection: HashSet<Uuid>, click/shift-click/box-select in view, SELECT amber, SelectAll/ClearSelection actions, keymap a/Esc. All cw-app tests green.",
       "dependsOn": [
         "US-016"
       ]
@@ -621,7 +621,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 31,
       "passes": false,
@@ -662,7 +662,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 33,
       "passes": false,
@@ -677,8 +677,8 @@
       "title": "Netlist export command",
       "description": "As a user, I want a flattened netlist so that simulation and PCB sync have one source of truth.",
       "acceptanceCriteria": [
-        "`elec netlist` writes a KiCad netlist and a JSON netlist (components with pins per net)",
-        "`elec nets` and `elec components` print them as JSON",
+        "`circuitwright-cli netlist` writes a KiCad netlist and a JSON netlist (components with pins per net)",
+        "`circuitwright-cli nets` and `circuitwright-cli components` print them as JSON",
         "The JSON netlist matches the parity fixtures",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
@@ -686,7 +686,7 @@
       ],
       "priority": 34,
       "passes": true,
-      "notes": "netlist [--format json|sexpr], nets and components commands; sexpr export matches kicad-cli net parity end-to-end (parity test in crates/elec-cli/tests/cli.rs). Root-sheet only: hierarchy flattening (US-025/US-027) not yet wired into the resolver.",
+      "notes": "netlist [--format json|sexpr], nets and components commands; sexpr export matches kicad-cli net parity end-to-end (parity test in crates/cw-cli/tests/cli.rs). Root-sheet only: hierarchy flattening (US-025/US-027) not yet wired into the resolver.",
       "dependsOn": [
         "US-027"
       ]
@@ -703,11 +703,11 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 35,
       "passes": true,
-      "notes": "elec-core/src/history.rs: History{undo,redo} with apply/undo/redo and proptest that 100 random change sets undo to the original; elec-app shell holds history, apply_change() records+redraws; keys u/U in the default schematic keymap; Scene::Edited renders a moved symbol; command-layer integration test (tests/shell.rs) covers apply/undo/redo through the keys. cargo xtask fmt/clippy/test green.",
+      "notes": "cw-core/src/history.rs: History{undo,redo} with apply/undo/redo and proptest that 100 random change sets undo to the original; cw-app shell holds history, apply_change() records+redraws; keys u/U in the default schematic keymap; Scene::Edited renders a moved symbol; command-layer integration test (tests/shell.rs) covers apply/undo/redo through the keys. cargo xtask fmt/clippy/test green.",
       "dependsOn": [
         "US-018"
       ]
@@ -877,7 +877,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 44,
       "passes": false,
@@ -897,7 +897,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 45,
       "passes": false,
@@ -918,7 +918,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 46,
       "passes": false,
@@ -940,7 +940,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 47,
       "passes": false,
@@ -961,7 +961,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 48,
       "passes": false,
@@ -982,7 +982,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 49,
       "passes": false,
@@ -1015,14 +1015,14 @@
       "title": "Test runner",
       "description": "As a user, I want to run tests and see pass/fail so that I know whether the circuit is valid.",
       "acceptanceCriteria": [
-        "`elec test run [name]` and `t` in the GUI run tests and report pass/fail per test",
+        "`circuitwright-cli test run [name]` and `t` in the GUI run tests and report pass/fail per test",
         "Report includes measured value, expected range and failing expression",
         "Test: a deliberately failing assertion reports failure",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 51,
       "passes": false,
@@ -1037,7 +1037,7 @@
       "title": "PDF test report",
       "description": "As a user, I want a printable report so that validation can be shared.",
       "acceptanceCriteria": [
-        "`elec test report <pdf>` writes a PDF with one section per test: setup, pass/fail, measured values and the plot",
+        "`circuitwright-cli test report <pdf>` writes a PDF with one section per test: setup, pass/fail, measured values and the plot",
         "The report can also be produced from the GUI test panel",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
@@ -1056,7 +1056,7 @@
       "title": "AI provider trait and configuration",
       "description": "As a user, I want to configure any OpenAI-compatible or Anthropic endpoint, including a local server, so that I control model and cost.",
       "acceptanceCriteria": [
-        "`~/.config/elecagent/ai.toml` defines providers (kind, base URL, model); secrets come from environment variables or a named command",
+        "`~/.config/circuitwright/ai.toml` defines providers (kind, base URL, model); secrets come from environment variables or a named command",
         "Provider trait covers chat, tool calls and image input",
         "Config parse errors name the offending key",
         "cargo xtask fmt passes",
@@ -1108,10 +1108,10 @@
     },
     {
       "id": "US-056",
-      "title": "`elec ai check`",
+      "title": "`circuitwright-cli ai check`",
       "description": "As a user, I want to verify my AI configuration so that failures are obvious.",
       "acceptanceCriteria": [
-        "`elec ai check` verifies connectivity and reports tool-calling and vision support per configured provider",
+        "`circuitwright-cli ai check` verifies connectivity and reports tool-calling and vision support per configured provider",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
         "cargo xtask test passes"
@@ -1177,7 +1177,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 59,
       "passes": false,
@@ -1199,7 +1199,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 60,
       "passes": false,
@@ -1237,7 +1237,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 62,
       "passes": false,
@@ -1278,7 +1278,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 64,
       "passes": false,
@@ -1397,7 +1397,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 70,
       "passes": false,
@@ -1413,7 +1413,7 @@
       "title": "Image import command",
       "description": "As a user, I want to import a hand sketch or photo of a schematic so that it becomes an editable design.",
       "acceptanceCriteria": [
-        "`elec import image <file>` sends the image to a vision-capable model and returns components and connections as JSON",
+        "`circuitwright-cli import image <file>` sends the image to a vision-capable model and returns components and connections as JSON",
         "Without a vision model the command fails naming the requirement",
         "Fixture test parses a canned model reply into components and connections",
         "cargo xtask fmt passes",
@@ -1439,7 +1439,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 72,
       "passes": false,
@@ -1515,7 +1515,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 76,
       "passes": false,
@@ -1568,7 +1568,7 @@
       "title": "Board sync command and sheet assignment",
       "description": "As a user, I want to choose which sheets go to each board so that multi-board projects work.",
       "acceptanceCriteria": [
-        "`elec board sync <board>` works; a board takes only the sheets assigned to it in the sidecar",
+        "`circuitwright-cli board sync <board>` works; a board takes only the sheets assigned to it in the sidecar",
         "New footprints are placed in an import area",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
@@ -1589,12 +1589,12 @@
       "acceptanceCriteria": [
         "Symbols without a footprint or with several candidates open a chooser listing candidates from the symbol's footprint filters",
         "Each candidate shows package, height and pad count",
-        "Choosing assigns the footprint field; `elec board sync` adds the footprint",
+        "Choosing assigns the footprint field; `circuitwright-cli board sync` adds the footprint",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 80,
       "passes": false,
@@ -1615,7 +1615,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 81,
       "passes": false,
@@ -1657,7 +1657,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 83,
       "passes": false,
@@ -1678,7 +1678,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 84,
       "passes": false,
@@ -1735,7 +1735,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 87,
       "passes": false,
@@ -1850,7 +1850,7 @@
         "cargo xtask clippy passes",
         "cargo xtask test passes",
         "Command-layer integration test covers the action each keybinding dispatches to",
-        "cargo run -p elec-app -- --screenshot <scene> --out <png> renders the changed scene"
+        "cargo run -p cw-app -- --screenshot <scene> --out <png> renders the changed scene"
       ],
       "priority": 93,
       "passes": false,
@@ -1885,7 +1885,7 @@
       "title": "Panel regeneration and check",
       "description": "As a user, I want the panel kept in step with the board so that I can iterate.",
       "acceptanceCriteria": [
-        "`elec panel regenerate` rebuilds the panel from the current board",
+        "`circuitwright-cli panel regenerate` rebuilds the panel from the current board",
         "Panel DRC reports no violations beyond the original board's",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
@@ -1938,7 +1938,7 @@
     },
     {
       "id": "US-098",
-      "title": "`elec export fab`",
+      "title": "`circuitwright-cli export fab`",
       "description": "As a user, I want a fabrication package so that I can order boards.",
       "acceptanceCriteria": [
         "Writes `exports/<board>-<timestamp>/` with a ZIP, layer list and stackup summary",
@@ -1985,7 +1985,7 @@
       "acceptanceCriteria": [
         "README covers build, dependencies (`kicad-cli`, `libngspice`), AI configuration and a guided first project",
         "Keymap reference generated from the default keymap file",
-        "PKGBUILD builds and installs `elec` and `elec-agent` binaries",
+        "PKGBUILD builds and installs `circuitwright` and `circuitwright` binaries",
         "cargo xtask fmt passes",
         "cargo xtask clippy passes",
         "cargo xtask test passes"

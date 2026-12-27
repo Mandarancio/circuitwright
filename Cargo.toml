@@ -1,19 +1,20 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/elec-core",
-    "crates/elec-kicad",
-    "crates/elec-netlist",
-    "crates/elec-sim",
-    "crates/elec-pcb",
-    "crates/elec-ai",
-    "crates/elec-lang",
-    "crates/elec-doc",
-    "crates/elec-lsp",
-    "crates/elec-cli",
-    "crates/elec-thermal",
-    "crates/elec-view3d",
-    "crates/elec-app",
+    "crates/cw-core",
+    "crates/cw-kicad",
+    "crates/cw-netlist",
+    "crates/cw-sim",
+    "crates/cw-pcb",
+    "crates/cw-ai",
+    "crates/cw-lang",
+    "crates/cw-doc",
+    "crates/cw-lsp",
+    "crates/cw-build",
+    "crates/cw-cli",
+    "crates/cw-thermal",
+    "crates/cw-view3d",
+    "crates/cw-app",
     "crates/xtask",
 ]
 
@@ -23,9 +24,9 @@ edition = "2024"
 
 # The rasteriser and the sheet's layout run while the user drags and types:
 # too slow unoptimised, even to work on the rest.
-[profile.dev.package.elec-view3d]
+[profile.dev.package.cw-view3d]
 opt-level = 2
-[profile.dev.package.elec-pcb]
+[profile.dev.package.cw-pcb]
 opt-level = 2
-[profile.dev.package.elec-doc]
+[profile.dev.package.cw-doc]
 opt-level = 2

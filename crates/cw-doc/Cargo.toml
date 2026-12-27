@@ -1,0 +1,12 @@
+[package]
+name = "cw-doc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cw-core = { path = "../cw-core" }
+cw-kicad = { path = "../cw-kicad" }
+cw-lang = { path = "../cw-lang" }
+cw-netlist = { path = "../cw-netlist" }
+cw-pcb = { path = "../cw-pcb" }
+uuid = "1"

@@ -1,7 +1,7 @@
 # Retarget: open-source EDA product (2026-12-12)
 
 Decision: abandon atopile (registry behind auth, CLI in maintenance mode,
-not open). Build **elecagent** as a truly open-source, editor-integrated EDA
+not open). Build **circuitwright** as a truly open-source, editor-integrated EDA
 product: Python core + Emacs plugin, orchestrating only open tools.
 
 ## Product shape
@@ -10,7 +10,7 @@ product: Python core + Emacs plugin, orchestrating only open tools.
 Editor (Emacs plugin, later: Helix/VSCode/LSP)
         │  commands, keymaps, dashboard, AI diffs
         ▼
-elecagent Python core  (this repo: python/elecagent/)
+circuitwright Python core  (this repo: python/circuitwright/)
         │
         ├── circuit model      netlist IR (nodes, parts, params, nets)
         ├── parts              local library + open sourcing (see below)
@@ -26,7 +26,7 @@ elecagent Python core  (this repo: python/elecagent/)
 | Concern | Choice | Status |
 |---|---|---|
 | EDA file format | KiCad 10 s-expressions (text, fully open) | kicad-cli 10.0.8 installed |
-| Schematic write | own sexpr writer (elec-kicad Rust work reusable) | verified kicad-cli renders our output (US-025/027) |
+| Schematic write | own sexpr writer (cw-kicad Rust work reusable) | verified kicad-cli renders our output (US-025/027) |
 | PCB | kicad-cli export (svg/3dpdf/glb/gerbers), pcbnew IPC later | installed |
 | Simulation | ngspice (installed) + XSPICE; Xyce optional (not installed) | ngspice-47 |
 | Plotting | gnuplot (installed) | ok |
@@ -47,7 +47,7 @@ atopile's value was "circuit as code". Replacement is plain Python
 - testable with pytest
 
 ```python
-from elecagent import Circuit, Part, Net, rail
+from circuitwright import Circuit, Part, Net, rail
 
 @Circuit
 def led_driver():
@@ -58,8 +58,8 @@ def led_driver():
     d1.cathode >> Net("GND")
 ```
 
-The existing Rust `elec-netlist` (1.6k LOC) flattening/naming logic and
-`elec-kicad` (5.7k LOC) sexpr machinery are ported to Python where useful;
+The existing Rust `cw-netlist` (1.6k LOC) flattening/naming logic and
+`cw-kicad` (5.7k LOC) sexpr machinery are ported to Python where useful;
 the Python core is the product, Rust crates become a reference.
 
 ## Parts sourcing (the "import from the web" story)
@@ -89,9 +89,9 @@ step3d, datasheet_url}`; importer writes KiCad symbol/footprint refs.
 
 ## Editor integration
 
-Phase 1: Emacs package `elecagent-emacs` (replaces atopile-emacs; same
+Phase 1: Emacs package `circuitwright-emacs` (replaces atopile-emacs; same
 keymap conventions: SPC o menu in helix-space-map, C-c local keys).
-Phase 2: the Python core exposes a CLI (`elecagent build|sim|bom|render|part`)
+Phase 2: the Python core exposes a CLI (`circuitwright build|sim|bom|render|part`)
 so ANY editor (Helix via LSP/egils, VSCode, Neovim) can drive it; the Emacs
 plugin is then just a client of that CLI. This is the "single product,
 modern editor" story: one core, thin editor shells.
@@ -102,7 +102,7 @@ modern editor" story: one core, thin editor shells.
       (proved: write a schematic from Python, kicad-cli exports SVG).
 - M2  [x] Emacs plugin v2 on the Python CLI: open/build/view/sim/BOM.
 - M3  [x] Parts: jlcparts import + LCSC live lookup + local library import
-      (`elecagent parts import-jlcparts|import-local|search`).
+      (`circuitwright parts import-jlcparts|import-local|search`).
 - M4  [x] ngspice sim + plotting + thermal estimate wired through the IR.
 - M5  [ ] FreeCAD MCP mech integration + 3D render (kicad-cli 3dpdf/glb).
 - M6  [ ] PCB placement/routing assist + DRC loop; gerber export.

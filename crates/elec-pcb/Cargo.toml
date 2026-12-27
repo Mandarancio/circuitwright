@@ -1,9 +1,0 @@
-[package]
-name = "elec-pcb"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-elec-kicad = { path = "../elec-kicad" }
-
-[dev-dependencies]

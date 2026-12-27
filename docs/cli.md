@@ -1,0 +1,74 @@
+# The `circuitwright-cli` command
+
+`circuitwright-cli` does without a window what the application does: it uses the same code
+and the same settings. Each command prints one JSON document, on stdout when it
+succeeds and on stderr when it fails.
+
+`cargo xtask install` installs it with the application. Their short names are
+`cw-cli` and `cw`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | It worked. |
+| 1 | It failed; the document has a `code` and a `message`. |
+| 2 | The command line was wrong. |
+
+`--project` comes before the command and names a folder, a `.ecl` file or a
+`.kicad_pro` file. Without it, the project is that of the current folder. A
+folder of code begins with its `main.ecl`.
+
+## Circuit code
+
+```sh
+circuitwright-cli new blinker                      # a folder with a circuit to start from
+circuitwright-cli --project blinker check          # errors, design rules, missing tracks
+circuitwright-cli --project blinker sim            # operating point, curves, heat, tests
+circuitwright-cli --project blinker sim --csv out  # and the curves as tables in out/
+circuitwright-cli --project blinker test           # only the tests; exit code 1 if one fails
+circuitwright-cli --project blinker build          # files for other tools in blinker/build/
+circuitwright-cli fmt --check blinker/main.ecl     # whether the code is laid out
+```
+
+- `check` fails with `problems` when the code has errors, and with
+  `design_rules` when the board breaks its rules. Connections that have no track
+  yet are counted in `board.unrouted`, and are no failure.
+- `sim` lists the parts it left out for want of a model in `left_out`.
+- `test` also fails when a test could not be run.
+- `build` writes a KiCad schematic (`.kicad_sch`) and board (`.kicad_pcb`), the
+  netlist (`.net`) and the list of parts (`.csv`). `--out <dir>` names another
+  folder, `--gerbers` adds Gerbers, and `--glb` a 3D model; those two need
+  `kicad-cli`. Files of the same name are replaced. Nothing is written when the
+  code has errors.
+
+To check a project on each change, in CI for instance:
+
+```sh
+circuitwright-cli --project board check && circuitwright-cli --project board test
+```
+
+## Either kind of project
+
+`netlist [--format json|sexpr]`, `nets` and `components` read the circuit from
+code or from a KiCad schematic. Where a folder has both, they read the KiCad
+one; name the `.ecl` file to get the other.
+
+## KiCad projects
+
+`circuitwright-cli --help` lists the commands that make and change KiCad projects.
+
+## Settings
+
+`sim` and `test` read `~/.config/circuitwright/settings.toml`, which the
+application's Settings dialog (Ctrl+,) writes:
+
+```toml
+ngspice_path = "ngspice"   # the simulator
+ambient_c = 25.0           # the temperature around the board
+code_size = 13.5           # for the window only, as are the next ones
+scale = 1.0
+
+[keys]                     # only those that differ from the usual ones
+rename = "F6"
+save-all = "Ctrl+Alt+S"
+simulate = ""              # no key
+```

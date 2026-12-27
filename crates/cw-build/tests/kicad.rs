@@ -1,0 +1,80 @@
+//! KiCad reads what `build` writes, and finds the same nets in it. Without
+//! `kicad-cli` these tests return early.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use cw_build::Design;
+use cw_build::export::{self, Extras};
+use cw_netlist::parity::{KiCadNet, ParityError, kicad_netlist, parse_nets};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kicad-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Builds the project of `entry` and compares its nets with KiCad's.
+fn agrees(name: &str, entry: &Path) {
+    let design = Design::open_unrouted(entry);
+    let lowered = design.lowered.as_ref().unwrap_or_else(|| panic!("{:?}", design.problems));
+    let dir = scratch(&format!("{name}-out"));
+    export::build(lowered, &dir, name, Extras::default()).unwrap();
+    let theirs = match kicad_netlist(&dir.join(format!("{name}.kicad_sch"))) {
+        Ok(nets) => nets,
+        Err(ParityError::MissingBinary(_)) => return eprintln!("skipped: no kicad-cli"),
+        Err(error) => panic!("{name}: KiCad does not read the sheet: {error:?}"),
+    };
+    let ours = parse_nets(&std::fs::read_to_string(dir.join(format!("{name}.net"))).unwrap());
+    // KiCad puts the sheet's path before a local name.
+    let plain = |nets: Vec<KiCadNet>| -> BTreeSet<(String, BTreeSet<(String, String)>)> {
+        nets.into_iter()
+            .map(|net| (net.name.trim_start_matches('/').to_string(), net.pins))
+            .collect()
+    };
+    assert_eq!(plain(ours.unwrap()), plain(theirs), "{name}");
+}
+
+fn code_agrees(name: &str, code: &str) {
+    let entry = scratch(name).join("main.ecl");
+    std::fs::write(&entry, code).unwrap();
+    agrees(name, &entry);
+}
+
+#[test]
+fn kicad_reads_small_designs() {
+    code_agrees("bent", "R1 = 1k\nR2 = 1k\na -- R1 -- b -- R2 -- a\n");
+    code_agrees("rail", "VCC = 5V\nR1 = 1k\nVCC -- R1 -- GND\n");
+    code_agrees("names", "part ne { left 1 A, 2 A, 3 B }\nU1 = ne\nU2 = ne\nU1.1 -- U2.1\nU1.3 -- U2.3\n");
+    code_agrees("part", "part ne { left 1 A, 2 B }\nU1 = ne\nU1.A -- out -- U1.B\n");
+}
+
+#[test]
+fn kicad_reads_the_examples() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for name in ["blinker", "sensor"] {
+        agrees(name, &examples.join(name).join("main.ecl"));
+    }
+}
+
+/// The supplies are driven: no error of KiCad's rules is about power.
+#[test]
+fn supplies_have_power_flags() {
+    let dir = scratch("flags");
+    let entry = dir.join("main.ecl");
+    std::fs::write(&entry, "VCC = 5V\nR1 = 1k\nVCC -- R1 -- GND\n").unwrap();
+    let design = Design::open_unrouted(&entry);
+    export::build(design.lowered.as_ref().unwrap(), &dir, "p", Extras::default()).unwrap();
+    let report = dir.join("erc.json");
+    let run = Command::new("kicad-cli")
+        .args(["sch", "erc", "--format", "json", "--severity-error", "--output"])
+        .arg(&report)
+        .arg(dir.join("p.kicad_sch"))
+        .output();
+    let Ok(run) = run else { return eprintln!("skipped: no kicad-cli") };
+    let told = String::from_utf8_lossy(&run.stderr).to_string();
+    let report = std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("no report: {told}"));
+    assert!(!report.contains("power_pin_not_driven"), "{report}");
+}
