@@ -72,6 +72,7 @@ fn parse_model(fields: &[Sexp]) -> Option<Model> {
     if fields.iter().any(hidden) {
         return None;
     }
+    let has = |name: &str| fields.iter().filter_map(as_list).any(|inner| head(inner) == Some(name));
     let triple = |name: &str, otherwise: f64| {
         let inner = fields.iter().filter_map(as_list).find(|inner| head(inner) == Some(name));
         let xyz = inner.and_then(|inner| inner.get(1)).and_then(as_list);
@@ -79,7 +80,11 @@ fn parse_model(fields: &[Sexp]) -> Option<Model> {
     };
     Some(Model {
         path: as_string(fields.get(1)?)?.to_string(),
-        offset: triple("offset", 0.0),
+        offset: match has("offset") {
+            true => triple("offset", 0.0),
+            // Before KiCad 6 it was in inches.
+            false => triple("at", 0.0).map(|inches| inches * 25.4),
+        },
         scale: triple("scale", 1.0),
         rotate: triple("rotate", 0.0),
     })
@@ -222,7 +227,10 @@ fn parse_footprint(fields: &[Sexp]) -> Option<Footprint> {
 
 /// `(pad <number> <smd|thru_hole> <shape> ...)` — one pad of a footprint.
 fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
-    let number = as_string(fields.get(1)?)?.to_string();
+    // SnapEDA calls a hole without copper `None`.
+    let hole = fields.iter().any(|field| as_symbol(field) == Some("np_thru_hole"));
+    let number = as_string(fields.get(1)?)?;
+    let number = if hole && number == "None" { String::new() } else { number.to_string() };
     let mut smd = true;
     let mut shape = PadShape::Roundrect;
     let mut at = [0.0_f64; 2];
@@ -452,11 +460,13 @@ fn head(fields: &[Sexp]) -> Option<&str> {
     fields.first().and_then(as_symbol)
 }
 
-/// The string of an item, if it is one.
+/// The text of an item, which older files have without quotes, also where it
+/// looks like a number: the `1` of a pad.
 fn as_string(item: &Sexp) -> Option<&str> {
     match item {
-        Sexp::String(s) => Some(s),
-        _ => None,
+        Sexp::String(text) | Sexp::Symbol(text) => Some(text),
+        Sexp::Number(number) => Some(&number.text),
+        Sexp::List(_) => None,
     }
 }
 
@@ -490,6 +500,22 @@ mod tests {
     use crate::ratsnest;
 
     const BOARD: &str = include_str!("../../cw-kicad/fixtures/board.kicad_pcb");
+
+    /// As SnapEDA and SamacSys write them: in KiCad 5's manner.
+    #[test]
+    fn a_footprint_needs_no_quotes() {
+        let text = "(footprint 1710-A (layer F.Cu) (tedit 6899B4A) (attr smd)
+            (pad 1 thru_hole rect (at 0.000 -0) (size 1.5 2) (drill 1.2) (layers *.Cu *.Mask))
+            (pad J1_2 smd rect (at 2.54 1) (size 1 1) (layers F.Cu F.Mask F.Paste))
+            (pad None np_thru_hole circle (at 5 1) (size 1 1) (drill 1) (layers *.Cu))
+            (model A_0.6.stp (at (xyz -0.5 0.25 0.01)) (scale (xyz 1 1 1)) (rotate (xyz -90 0 0))))";
+        let found = footprint(text).unwrap();
+        assert_eq!(found.library_id, "1710-A");
+        let pads: Vec<_> = found.pads.iter().map(|pad| (pad.number.as_str(), pad.layers.len(), pad.smd)).collect();
+        assert_eq!(pads, [("1", 2, false), ("J1_2", 1, true), ("", 2, false)]);
+        // `at` is in inches.
+        assert_eq!((found.models[0].path.as_str(), found.models[0].offset), ("A_0.6.stp", [-12.7, 6.35, 0.254]));
+    }
 
     #[test]
     fn loads_the_fixture_board() {

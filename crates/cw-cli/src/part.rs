@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use cw_build::Settings;
 use cw_kicad::installed::{self, Origin};
-use cw_parts::{Catalogue, Entry, Filter, Sort, easyeda, import, online};
+use cw_parts::{Catalogue, Entry, Filter, Sort, easyeda, import, online, sites};
 use serde_json::{Value, json};
 
 use crate::error::CliError;
@@ -16,6 +16,8 @@ pub enum PartCommand {
     Show { id: String },
     Online { text: String },
     Import { from: String, mine: bool },
+    /// Where else to look for a part.
+    Sites { text: String },
     /// The drawings of EasyEDA for a part by its number at LCSC.
     Fetch { lcsc: u64, mine: bool },
 }
@@ -28,13 +30,14 @@ impl PartCommand {
             Self::Online { .. } => "part online",
             Self::Import { .. } => "part import",
             Self::Fetch { .. } => "part fetch",
+            Self::Sites { .. } => "part sites",
         }
     }
 
     /// Reads the words after `part`.
     pub fn parse(words: &[&str]) -> Result<Self, String> {
         let [command, rest @ ..] = words else {
-            return Err("part needs search, show, online, import or fetch".to_string());
+            return Err("part needs search, show, online, sites, import or fetch".to_string());
         };
         let flag = match *command {
             "search" => "--footprints",
@@ -48,8 +51,9 @@ impl PartCommand {
         }
         let text = rest.join(" ");
         match (*command, rest.len()) {
-            ("search" | "online" | "show" | "import" | "fetch", 0) => Err(format!("part {command} needs to know what")),
+            ("search" | "online" | "sites" | "show" | "import" | "fetch", 0) => Err(format!("part {command} needs to know what")),
             ("search", _) => Ok(Self::Search { text, footprints: set }),
+            ("sites", _) => Ok(Self::Sites { text }),
             ("online", _) => Ok(Self::Online { text }),
             ("show", 1) => Ok(Self::Show { id: text }),
             ("import", 1) => Ok(Self::Import { from: text, mine: set }),
@@ -135,6 +139,10 @@ pub fn run(cwd: &Path, project: Option<&Path>, command: &PartCommand) -> Result<
             }
             Ok(json!({ "part": shown }))
         }
+        PartCommand::Sites { text } => {
+            let sites = sites::SITES.iter().map(|site| json!({ "name": site.name, "about": site.about, "page": site.page(text) }));
+            Ok(json!({ "sites": sites.collect::<Vec<_>>() }))
+        }
         PartCommand::Online { text } => {
             let offers = online::search(text).map_err(|error| CliError::new("network", error))?;
             let catalogue = Catalogue::current();
@@ -208,6 +216,7 @@ mod tests {
 
     #[test]
     fn the_words_of_a_search_need_no_quotes() {
+        assert_eq!(PartCommand::parse(&["sites", "lm358", "d"]).unwrap(), PartCommand::Sites { text: "lm358 d".into() });
         let search = PartCommand::parse(&["search", "dual", "opamp", "--footprints"]).unwrap();
         assert_eq!(search, PartCommand::Search { text: "dual opamp".into(), footprints: true });
         for bad in [&["search"][..], &["show", "a", "b"], &["buy", "x"], &["search", "--mine", "x"], &[]] {

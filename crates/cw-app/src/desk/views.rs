@@ -374,7 +374,7 @@ fn model(
             ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
             match view3d.error() {
                 _ if view3d.updating() && workbench.pcb.board.is_some() => {
-                    empty(ui, rect, "Building the 3D model", "This takes a second or two");
+                    empty(ui, rect, "Building the 3D model", "This takes a second or two, and longer for detailed parts");
                 }
                 Some(error) => empty(ui, rect, "No 3D model", error),
                 None => empty(ui, rect, "No board", "The 3D model follows the board"),

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use cw_core::schematic::Schematic;
 use cw_kicad::installed::{self, Origin};
@@ -11,6 +12,7 @@ use cw_parts::catalogue::Group;
 use cw_parts::easyeda::{self, Fetched};
 use cw_parts::import::Imported;
 use cw_parts::online::{self, Offer};
+use cw_parts::sites::{self, Site, Watch};
 use cw_parts::{Catalogue, Draft, Entry, Filter, Sort};
 use cw_pcb::Board;
 
@@ -378,9 +380,44 @@ pub struct Shelf {
     pub open: Option<String>,
     pub making: Option<Making>,
     pub import: Option<Import>,
+    /// What the user may be downloading from another site.
+    pub watch: Option<Watch>,
+    looked: Option<Instant>,
+    /// Downloads with parts that have come, to be imported or not.
+    pub arrived: Vec<PathBuf>,
 }
 
 impl Shelf {
+    /// Looks for `words` on another site: gives the page for the browser, and
+    /// from now on waits for what is downloaded there.
+    pub fn elsewhere(&mut self, site: &Site, words: &str) -> String {
+        self.watch = sites::downloads().map(Watch::new);
+        self.looked = None;
+        site.page(words)
+    }
+
+    /// Looks at the downloads, once a second.
+    fn receive(&mut self) {
+        let Some(watch) = &mut self.watch else { return };
+        if self.looked.is_some_and(|looked| looked.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let arrived = watch.look();
+        if watch.over() {
+            self.watch = None;
+        }
+        self.arrived.extend(arrived);
+    }
+
+    /// Imports the downloads that have come.
+    pub fn accept(&mut self, workbench: &Workbench) {
+        let paths = std::mem::take(&mut self.arrived);
+        // What was gone for is here.
+        self.watch = None;
+        self.bring(paths, workbench);
+    }
+
     /// Takes in what the other threads have done. Returns whether some are
     /// still at it.
     pub fn poll(&mut self, workbench: &mut Workbench) -> bool {
@@ -403,6 +440,7 @@ impl Shelf {
                 None => workbench.message = Some("There is no data sheet for this one".into()),
             }
         }
+        self.receive();
         if let Some((lcsc, fetched)) = done(&mut self.drawing) {
             match fetched {
                 Ok(fetched) => self.drawn(lcsc, fetched, workbench),

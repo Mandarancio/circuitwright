@@ -202,6 +202,21 @@ fn strings(text: &str) -> Vec<String> {
     found
 }
 
+/// The first string of an expression, or the word in its place: older files
+/// have no quotes where they can do without.
+fn first(text: &str) -> Option<String> {
+    strings(text).into_iter().next().or_else(|| {
+        let rest = text[1..].split_at(word(text).len()).1.trim_start();
+        let end = rest.find(|c: char| c.is_whitespace() || "()\"".contains(c))?;
+        (end > 0).then(|| rest[..end].to_owned())
+    })
+}
+
+/// A text without the line breaks and indents that some sites leave in it.
+fn on_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What a list shows of a symbol.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SymbolInfo {
@@ -242,7 +257,7 @@ pub fn index_symbols(library: &str, text: &str) -> Vec<SymbolInfo> {
                         "Reference" => info.reference = value,
                         "Footprint" => info.footprint = value,
                         "Datasheet" => info.datasheet = value,
-                        "Description" | "ki_description" => info.description = value,
+                        "Description" | "ki_description" => info.description = on_one_line(&value),
                         "ki_keywords" => info.keywords = value,
                         "ki_fp_filters" => {
                             info.filters = value.split_whitespace().map(str::to_owned).collect();
@@ -289,9 +304,11 @@ pub fn index_footprint(id: &str, text: &str) -> FootprintInfo {
     let mut pads: Vec<String> = Vec::new();
     for part in inside(text) {
         match word(part) {
-            "descr" => info.description = strings(part).into_iter().next().unwrap_or_default(),
-            "tags" => info.tags = strings(part).into_iter().next().unwrap_or_default(),
-            "pad" => pads.extend(strings(part).into_iter().next().filter(|n| !n.is_empty())),
+            "descr" => info.description = on_one_line(&first(part).unwrap_or_default()),
+            "tags" => info.tags = on_one_line(&first(part).unwrap_or_default()),
+            // A hole without copper is no pad, whatever it is called.
+            "pad" if part.contains(" np_thru_hole ") => {}
+            "pad" => pads.extend(first(part).filter(|n| !n.is_empty())),
             "model" => info.model = true,
             _ => {}
         }
@@ -584,6 +601,17 @@ mod tests {
             (symbol "AMP_1_2" (pin output line (at 5.08 0 180) (length 2.54) (name "~") (number "1"))))
         (symbol "AMP2" (extends "AMP") (property "Reference" "U") (property "Description" "Another"))
         (symbol "VDD" (power) (symbol "VDD_1_1" (pin power_in line (at 0 0 90) (length 0) (name "") (number "1")))))"#;
+
+    #[test]
+    fn the_files_of_part_sites_are_looked_at_too() {
+        let text = "(footprint A (layer F.Cu) (descr \"\") (tags Integrated)
+            (pad 1 smd rect (at 0 0)) (pad J_2 smd rect (at 1 0)) (pad J_2 smd rect (at 2 0))
+            (pad None np_thru_hole circle (at 3 0)) (pad \"\" np_thru_hole circle (at 4 0)))";
+        let found = index_footprint("X:A", text);
+        assert_eq!((found.pads, found.tags.as_str(), found.model), (2, "Integrated", false));
+        let text = "(kicad_symbol_lib (symbol \"A\" (property \"Description\" \"\\n    A   part\\n  \")))";
+        assert_eq!(index_symbols("X", text)[0].description, "A part");
+    }
 
     #[test]
     fn a_quick_look_tells_what_a_list_shows() {

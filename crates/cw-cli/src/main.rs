@@ -56,6 +56,8 @@ parts:
   part show <library:name>         its pins, data sheet and footprints
   part online <words>              look among the parts of JLCPCB and LCSC; the
                                    words are sent to jlcsearch.tscircuit.com
+  part sites <words>               the pages of SnapMagic, Ultra Librarian and
+                                   others for a part, to open in a browser
   part import <file|https://…> [--mine]
                                    copy KiCad symbols and footprints, or a .zip
                                    of them, to the project's folder library, or

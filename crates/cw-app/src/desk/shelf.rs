@@ -11,6 +11,7 @@ use cw_parts::easyeda::{self, CREDIT};
 use cw_parts::catalogue::{PROJECT, USER};
 use cw_parts::draft::{FAMILIES, Pin, as_name, pins_from};
 use cw_parts::online::Offer;
+use cw_parts::sites::SITES;
 use cw_parts::{Draft, Entry, Filter, Sort};
 use cw_pcb::Layer;
 use cw_view3d::Viewer;
@@ -86,6 +87,12 @@ pub fn show(ui: &mut Ui, shelf: &mut Shelf, look: &mut Look, workbench: &mut Wor
     let mut bar = child(ui, "search", top, Layout::left_to_right(Align::Center));
     search(&mut bar, shelf);
     let mut rest = rest.with_min_y(rest.top() + 4.0);
+    if shelf.watch.is_some() || !shelf.arrived.is_empty() {
+        let (line, below) = rest.split_top_bottom_at_y(rest.top() + 28.0);
+        let mut bar = child(ui, "arrivals", line, Layout::left_to_right(Align::Center));
+        arrivals(&mut bar, shelf, workbench);
+        rest = below.with_min_y(below.top() + 4.0);
+    }
     if !shelf.online {
         // On two lines where one is too short.
         let height = if wide { 26.0 } else { 54.0 };
@@ -304,6 +311,52 @@ fn row(ui: &mut Ui, rect: Rect, picked: bool, texts: [&str; 3], sense: Sense) ->
     response
 }
 
+/// What is being waited for from another site, or has come from there.
+fn arrivals(ui: &mut Ui, shelf: &mut Shelf, workbench: &Workbench) {
+    let name = |path: &std::path::PathBuf| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    match shelf.arrived.as_slice() {
+        [] => {
+            let Some(watch) = &shelf.watch else { return };
+            ui.spinner();
+            let label = egui::Label::new(RichText::new("Download the part for KiCad: it will be offered here").color(theme::FAINT));
+            ui.add(label.truncate()).on_hover_text(format!("Waiting for a file in {}", watch.folder.display()));
+            if ui.button("Stop").clicked() {
+                shelf.watch = None;
+            }
+        }
+        arrived => {
+            let told = match arrived {
+                [only] => format!("{} was downloaded", name(only)),
+                all => format!("{} parts were downloaded", all.len()),
+            };
+            let all = arrived.iter().map(name).collect::<Vec<_>>().join("\n");
+            ui.add_enabled_ui(shelf.import.is_none(), |ui| {
+                if ui.button("Import").on_hover_text("Into this project").clicked() {
+                    shelf.accept(workbench);
+                }
+            });
+            if ui.button("Leave it").clicked() {
+                shelf.arrived.clear();
+            }
+            ui.add(egui::Label::new(told).truncate()).on_hover_text(all);
+        }
+    }
+}
+
+/// The menu of the sites that may have a part that is not here.
+fn elsewhere(ui: &mut Ui, shelf: &mut Shelf, words: &str) {
+    ui.menu_button("Other sites", |ui| {
+        ui.weak("Opens in the browser; most ask for an account");
+        for site in &SITES {
+            if ui.button(site.name).on_hover_text(site.about).clicked() {
+                let page = shelf.elsewhere(site, words);
+                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+                ui.close();
+            }
+        }
+    });
+}
+
 /// What a line of text says when there is nothing to list.
 fn nothing(ui: &mut Ui, title: &str, hint: &str) {
     ui.add_space(ui.available_height() * 0.3);
@@ -311,6 +364,14 @@ fn nothing(ui: &mut Ui, title: &str, hint: &str) {
         ui.label(RichText::new(title).size(15.0));
         ui.add(egui::Label::new(RichText::new(hint).color(theme::FAINT)).wrap());
     });
+}
+
+/// [`elsewhere`] in the middle, under [`nothing`].
+fn seek(ui: &mut Ui, shelf: &mut Shelf, words: &str) {
+    if !words.trim().is_empty() {
+        ui.add_space(6.0);
+        ui.vertical_centered(|ui| elsewhere(ui, shelf, words));
+    }
 }
 
 fn entries(ui: &mut Ui, shelf: &mut Shelf) {
@@ -323,6 +384,8 @@ fn entries(ui: &mut Ui, shelf: &mut Shelf) {
             nothing(ui, "No libraries", "Install KiCad's libraries, or import a part");
         } else {
             nothing(ui, "Nothing like that", "Try fewer words or another category, look among the parts on sale, or make a new part");
+            let words = shelf.filter.text.clone();
+            seek(ui, shelf, &words);
         }
         return;
     }
@@ -400,6 +463,8 @@ fn offers(ui: &mut Ui, shelf: &mut Shelf) {
     };
     if offers.is_empty() {
         nothing(ui, "Nothing like that", "Try the beginning of the part number");
+        let words = shelf.wish.clone();
+        seek(ui, shelf, &words);
     }
     let mut show = None;
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -495,6 +560,9 @@ fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbe
                     shelf.making = Some(Making::new(draft));
                     shelf.large = false;
                 }
+                if entry.sort == Sort::Part {
+                    elsewhere(ui, shelf, entry.name());
+                }
                 let what = if entry.sort == Sort::Part { "pins" } else { "pads" };
                 ui.weak(format!("{} {what}", entry.pins));
             });
@@ -551,6 +619,7 @@ fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbe
                 if ui.button("Shop").on_hover_text(offer.page()).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(offer.page()));
                 }
+                elsewhere(ui, shelf, &offer.name);
             });
             if let Some(problem) = &shelf.undrawn {
                 ui.colored_label(theme::WARN, problem);

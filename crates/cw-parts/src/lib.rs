@@ -9,6 +9,7 @@ pub mod draft;
 pub mod easyeda;
 pub mod import;
 pub mod online;
+pub mod sites;
 
 pub use catalogue::{Catalogue, Entry, Filter, Sort};
 pub use draft::Draft;

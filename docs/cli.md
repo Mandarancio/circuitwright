@@ -54,6 +54,7 @@ circuitwright-cli part search soic-8 --footprints
 circuitwright-cli part show Timer:NE555P           # pins, data sheet, footprints that fit
 circuitwright-cli part online ldo 3.3v             # parts on sale, with symbol and footprint
 circuitwright-cli --project blinker part fetch C7593   # its drawings, from EasyEDA
+circuitwright-cli part sites LM358                 # pages of SnapMagic, Ultra Librarian, SamacSys, …
 circuitwright-cli --project blinker part import ~/Downloads/LIB_X.zip
 circuitwright-cli part import --mine https://github.com/a/b/blob/main/X.kicad_sym
 ```
@@ -67,6 +68,11 @@ circuitwright-cli part import --mine https://github.com/a/b/blob/main/X.kicad_sy
 - `import` takes `.kicad_sym` and `.kicad_mod` files, folders and `.zip`
   archives. Without `--mine` the parts go to the project. A symbol of the same
   library and name is replaced.
+- `sites` prints addresses and sends nothing. These sites want an account and
+  a browser: download the part there for KiCad, with its 3D model, and give the
+  `.zip` to `import`. That knows the archives of SnapMagic (SnapEDA), Ultra
+  Librarian and SamacSys: it names their libraries by the part, and gives the
+  3D model to a footprint that does not name it. Each site has its own terms.
 - `online` sends the words to jlcsearch.tscircuit.com, which lists the parts of
   JLCPCB and LCSC. `symbol` is what the libraries here have for the part, going
   by its number: compare its pins with the data sheet.

@@ -964,6 +964,35 @@ fn a_part_is_made_from_a_package_and_used() {
 /// Nothing of EasyEDA is fetched before its licence is accepted, and what is
 /// says whose it is.
 #[test]
+fn a_part_downloaded_from_another_site_is_offered_and_imported() {
+    let Some(mut window) = catalogue() else { return };
+    let folder = std::env::temp_dir().join(format!("cw-arrive-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).unwrap();
+    window.desk.shelf.watch = Some(cw_parts::sites::Watch::new(folder.clone()));
+    window.frame(vec![]);
+    window.find("it will be offered here");
+    let part = r#"(footprint "Odd" (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))"#;
+    std::fs::write(folder.join("Odd.kicad_mod"), part).unwrap();
+    for _ in 0..200 {
+        if !window.desk.shelf.arrived.is_empty() {
+            break;
+        }
+        window.frame(vec![]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    window.frame(vec![]);
+    window.find("Odd.kicad_mod was downloaded");
+    let library = window.desk.workbench.root.join("library/footprints/Odd.pretty/Odd.kicad_mod");
+    assert!(!library.exists(), "only when the user says so");
+    let button = window.find("Import");
+    window.tap(button);
+    window.settle();
+    assert!(library.is_file());
+    assert!(window.desk.shelf.arrived.is_empty() && window.desk.shelf.watch.is_none());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn the_drawings_of_easyeda_need_their_licence() {
     let Some(mut window) = catalogue() else { return };
     let offer = cw_parts::online::Offer { name: "NE555DR".into(), package: "SOIC-8".into(), lcsc: 7593, ..Default::default() };

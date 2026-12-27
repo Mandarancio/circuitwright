@@ -131,6 +131,97 @@ fn add(name: &str, folder: &str, bytes: Vec<u8>, files: &mut Vec<File>) -> Resul
     Ok(())
 }
 
+/// Whether a file is a symbol or a footprint, or an archive with one.
+pub fn holds_parts(path: &Path) -> bool {
+    let part = |name: &str| ["kicad_sym", "kicad_mod"].contains(&ending(name).as_str());
+    if part(&path.to_string_lossy()) {
+        return true;
+    }
+    let Some(archive) = std::fs::File::open(path).ok().and_then(|file| zip::ZipArchive::new(file).ok()) else {
+        return false;
+    };
+    archive.file_names().any(part)
+}
+
+/// The name of an archive or a file without what a site or a browser put
+/// around that of the part: `LIB_`, `ul_`, ` (1)`.
+fn plain_name(name: &str) -> &str {
+    let name = ["LIB_", "ul_"].iter().find_map(|start| name.strip_prefix(start)).unwrap_or(name);
+    let again = name.strip_suffix(')').and_then(|name| name.rsplit_once('('));
+    match again {
+        Some((name, count)) if !name.is_empty() && count.bytes().all(|c| c.is_ascii_digit()) => name.trim_end(),
+        _ => name,
+    }
+}
+
+/// Whether a library's name says nothing of what is in it. Ultra Librarian
+/// calls its symbols by the time, `2025-08-13_07-12-25`, and all its
+/// footprints `footprints`.
+fn says_nothing(name: &str) -> bool {
+    let time = name.len() == 19 && name.bytes().all(|c| c.is_ascii_digit() || b"-_".contains(&c)) && name.contains('_');
+    let usual = ["footprints", "symbols", "exports", "export", "kicad", "library", "download", "footprint", "symbol"];
+    time || usual.contains(&name.to_lowercase().as_str())
+}
+
+/// Whether a STEP model has its height along y, as SnapEDA's have, and not
+/// along z: which of the two is more over `footprint` and less below the
+/// board.
+fn lies(step: &[u8], footprint: &str) -> bool {
+    let mut model = Extent::default();
+    let text = String::from_utf8_lossy(step);
+    for point in text.split("CARTESIAN_POINT").skip(1) {
+        // `('name',(1.0,2.0,3.0))`
+        let numbers = point.split_once(',').and_then(|(_, rest)| rest.split_once('(')).and_then(|(_, rest)| rest.split_once(')'));
+        let numbers: Vec<f64> = numbers.map_or(Vec::new(), |(n, _)| n.split(',').filter_map(|n| n.trim().parse().ok()).collect());
+        if let [x, y, z] = numbers[..] {
+            // What is a metre away is a direction or a mistake.
+            if [x, y, z].iter().all(|n| n.abs() < 1000.0) {
+                model.add([x, y, z]);
+            }
+        }
+    }
+    let mut drawn = Extent::default();
+    for start in ["(at ", "(start ", "(end "] {
+        for point in footprint.split(start).skip(1) {
+            let mut numbers = point.split([' ', ')']).filter_map(|n| n.parse::<f64>().ok());
+            if let (Some(x), Some(y)) = (numbers.next(), numbers.next()) {
+                // The y of a footprint goes down.
+                drawn.add([x, -y, 0.0]);
+            }
+        }
+    }
+    let (Some(model), Some(drawn)) = (model.0, drawn.0) else { return false };
+    let apart = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs();
+    let [_, y, z] = model;
+    let stands = apart(y, drawn[1]) + (-z[0]).max(0.0);
+    let lies = apart([-z[1], -z[0]], drawn[1]) + (-y[0]).max(0.0);
+    lies < stands
+}
+
+/// The least and the most along each axis.
+#[derive(Default)]
+struct Extent(Option<[[f64; 2]; 3]>);
+
+impl Extent {
+    fn add(&mut self, point: [f64; 3]) {
+        let all = self.0.get_or_insert(point.map(|n| [n, n]));
+        for (range, n) in all.iter_mut().zip(point) {
+            *range = [range[0].min(n), range[1].max(n)];
+        }
+    }
+}
+
+/// `footprint` with the 3D model in the file `name`.
+fn with_model(footprint: &str, name: &str, lies: bool) -> String {
+    let turn = if lies { -90 } else { 0 };
+    let end = footprint.trim_end();
+    let Some(inner) = end.strip_suffix(')') else { return footprint.into() };
+    let name = name.replace(['"', '\\'], "_");
+    format!(
+        "{inner}  (model \"{name}\"\n    (offset (xyz 0 0 0))\n    (scale (xyz 1 1 1))\n    (rotate (xyz {turn} 0 0))\n  )\n)\n"
+    )
+}
+
 fn stem(name: &str) -> String {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_string()
 }
@@ -144,7 +235,7 @@ fn library_name(name: &str) -> String {
 }
 
 pub(crate) fn keep(files: Vec<File>, called: &str, into: &Path) -> Result<Imported, String> {
-    let called = library_name(called);
+    let called = library_name(plain_name(called));
     let mut done = Imported::default();
     let text = |file: &File| {
         String::from_utf8(file.bytes.clone()).map_err(|_| format!("{} is no text", file.name))
@@ -152,6 +243,7 @@ pub(crate) fn keep(files: Vec<File>, called: &str, into: &Path) -> Result<Import
     // All is looked at before anything is written.
     let mut footprints: Vec<(String, String, String)> = Vec::new();
     let mut symbols: Vec<(String, String)> = Vec::new();
+    let models: Vec<&File> = files.iter().filter(|file| MODELS.contains(&ending(&file.name).as_str())).collect();
     for file in &files {
         match ending(&file.name).as_str() {
             "kicad_mod" => {
@@ -166,13 +258,30 @@ pub(crate) fn keep(files: Vec<File>, called: &str, into: &Path) -> Result<Import
                     None => text,
                 };
                 let library = file.folder.strip_suffix(".pretty").map_or(called.clone(), library_name);
+                // The only model that came along is of the footprint, also
+                // when that does not name it.
+                let text = match &models[..] {
+                    [model] if !text.contains("(model") => {
+                        let step = ["step", "stp"].contains(&ending(&model.name).as_str());
+                        with_model(&text, &model.name, step && lies(&model.bytes, &text))
+                    }
+                    _ => text,
+                };
                 footprints.push((library, stem(&file.name).replace(':', "_"), text));
             }
             "kicad_sym" => {
                 let text = text(file)?;
-                let library = library_name(&stem(&file.name));
-                if installed::index_symbols(&library, &text).is_empty() {
+                let mut library = library_name(plain_name(&stem(&file.name)));
+                let found = installed::index_symbols(&library, &text);
+                if found.is_empty() {
                     return Err(format!("{} has no symbols", file.name));
+                }
+                if says_nothing(&library) {
+                    library = match found.as_slice() {
+                        [only] => library_name(only.id.split_once(':').map_or("", |id| id.1)),
+                        _ if says_nothing(&called) => "Imported".into(),
+                        _ => called.clone(),
+                    };
                 }
                 symbols.push((library, text));
             }
@@ -180,7 +289,17 @@ pub(crate) fn keep(files: Vec<File>, called: &str, into: &Path) -> Result<Import
         }
     }
     if footprints.is_empty() && symbols.is_empty() {
-        return Err("There is no KiCad symbol or footprint in it".into());
+        return Err(match models.is_empty() {
+            true => "There is no KiCad symbol or footprint in it".into(),
+            false => "There is only a 3D model in it, and no KiCad symbol or footprint. Choose KiCad where you download it".into(),
+        });
+    }
+    for (library, ..) in footprints.iter_mut().filter(|(library, ..)| says_nothing(library)) {
+        *library = match symbols.first() {
+            Some((of_symbols, _)) => of_symbols.clone(),
+            None if says_nothing(&called) => "Imported".into(),
+            None => called.clone(),
+        };
     }
     let write = |path: PathBuf, bytes: &[u8]| {
         let folder = path.parent().unwrap_or(into);
@@ -217,7 +336,7 @@ pub(crate) fn keep(files: Vec<File>, called: &str, into: &Path) -> Result<Import
         write(path, text.as_bytes())?;
         done.parts.extend(found.into_iter().map(|info| info.id));
     }
-    for file in files.iter().filter(|file| MODELS.contains(&ending(&file.name).as_str())) {
+    for file in models {
         write(into.join("models").join(&file.name), &file.bytes)?;
         done.models += 1;
     }
@@ -274,15 +393,64 @@ mod tests {
         let into = scratch.0.join(installed::PROJECT_FOLDER);
         let done = import_bytes("LIB_ACME1.zip", archive, &into).unwrap();
         assert_eq!(done.parts, ["ACME1:ACME1"]);
-        assert_eq!(done.footprints, ["LIB_ACME1:ACME1_FP"]);
+        assert_eq!(done.footprints, ["ACME1:ACME1_FP"]);
         assert_eq!(done.told(), "1 part, 1 footprint, 1 3D model");
         installed::use_project(&scratch.0);
         let found = installed::symbol("ACME1:ACME1").unwrap();
-        assert_eq!(found.info.footprint, "LIB_ACME1:ACME1_FP");
-        let footprint = cw_pcb::library::footprint("LIB_ACME1:ACME1_FP").unwrap();
+        assert_eq!(found.info.footprint, "ACME1:ACME1_FP");
+        let footprint = cw_pcb::library::footprint("ACME1:ACME1_FP").unwrap();
         assert_eq!(footprint.pads.len(), 2);
         let model = Path::new(&footprint.models[0].path);
         assert!(model.is_absolute() && model.is_file(), "{model:?}");
+    }
+
+    /// A part's footprint without a model, 6 by 30, its length along y.
+    const BARE: &str = r#"(footprint "ACME1_FP" (layer "F.Cu") (fp_line (start -3 -15) (end 3 15) (layer "F.SilkS"))
+        (pad "1" smd rect (at 0 -14) (size 1 1) (layers "F.Cu")) (pad "2" smd rect (at 0 14) (size 1 1) (layers "F.Cu")))
+"#;
+
+    /// Two corners of a body.
+    fn step(from: [f64; 3], to: [f64; 3]) -> String {
+        let point = |[x, y, z]: [f64; 3]| format!("#1 = CARTESIAN_POINT ( 'NONE', ( {x:?}, {y:?}, {z:?} ) ) ;\n");
+        format!("ISO-10303-21;\n{}{}", point(from), point(to))
+    }
+
+    #[test]
+    fn a_model_that_no_footprint_names_is_that_of_the_only_one() {
+        for (from, to, turn) in [
+            // SnapEDA's have their height along y.
+            ([-3.0, -1.0, -15.0], [3.0, 8.0, 15.0], -90.0),
+            ([-3.0, -15.0, -1.0], [3.0, 15.0, 8.0], 0.0),
+        ] {
+            let scratch = Scratch::new();
+            let model = step(from, to);
+            let files = [("ACME1.kicad_sym", SYMBOL), ("ACME1_FP.kicad_mod", BARE), ("ACME1.step", model.as_str())];
+            let into = scratch.0.join(installed::PROJECT_FOLDER);
+            let library = format!("Snap{}", uuid::Uuid::new_v4());
+            import_bytes(&format!("{library}.zip"), zipped(&files), &into).unwrap();
+            installed::use_project(&scratch.0);
+            let footprint = cw_pcb::library::footprint(&format!("{library}:ACME1_FP")).unwrap();
+            assert_eq!((footprint.pads.len(), footprint.models.len()), (2, 1));
+            assert_eq!(footprint.models[0].rotate, [turn, 0.0, 0.0]);
+            assert!(Path::new(&footprint.models[0].path).is_file());
+        }
+    }
+
+    #[test]
+    fn the_libraries_of_ultra_librarian_are_called_by_the_part() {
+        let scratch = Scratch::new();
+        let archive = zipped(&[
+            ("KiCADv6/2025-08-13_07-12-25.kicad_sym", SYMBOL),
+            ("KiCADv6/footprints.pretty/ACME1_FP.kicad_mod", BARE),
+        ]);
+        let done = import_bytes("exports (1).zip", archive, &scratch.0).unwrap();
+        assert_eq!((done.parts, done.footprints), (vec!["ACME1:ACME1".into()], vec!["ACME1:ACME1_FP".to_string()]));
+        // Without a symbol, by the archive.
+        let archive = zipped(&[("KiCADv6/footprints.pretty/ACME1_FP.kicad_mod", BARE)]);
+        let done = import_bytes("ul_ACME1(2).zip", archive, &scratch.0).unwrap();
+        assert_eq!(done.footprints, ["ACME1:ACME1_FP"]);
+        let error = import_bytes("a.zip", zipped(&[("a.stp", "ISO")]), &scratch.0).unwrap_err();
+        assert!(error.contains("only a 3D model"), "{error}");
     }
 
     #[test]
