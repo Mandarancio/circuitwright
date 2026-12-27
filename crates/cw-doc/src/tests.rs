@@ -9,7 +9,8 @@
 
 use cw_core::oppoint::OpPoint;
 use cw_core::schematic::{Schematic, SymbolInstance};
-use cw_lang::ast::{Check, Comparison, TestKind, Tolerance};
+use cw_lang::Span;
+use cw_lang::ast::{Check, Comparison, Document, Item, TestBlock, TestKind, Tolerance};
 
 use crate::lower::Lowered;
 
@@ -48,15 +49,32 @@ pub fn run(lowered: &Lowered, op: Option<&OpPoint>) -> Vec<Outcome> {
                 Ok(got) => verdict(got, check),
                 Err(reason) => TestResult::Skipped(reason),
             };
-            // One check needs no name beside the test's.
-            let name = match test.checks.len() {
-                1 => test.name.clone(),
-                _ => format!("{}: {} {}", test.name, word(check.kind), check.target),
-            };
-            outcomes.push(Outcome { name, result });
+            outcomes.push(Outcome { name: name(test, check), result });
         }
     }
     outcomes
+}
+
+/// What the outcome of a check goes by. One check needs no name beside the
+/// test's.
+fn name(test: &TestBlock, check: &Check) -> String {
+    match test.checks.len() {
+        1 => test.name.clone(),
+        _ => format!("{}: {} {}", test.name, word(check.kind), check.target),
+    }
+}
+
+/// Where the check is written whose outcome is number `index` and goes by
+/// `called`. The code may have changed since the tests ran, so this looks in
+/// the code as it is: `None` when no check goes by that name now.
+pub fn place(document: &Document, index: usize, called: &str) -> Option<Span> {
+    let tests = document.items.iter().filter_map(|item| match item {
+        Item::Test(test) => Some(test),
+        _ => None,
+    });
+    let checks = tests.flat_map(|test| test.checks.iter().map(move |check| (test, check)));
+    let alike = checks.enumerate().filter(|(_, (test, check))| name(test, check) == called);
+    alike.min_by_key(|(at, _)| at.abs_diff(index)).map(|(_, (_, check))| check.span)
 }
 
 fn word(kind: TestKind) -> &'static str {
@@ -266,5 +284,22 @@ mod tests {
         let (doc, diags, _lm) = cw_lang::parse("test \"t\" { node N = 1 }\n");
         assert!(diags.is_empty(), "{diags:?}");
         assert!(matches!(doc.items[0], ast::Item::Test(_)));
+    }
+
+    #[test]
+    fn an_outcome_is_found_in_code_that_has_changed() {
+        let code = "test \"a\" {\n    value R1 = 1k\n    value R1 = 1k\n}\ntest \"b\" {\n    value R2 = 1k\n}\n";
+        let at = |code: &str, index, called| {
+            let (document, problems, _) = cw_lang::parse(code);
+            assert!(problems.is_empty(), "{problems:?}");
+            let line = |span: Span| code[..span.start].lines().count();
+            place(&document, index, called).map(line)
+        };
+        // Of two of one name, the one that is where it was.
+        assert_eq!(at(code, 0, "a: value R1"), Some(2));
+        assert_eq!(at(code, 1, "a: value R1"), Some(3));
+        assert_eq!(at(code, 2, "b"), Some(6));
+        assert_eq!(at(&format!("# new\n\n{code}"), 2, "b"), Some(8));
+        assert_eq!(at(code, 2, "c"), None);
     }
 }

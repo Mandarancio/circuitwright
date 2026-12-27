@@ -323,6 +323,45 @@ fn place_of(window: &mut Window, view: View, part: &str) -> Pos2 {
 }
 
 #[test]
+fn a_click_on_a_name_ties_its_net_together() {
+    let mut window = Window::open();
+    // Two supplies' signs, far enough apart for each to be on its own.
+    let code = "VCC = 5V\nR1, R2 = 1k\nVCC -- (R1.1, R2.1)\nGND -- (R1.2, R2.2)\n";
+    window.desk.workbench.set_buffer(code.into());
+    window.frame(vec![]);
+    let sheet = window.desk.workbench.schematic.clone().unwrap();
+    let sign = sheet.items.iter().find_map(|item| match item {
+        cw_core::schematic::Item::Label(label) if label.text == "GND" => Some(label.uuid),
+        _ => None,
+    });
+    let workbench = &mut window.desk.workbench;
+    let net = workbench.net_of(&sign.unwrap()).unwrap();
+    assert_eq!(net, "GND");
+    // Anywhere on the sheet that is of a net.
+    let rect = window.area(View::Schematic).1;
+    let body = rect.with_min_y(rect.top() + HEADER);
+    let places = (0..60 * 60).map(|n| vec2((n % 60) as f32 / 60.0, (n / 60) as f32 / 60.0));
+    for place in places {
+        let at = body.lerp_inside(place);
+        window.drag(at, at);
+        window.time += 1.0;
+        if window.desk.workbench.selected_net.is_some() {
+            break;
+        }
+    }
+    let workbench = &mut window.desk.workbench;
+    let net = workbench.selected_net.clone().expect("a net is clicked");
+    assert!(workbench.selected.is_none() && workbench.lit().nets.contains(&net));
+    // A part picked next lets go of it.
+    workbench.select(Some("R1".into()));
+    assert!(workbench.selected_net.is_none() && workbench.lit().nets.is_empty());
+    // So does moving on in the code.
+    workbench.select_net(net);
+    workbench.cursor_at(3, true);
+    assert!(workbench.selected_net.is_none());
+}
+
+#[test]
 fn a_double_click_on_a_part_goes_to_its_code_to_write() {
     for view in [View::Schematic, View::Pcb] {
         let mut window = Window::open();
@@ -355,6 +394,44 @@ fn a_double_click_brings_the_editor_when_it_is_not_there() {
     }
     typed(&mut window, "x");
     assert!(window.desk.workbench.buffer.contains("\nxR1 = res"));
+}
+
+/// The outcomes of tests as a run leaves them.
+fn outcomes(names: &[&str]) -> Vec<cw_doc::Outcome> {
+    let result = cw_doc::TestResult::Pass(1.0);
+    names.iter().map(|name| cw_doc::Outcome { name: name.to_string(), result: result.clone() }).collect()
+}
+
+#[test]
+fn a_click_on_a_test_goes_to_its_check_in_the_code() {
+    let window = Window::open();
+    let main = "import \"bench.ecl\"\nR1 = 1k\n";
+    let bench = "test \"first\" {\n    value R1 = 1k\n}\ntest \"two\" {\n    value R1 = 1k\n    value R1 < 2k\n}\n";
+    std::fs::write(window.dir.join("bench.ecl"), bench).unwrap();
+    std::fs::write(window.dir.join("main.ecl"), main).unwrap();
+    let mut window = Window::on(window.dir.clone());
+    window.desk.layout = Layout::single(View::Tests);
+    let sim = &mut window.desk.workbench.sim;
+    (sim.ran, sim.outcomes) = (true, outcomes(&["first", "two: value R1", "two: value R1", "gone"]));
+    window.desk.workbench.simulated = window.desk.workbench.sources.clone();
+    window.settle();
+
+    // One that is no longer there leaves everything as it is.
+    let place = window.find("gone");
+    window.tap(place);
+    window.settle();
+    assert!(window.desk.workbench.open_file.as_ref().unwrap().ends_with("main.ecl"));
+    assert!(window.desk.workbench.message.as_ref().unwrap().contains("gone"));
+
+    // In another file, and with no editor in sight.
+    let place = window.find("first");
+    window.tap(place);
+    window.settle();
+    assert!(window.desk.workbench.open_file.as_ref().unwrap().ends_with("bench.ecl"));
+    assert!(!window.desk.workbench.sim.outdated, "the code is the same");
+    typed(&mut window, "#");
+    assert!(window.desk.workbench.sim.outdated);
+    assert!(window.desk.workbench.buffer.contains("test \"first\" {\n    #value R1 = 1k\n}"));
 }
 
 #[test]

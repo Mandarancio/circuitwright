@@ -49,8 +49,8 @@ pub struct Netlist {
 /// One connected group of items and pins.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Net {
-    /// The items whose endpoints lie in the net: wire UUIDs and junction
-    /// UUIDs, in document order.
+    /// The items whose endpoints lie in the net: the UUIDs of wires and
+    /// junctions, in document order, and then those of labels.
     pub items: Vec<Uuid>,
     /// The symbol pins in the net, as `(symbol, pin number)` pairs in
     /// document order.
@@ -129,13 +129,15 @@ pub struct UnconnectedPin {
 /// junction; a wire endpoint joins the net when it equals another wire's
 /// endpoint, a junction, or lies on another wire's segment — a wire ending
 /// on another wire is the same net, and its junction is drawn by the editor.
-/// Wires that only cross stay in different nets.
+/// Wires that only cross stay in different nets. Labels of one name join what
+/// they are on.
 ///
 /// Sub-sheets are skipped: use [`resolve_flattened`] for a hierarchy.
 pub fn resolve(document: &Schematic, library: &[LibSymbol]) -> Netlist {
     let mut union = UnionFind::new();
     let mut nodes: BTreeMap<Key, Uuid> = BTreeMap::new();
     join_document(&mut union, &mut nodes, document, library);
+    merge_labels(&mut union, &mut nodes, document);
     collect(document, library, &union, &nodes)
 }
 
@@ -159,7 +161,7 @@ pub fn resolve_flattened(
     let mut nodes: BTreeMap<Key, Uuid> = BTreeMap::new();
     join_document(&mut union, &mut nodes, &flattened, &merged);
     bridge_sheet_pins(&mut union, &mut nodes, &bridges);
-    merge_global_labels(&mut union, &mut nodes, &flattened);
+    merge_labels(&mut union, &mut nodes, &flattened);
     Ok(collect(&flattened, &merged, &union, &nodes))
 }
 
@@ -315,25 +317,27 @@ fn bridge_sheet_pins(union: &mut UnionFind, nodes: &mut BTreeMap<Key, Uuid>, bri
     }
 }
 
-/// Unions the nets the global and power labels name: KiCad treats a global
-/// or power label as a global net, so every label of the same text joins
-/// into one net across the whole flattened document.
-fn merge_global_labels(union: &mut UnionFind, nodes: &mut BTreeMap<Key, Uuid>, document: &Schematic) {
-    let mut by_text: BTreeMap<&str, Uuid> = BTreeMap::new();
+/// Unions the nets that labels give one name, as KiCad does: a global or
+/// power label names a net of the whole design, and a local one a net of its
+/// own sheet.
+fn merge_labels(union: &mut UnionFind, nodes: &mut BTreeMap<Key, Uuid>, document: &Schematic) {
+    let mut by_text: BTreeMap<(Option<&str>, &str), Uuid> = BTreeMap::new();
     for item in &document.items {
         let Item::Label(label) = item else {
             continue;
         };
-        if !matches!(label.kind, LabelKind::Global | LabelKind::Power) {
-            continue;
-        }
+        let scope = match label.kind {
+            LabelKind::Global | LabelKind::Power => None,
+            LabelKind::Local => Some(label.scope.as_str()),
+            LabelKind::Hierarchical => continue,
+        };
         let Some(&node) = nodes.get(&key_of(label.at)) else {
             continue;
         };
-        match by_text.get(label.text.as_str()) {
+        match by_text.get(&(scope, label.text.as_str())) {
             Some(&first) => union.union(first, node),
             None => {
-                by_text.insert(label.text.as_str(), node);
+                by_text.insert((scope, label.text.as_str()), node);
             }
         }
     }
@@ -625,6 +629,8 @@ fn collect(
         } else {
             name
         };
+        let labels = labels_of.get(&root).into_iter().flatten();
+        net.items.extend(labels.map(|label| label.uuid));
     }
 
     Netlist {
@@ -1034,6 +1040,30 @@ mod tests {
         assert_eq!(list.nets.len(), 1);
         assert_eq!((list.nets[0].name.as_str(), list.nets[0].pins.len()), ("OUT", 1));
         assert_eq!(list.unconnected.len(), 1);
+    }
+
+    #[test]
+    fn labels_of_one_name_join_what_they_are_on() {
+        for (kind, other) in [
+            (LabelKind::Local, LabelKind::Local),
+            (LabelKind::Global, LabelKind::Global),
+            (LabelKind::Global, LabelKind::Power),
+        ] {
+            let mut document = Schematic::new("test");
+            document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+            document.items.push(wire(vec![at(0.0, 50.0), at(5.08, 50.0)]));
+            document.items.push(label(kind, "BUS", at(5.08, 0.0)));
+            assert_eq!(resolve(&document, &[]).nets.len(), 2, "{kind:?}");
+            document.items.push(label(other, "BUS", at(5.08, 50.0)));
+            assert_eq!(resolve(&document, &[]).nets.len(), 1, "{kind:?} and {other:?}");
+        }
+        // A local name is not a global one.
+        let mut document = Schematic::new("test");
+        document.items.push(wire(vec![at(0.0, 0.0), at(5.08, 0.0)]));
+        document.items.push(wire(vec![at(0.0, 50.0), at(5.08, 50.0)]));
+        document.items.push(label(LabelKind::Local, "BUS", at(5.08, 0.0)));
+        document.items.push(label(LabelKind::Global, "BUS", at(5.08, 50.0)));
+        assert_eq!(resolve(&document, &[]).nets.len(), 2);
     }
 
     #[test]

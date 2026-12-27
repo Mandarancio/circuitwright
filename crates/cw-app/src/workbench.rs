@@ -79,10 +79,14 @@ struct Draft {
 }
 
 /// A file the document was made from.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Source {
     pub path: PathBuf,
     pub text: String,
+}
+
+fn net_of(netlist: &cw_netlist::Netlist, uuid: &Uuid) -> Option<String> {
+    netlist.nets.iter().find(|net| net.items.contains(uuid)).map(|net| net.name.clone())
 }
 
 /// A part of the circuit on a sheet of its own.
@@ -94,6 +98,11 @@ pub struct PartSheet {
 }
 
 impl PartSheet {
+    /// The net that a wire, a junction or a name is of.
+    pub fn net_of(&self, uuid: &Uuid) -> Option<String> {
+        net_of(&self.netlist, uuid)
+    }
+
     /// The reference of symbol `uuid`.
     pub fn reference_of(&self, uuid: &Uuid) -> Option<String> {
         let symbol = self.netlist.symbols.iter().find(|symbol| symbol.uuid == *uuid);
@@ -142,6 +151,10 @@ pub struct Workbench {
     /// Where in the buffer, in bytes, the editor should put the cursor and
     /// show it, without asking for the keyboard.
     pub pending_show: Option<usize>,
+    /// The net picked in the schematic, by its name in the netlist.
+    pub selected_net: Option<String>,
+    /// The code that the last simulation was of.
+    pub simulated: Vec<Source>,
     /// Where in the buffer, in bytes, the editor should put the cursor
     /// for the user to go on there.
     pub pending_cursor: Option<usize>,
@@ -190,6 +203,8 @@ impl Workbench {
             line_map: lang::span::LineMap::new(""),
             sources: Vec::new(),
             pending_show: None,
+            simulated: Vec::new(),
+            selected_net: None,
             pending_cursor: None,
             names: None,
             selected: None,
@@ -303,6 +318,22 @@ impl Workbench {
         self.pending_show = Some(span.start.min(self.buffer.len()));
     }
 
+    /// Puts the cursor on the check whose outcome is number `index`. Returns
+    /// whether it is still in the code.
+    pub fn go_to_test(&mut self, index: usize) -> bool {
+        let Some(outcome) = self.sim.outcomes.get(index) else { return false };
+        let Some(span) = self
+            .document
+            .as_ref()
+            .and_then(|document| cw_doc::tests::place(document, index, &outcome.name)) else {
+            self.message = Some(format!("“{}” is no longer in the code", outcome.name));
+            return false;
+        };
+        self.go_to(span);
+        self.pending_cursor = self.pending_show.take();
+        true
+    }
+
     /// Parses the project with the buffer in it and brings the views up to
     /// date. An unsound one only updates the diagnostics.
     pub fn refresh(&mut self) {
@@ -353,7 +384,8 @@ impl Workbench {
         self.sections = lowered.sections;
         self.sheets.clear();
         self.nets = Some((lowered.netlist, lowered.meanings));
-        self.sim.outdated = true;
+        // Another file of the same code may just have been opened.
+        self.sim.outdated = self.sources.is_empty() || self.simulated != self.sources;
         match lowered.board {
             Some(board) => {
                 let file = self.sources.first().map(|entry| cw_build::routes::file(&entry.path));
@@ -480,6 +512,7 @@ impl Workbench {
             self.schematic = None;
             self.drawing = None;
             self.selected = None;
+            self.selected_net = None;
             self.nets = None;
             self.set_board(None, None);
         }
@@ -962,7 +995,22 @@ impl Workbench {
             self.go_to(span);
         }
         self.selected = reference;
+        self.selected_net = None;
         // Until the cursor is there.
+        self.focus = Default::default();
+        self.light();
+    }
+
+    /// The net that a wire, a junction or a name on the whole sheet is of.
+    pub fn net_of(&self, uuid: &Uuid) -> Option<String> {
+        self.nets.as_ref().and_then(|(netlist, _)| net_of(netlist, uuid))
+    }
+
+    /// Points out a net, by its name in the netlist, with lines between the
+    /// pieces that only their names join.
+    pub fn select_net(&mut self, name: String) {
+        self.selected = None;
+        self.selected_net = Some(name);
         self.focus = Default::default();
         self.light();
     }
@@ -1007,7 +1055,15 @@ impl Workbench {
 
     /// What the views point out, on the sheet of a part of the circuit.
     pub fn lit_on(&self, sheet: &PartSheet) -> Highlight {
-        Highlight::new(&self.focus, self.selected.as_deref(), &sheet.schematic, &sheet.netlist)
+        self.highlight(&sheet.netlist)
+    }
+
+    fn highlight(&self, netlist: &cw_netlist::Netlist) -> Highlight {
+        let part = self.selected.as_deref();
+        match &self.selected_net {
+            Some(net) => Highlight::with_net(&self.focus, part, net, netlist),
+            None => Highlight::new(&self.focus, part, netlist),
+        }
     }
 
     // ----- what the views point out -----------------------------------------
@@ -1032,6 +1088,9 @@ impl Workbench {
             self.selected = None;
             self.light();
         }
+        if by_hand && self.selected_net.take().is_some() {
+            self.light();
+        }
     }
 
     /// Finds what is at the cursor.
@@ -1053,10 +1112,8 @@ impl Workbench {
     }
 
     fn light(&mut self) {
-        let sheet = self.schematic.as_ref().zip(self.nets.as_ref());
-        let lit = sheet.map(|(schematic, (netlist, _))| {
-            Highlight::new(&self.focus, self.selected.as_deref(), schematic, netlist)
-        });
+        let nets = self.schematic.as_ref().and(self.nets.as_ref());
+        let lit = nets.map(|(netlist, _)| self.highlight(netlist));
         self.lit = lit.unwrap_or_default();
     }
 
@@ -1130,6 +1187,7 @@ impl Workbench {
         };
         self.message = None;
         self.sim.start(lowered, crate::sim::analyses_of(document), settings);
+        self.simulated = self.sources.clone();
     }
 }
 

@@ -431,8 +431,13 @@ fn schematic(
             lit: &workbench.lit_on(&sheet),
         };
         if let Some(Click { on, twice }) = canvas::show(ui, rect, &scene, &mut state.schematic) {
-            let on = on.and_then(|uuid| sheet.reference_of(&uuid));
-            pick(workbench, Click { on, twice }, commands);
+            match on.and_then(|uuid| sheet.net_of(&uuid)) {
+                Some(net) => workbench.select_net(net),
+                None => {
+                    let on = on.and_then(|uuid| sheet.reference_of(&uuid));
+                    pick(workbench, Click { on, twice }, commands);
+                }
+            }
         }
         if workbench.outdated() {
             note(ui, rect, OLDER, theme::WARN);
@@ -448,8 +453,13 @@ fn schematic(
     };
     let clicked = canvas::show(ui, rect, &scene, &mut state.schematic);
     if let Some(Click { on, twice }) = clicked {
-        let on = on.and_then(|uuid| workbench.reference_of(&uuid));
-        pick(workbench, Click { on, twice }, commands);
+        match on.and_then(|uuid| workbench.net_of(&uuid)) {
+            Some(net) => workbench.select_net(net),
+            None => {
+                let on = on.and_then(|uuid| workbench.reference_of(&uuid));
+                pick(workbench, Click { on, twice }, commands);
+            }
+        }
     }
     if workbench.outdated() {
         note(ui, rect, OLDER, theme::WARN);
@@ -559,6 +569,7 @@ fn results(ui: &mut Ui, rect: Rect, view: View, context: &mut Context) {
         return;
     }
     let mut picked = None;
+    let mut test = None;
     padded(ui, |ui| {
         if let Some(error) = &workbench.sim.error {
             ui.colored_label(theme::BAD, error);
@@ -587,11 +598,14 @@ fn results(ui: &mut Ui, rect: Rect, view: View, context: &mut Context) {
             _ if workbench.sim.outcomes.is_empty() => {
                 ui.weak("The code has no test blocks.");
             }
-            _ => sim::tests_ui(ui, &workbench.sim.outcomes),
+            _ => test = sim::tests_ui(ui, &workbench.sim.outcomes),
         }
     });
     if picked.is_some() {
         workbench.select(picked);
+    }
+    if test.is_some_and(|test| workbench.go_to_test(test)) {
+        context.commands.push(Command::Show(View::Editor));
     }
 }
 

@@ -9,7 +9,7 @@
 //! of what a click lands on, is tested in millimetres.
 
 use cw_core::geometry::{Degrees, Millimetres, Mirror, Placement, Point};
-use cw_core::schematic::{Item, Label, LabelKind, Property, Schematic, Sheet};
+use cw_core::schematic::{Item, Label, LabelKind, Property, Schematic, Sheet, is_ground};
 use cw_kicad::sch::{Fill, Graphic, LibPin, LibSymbol, Shape};
 use uuid::Uuid;
 
@@ -519,19 +519,34 @@ impl Drawing {
     /// as KiCad draws `GND` and `VCC`.
     fn sign(&mut self, label: &Label) {
         let at = xy(label.at);
-        let upper = label.text.to_uppercase();
-        let ground = ["GND", "VSS", "EARTH"].iter().any(|name| upper.contains(name));
+        let placement =
+            Placement { position: label.at, rotation: label.rotation, mirror: None };
+        let transform = Transform::new(placement);
+        let from = |x: f64, y: f64| at + transform.turn(Xy(x, y));
         let mut element = self.begin(label.uuid, Part::Item, Ink::Symbol);
-        let (name_at, anchor) = if ground {
+        let far = if is_ground(&label.text) {
             let points = [(0.0, 1.27), (1.27, 1.27), (0.0, 2.54), (-1.27, 1.27), (0.0, 1.27)];
-            let points = points.map(|(x, y)| (at + Xy(x, y)).point());
+            let points = points.map(|(x, y)| from(x, y).point());
             element.path([at.point()].into_iter().chain(points), false, SYMBOL_WIDTH, None);
-            (at + Xy(0.0, 2.54 + TEXT_GAP), Anchor::BELOW)
+            2.54 + TEXT_GAP
         } else {
-            element.line(at, at + Xy(0.0, -2.54), SYMBOL_WIDTH);
+            element.line(at, from(0.0, -2.54), SYMBOL_WIDTH);
             let head = [(-0.762, -1.27), (0.0, -2.54), (0.762, -1.27)];
-            element.path(head.map(|(x, y)| (at + Xy(x, y)).point()), false, SYMBOL_WIDTH, None);
-            (at + Xy(0.0, -2.54 - TEXT_GAP), Anchor::ABOVE)
+            element.path(head.map(|(x, y)| from(x, y).point()), false, SYMBOL_WIDTH, None);
+            -2.54 - TEXT_GAP
+        };
+        // The name is past the sign and never turned.
+        let name_at = from(0.0, far);
+        let away = name_at - at;
+        let anchor = if away.0.abs() > away.1.abs() {
+            Anchor {
+                along: if away.0 > 0.0 { Align::Start } else { Align::End },
+                across: Level::Middle,
+            }
+        } else if away.1 > 0.0 {
+            Anchor::BELOW
+        } else {
+            Anchor::ABOVE
         };
         self.push(element);
         let mut name = self.begin(label.uuid, Part::Item, Ink::Field);

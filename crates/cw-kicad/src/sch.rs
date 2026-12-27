@@ -6,6 +6,7 @@ use cw_core::geometry::{Degrees, Millimetres, Mirror, Placement, Point, Size};
 use cw_core::schematic::{
     Bus, BusEntry, Item, Junction, Label, LabelKind, NoConnect, PinInstance, Property, Schematic,
     Sheet, SheetPin, SheetPinDirection, SymbolInstance, SymbolInstanceRef, Text, Wire,
+    is_ground,
 };
 use uuid::Uuid;
 
@@ -325,7 +326,7 @@ pub fn write_schematic(file: &SchematicFile) -> String {
         list([sym("version"), whole(doc.version)]),
         list([sym("generator"), string(&doc.generator)]),
         list([sym("uuid"), string(&doc.uuid.to_string())]),
-        list([sym("paper"), string("A4")]),
+        list([sym("paper"), string(paper(doc))]),
         list(
             [sym("lib_symbols")]
                 .into_iter()
@@ -343,6 +344,24 @@ pub fn write_schematic(file: &SchematicFile) -> String {
         list([sym("path"), string("/"), list([sym("page"), string("1")])]),
     ]));
     crate::sexpr::write(&[Sexp::List(root)])
+}
+
+/// The smallest sheet of paper that everything is on. What is far to the
+/// right or below is still in the file.
+fn paper(doc: &Schematic) -> &'static str {
+    /// Room for the frame, and for what a symbol is wide.
+    const EDGE: f64 = 20.0;
+    let points = doc.items.iter().flat_map(|item| match item {
+        Item::Symbol(symbol) => vec![symbol.at.position],
+        Item::Wire(wire) => wire.points.clone(),
+        Item::Label(label) => vec![label.at],
+        _ => Vec::new(),
+    });
+    let far = points.fold((0.0, 0.0), |far: (f64, f64), at| (far.0.max(at.x.0), far.1.max(at.y.0)));
+    [("A4", 297.0, 210.0), ("A3", 420.0, 297.0), ("A2", 594.0, 420.0), ("A1", 841.0, 594.0)]
+        .iter()
+        .find(|paper| far.0 + EDGE <= paper.1 && far.1 + EDGE <= paper.2)
+        .map_or(if far == (0.0, 0.0) { "A4" } else { "A0" }, |paper| paper.0)
 }
 
 /// `item` as KiCad takes it: its wires and buses go from one point to one
@@ -428,13 +447,22 @@ fn power_symbol_node(file: &SchematicFile, label: &Label, number: usize) -> Sexp
     node.push(uuid(label.uuid));
     node.push(named_property("Reference", &reference, true));
     // the name goes at the far end of the symbol, a ground's below it
-    let ground = label.text.to_uppercase().contains("GND");
-    let above = Millimetres(label.at.y.0 + if ground { 3.81 } else { -3.81 });
+    let far = if is_ground(&label.text) { 3.81 } else { -3.81 };
+    // Beside one that lies there is the whole name between.
+    let quarter = (label.rotation.0 / 90.0).round() as i32;
+    let beside = far + f64::signum(far) * 0.5 * label.text.chars().count() as f64;
+    let (x, y, angle) = match quarter.rem_euclid(4) {
+        0 => (0.0, far, 0.0),
+        1 => (beside, 0.0, 90.0),
+        2 => (0.0, -far, 0.0),
+        _ => (-beside, 0.0, 90.0),
+    };
+    let name_at = (Millimetres(label.at.x.0 + x), Millimetres(label.at.y.0 + y));
     node.push(list([
         sym("property"),
         string("Value"),
         string(&label.text),
-        at_node(label.at.x, above, Degrees(0.0)),
+        at_node(name_at.0, name_at.1, Degrees(angle)),
         effects(),
     ]));
     node.push(list([
@@ -535,36 +563,50 @@ fn instances_node(instances: &[SymbolInstanceRef]) -> Sexp {
 }
 
 /// A field of a placed symbol. The document does not say where fields are:
-/// the reference and the value go beside a part of two pins, and over and
-/// under one of more.
+/// the reference and the value go beside a part with pins above and below,
+/// and over and under any other.
 fn property_node(property: &Property, symbol: &SymbolInstance, lib: Option<&LibSymbol>) -> Sexp {
-    let pins = lib.map_or(&[][..], |lib| lib.pins.as_slice());
     let side = match property.name.as_str() {
         "Reference" => -1.0,
         "Value" => 1.0,
         _ => 0.0,
     };
     let at = symbol.at.position;
-    let (x, y) = if pins.len() > 2 {
-        let reach = |pin: &LibPin| pin.at.position.y.0.abs().max(pin.at.position.x.0.abs());
-        let upright = |pin: &LibPin| pin.at.position.y.0.abs();
-        let turned = symbol.at.rotation.0.rem_euclid(180.0) != 0.0;
-        let reach = pins.iter().map(|pin| if turned { reach(pin) } else { upright(pin) });
-        (0.0, side * (reach.fold(0.0, f64::max) + 3.81))
-    } else {
-        (3.81 * f64::abs(side), side * 1.27)
+    let quarters = (symbol.at.rotation.0 / 90.0).round() as i32;
+    let turned = quarters % 2 != 0;
+    let pins = lib.map_or(&[][..], |lib| lib.pins.as_slice());
+    // Whether a pin's line is upright on the sheet.
+    let upright = |pin: &&LibPin| ((pin.at.rotation.0 / 90.0).round() as i32 % 2 != 0) != turned;
+    // How far the body reaches up or down.
+    let body = lib.map(|lib| LibSymbol { pins: Vec::new(), ..lib.clone() });
+    let body = body.and_then(|body| crate::installed::extent(&body)).map_or(2.54, |(min, max)| {
+        let axis = usize::from(!turned);
+        min[axis].abs().max(max[axis].abs())
+    });
+    let over = side * (body + 1.27);
+    let past = pins.iter().filter(upright).map(|pin| pin.at.position.x.0).reduce(f64::max);
+    let (x, y) = match past {
+        _ if side == 0.0 => (0.0, 0.0),
+        Some(_) if pins.iter().all(|pin| upright(&pin)) && pins.len() <= 2 => {
+            (3.81, side * 1.27)
+        }
+        // Past the pins above and below.
+        Some(past) if quarters == 0 && symbol.at.mirror.is_none() => (past + 1.27, over),
+        _ => (0.0, over),
     };
+    // The text of a symbol on its side is turned with it, so turned back.
+    let angle = Degrees(if turned { 90.0 } else { 0.0 });
     let mut node = vec![
         sym("property"),
         string(&property.name),
         string(&property.value),
-        at_node(Millimetres(at.x.0 + x), Millimetres(at.y.0 + y), Degrees(0.0)),
+        at_node(Millimetres(at.x.0 + x), Millimetres(at.y.0 + y), angle),
     ];
     if property.hidden {
         node.push(list([sym("hide"), sym("yes")]));
     }
     node.push(match x > 0.0 {
-        true => list([sym("effects"), font(), list([sym("justify"), sym("left")])]),
+        true => aligned(if turned { "right" } else { "left" }),
         false => effects(),
     });
     list(node)
@@ -786,7 +828,9 @@ fn label_node(label: &Label, head: &str) -> Sexp {
         node.push(list([sym("shape"), sym("passive")]));
     }
     node.push(at_node(label.at.x, label.at.y, label.rotation));
-    node.push(effects());
+    // It reads away from its point, and never upside down.
+    let quarter = (label.rotation.0 / 90.0).round() as i32;
+    node.push(aligned(if quarter.rem_euclid(4) < 2 { "left" } else { "right" }));
     node.push(uuid(label.uuid));
     list(node)
 }
@@ -888,6 +932,11 @@ fn stroke() -> Sexp {
 /// The font every field and text is written with.
 fn effects() -> Sexp {
     list([sym("effects"), font()])
+}
+
+/// Like [`effects`], for a text that starts or ends at its point.
+fn aligned(side: &str) -> Sexp {
+    list([sym("effects"), font(), list([sym("justify"), sym(side)])])
 }
 
 fn font() -> Sexp {

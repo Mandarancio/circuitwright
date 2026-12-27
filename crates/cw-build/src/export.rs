@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use cw_core::geometry::Degrees;
-use cw_core::schematic::{Item, Property, SymbolInstance, SymbolInstanceRef};
+use cw_core::schematic::{Item, LabelKind, Property, SymbolInstance, SymbolInstanceRef, is_ground};
 use cw_doc::Lowered;
 use cw_kicad::sch::{
     KICAD10_VERSION, LibSymbol, SchematicFile, write_schematic,
@@ -90,11 +90,11 @@ pub fn sheet(lowered: &Lowered, name: &str) -> SchematicFile {
     let mut used = BTreeSet::new();
     for item in &mut document.items {
         let Item::Symbol(symbol) = item else { continue };
-        if let Some(kind) = symbol.lib_id.strip_prefix(SUPPLY) {
+        if symbol.lib_id.starts_with(SUPPLY) {
             let net = property(symbol, "Value").unwrap_or_default();
             let id = format!("power:{net}");
             if !used.contains(&id) {
-                lib_symbols.push(supply_symbol(&id, kind == "GND", &lowered.library));
+                lib_symbols.push(supply_symbol(&id, is_ground(net), &lowered.library));
                 used.insert(id);
             }
             flags += 1;
@@ -134,6 +134,15 @@ pub fn sheet(lowered: &Lowered, name: &str) -> SchematicFile {
             reference: property(symbol, "Reference").unwrap_or_default().into(),
             unit: symbol.unit,
         }];
+    }
+    // Nets that are drawn as supplies, though the code has none for them.
+    for item in &document.items {
+        let Item::Label(label) = item else { continue };
+        let id = format!("power:{}", label.text);
+        if label.kind == LabelKind::Power && !used.contains(&id) {
+            lib_symbols.push(supply_symbol(&id, is_ground(&label.text), &lowered.library));
+            used.insert(id);
+        }
     }
     lib_symbols.retain(|symbol| used.contains(&symbol.lib_id));
     SchematicFile { document, lib_symbols, power_references: Vec::new() }

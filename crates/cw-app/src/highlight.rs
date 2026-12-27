@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use cw_core::geometry::Point;
 use cw_core::schematic::{Item, Schematic};
 use cw_lsp::Focus;
 use cw_netlist::Netlist;
@@ -23,6 +24,8 @@ pub struct Highlight {
     pub nets: BTreeSet<String>,
     /// The wires, junctions and labels of the nets on the sheet.
     items: HashSet<Uuid>,
+    /// Those of the net that was clicked, whose pieces are tied together.
+    tied: HashSet<Uuid>,
     /// The pins, those of the nets included, by the symbol.
     ends: HashSet<(Uuid, String)>,
 }
@@ -33,7 +36,6 @@ impl Highlight {
     pub fn new(
         focus: &Focus,
         selected: Option<&str>,
-        schematic: &Schematic,
         netlist: &Netlist,
     ) -> Self {
         let mut lit = Self {
@@ -66,11 +68,6 @@ impl Highlight {
             let own = lit.pins.iter().filter(|pin| pin.0 == *part);
             lit.ends.extend(own.map(|pin| (*uuid, pin.1.clone())));
         }
-        let labels = schematic.items.iter().filter_map(|item| match item {
-            Item::Label(label) if lit.nets.contains(&label.text) => Some(label.uuid),
-            _ => None,
-        });
-        lit.items.extend(labels.collect::<Vec<_>>());
         lit
     }
 
@@ -89,6 +86,66 @@ impl Highlight {
         names.truncate(MOST);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         (!names.is_empty()).then(|| names.join(", ") + &more)
+    }
+
+    /// The same with the net `name`, which was clicked.
+    pub fn with_net(focus: &Focus, selected: Option<&str>, name: &str, netlist: &Netlist) -> Self {
+        let mut focus = focus.clone();
+        focus.nets.insert(name.to_string());
+        let mut lit = Self::new(&focus, selected, netlist);
+        let net = netlist.nets.iter().find(|net| net.name == name);
+        lit.tied = net.map(|net| net.items.iter().copied().collect()).unwrap_or_default();
+        lit
+    }
+
+    /// The lines that tie the pieces of the clicked net together on a sheet:
+    /// from name to name, as short as they can be, for no wire joins them.
+    pub fn ties(&self, schematic: &Schematic) -> Vec<(Point, Point)> {
+        if self.tied.is_empty() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        let mut points = Vec::new();
+        let mut wires = Vec::new();
+        for item in &schematic.items {
+            match item {
+                Item::Label(label) if self.tied.contains(&label.uuid) => names.push(label.at),
+                Item::Junction(dot) if self.tied.contains(&dot.uuid) => points.push(dot.at),
+                Item::Wire(wire) if self.tied.contains(&wire.uuid) => {
+                    points.extend(&wire.points);
+                    wires.extend(wire.points.windows(2).map(|ends| (ends[0], ends[1])));
+                }
+                _ => {}
+            }
+        }
+        // The piece of each point, by the number of one of its points.
+        let count = names.len();
+        names.append(&mut points);
+        let points = names;
+        let mut piece: Vec<usize> = (0..points.len()).collect();
+        let join = |piece: &mut Vec<usize>, a: usize, b: usize| {
+            let (from, to) = (piece[a], piece[b]);
+            piece.iter_mut().filter(|of| **of == from).for_each(|of| *of = to);
+        };
+        for wire in wires {
+            let on: Vec<usize> = (0..points.len()).filter(|i| on_line(points[*i], wire)).collect();
+            on.windows(2).for_each(|two| join(&mut piece, two[0], two[1]));
+        }
+        let mut pairs: Vec<(f64, usize, usize)> = (0..count)
+            .flat_map(|a| (0..a).map(move |b| (a, b)))
+            .map(|(a, b)| (distance(points[a], points[b]), a, b))
+            .collect();
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut ties = Vec::new();
+        for (length, a, b) in pairs {
+            if piece[a] != piece[b] {
+                join(&mut piece, a, b);
+                if length > NEAR {
+                    ties.push((points[a], points[b]));
+                }
+            }
+        }
+        ties
     }
 
     /// Whether a wire, a junction or a label of the sheet is part of it.
@@ -164,15 +221,29 @@ impl Highlight {
     }
 }
 
+/// Points no further apart, in millimetres, are one.
+const NEAR: f64 = 0.01;
+
+fn distance(a: Point, b: Point) -> f64 {
+    (a.x.0 - b.x.0).hypot(a.y.0 - b.y.0)
+}
+
+/// Whether `point` is on the straight line between the two others.
+fn on_line(point: Point, (a, b): (Point, Point)) -> bool {
+    distance(a, point) + distance(point, b) - distance(a, b) < NEAR * NEAR
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cw_core::geometry::{Degrees, Millimetres};
+    use cw_core::schematic::{Label, LabelKind, Wire};
 
     fn lit(code: &str, focus: Focus) -> (cw_doc::Lowered, Highlight) {
         let (document, problems, _) = cw_lang::parse(code);
         assert!(problems.is_empty(), "{problems:?}");
         let lowered = cw_doc::lower(&document).unwrap();
-        let lit = Highlight::new(&focus, None, &lowered.schematic, &lowered.netlist);
+        let lit = Highlight::new(&focus, None, &lowered.netlist);
         (lowered, lit)
     }
 
@@ -199,6 +270,37 @@ mod tests {
         let shown = lit.in_3d(Some(board), (0.0, 1.6));
         assert!(tracks > 0 && shown.extra.len() == 2 * (tracks + pads), "{}", shown.extra.len());
         assert_eq!(lit.label().unwrap(), "net mid");
+    }
+
+    #[test]
+    fn a_clicked_net_ties_its_pieces_together_once() {
+        let code = "VCC = 5V\nR1, R2, R3 = 1k\nVCC -- (R1.1, R2.1, R3.1)\n\
+                    GND -- (R1.2, R2.2, R3.2)\n";
+        let (lowered, plain) = lit(code, Focus::default());
+        assert!(plain.ties(&lowered.schematic).is_empty());
+        let mut sheet = lowered.schematic.clone();
+        // Three names: one apart, and two on one wire.
+        sheet.items.clear();
+        let at = |x: f64, y: f64| Point { x: Millimetres(x), y: Millimetres(y) };
+        let name = |at| Label {
+            uuid: Uuid::new_v4(),
+            kind: LabelKind::Global,
+            text: "far".into(),
+            at,
+            rotation: Degrees(0.0),
+            scope: String::new(),
+        };
+        for point in [at(0.0, 0.0), at(10.0, 0.0), at(50.0, 0.0)] {
+            sheet.items.push(Item::Label(name(point)));
+        }
+        let ends = vec![at(-5.0, 0.0), at(10.0, 0.0)];
+        sheet.items.push(Item::Wire(Wire { uuid: Uuid::new_v4(), points: ends }));
+        let netlist = cw_netlist::resolve(&sheet, &[]);
+        let lit = Highlight::with_net(&Focus::default(), None, "far", &netlist);
+        assert_eq!(lit.ties(&sheet), [(at(50.0, 0.0), at(10.0, 0.0))]);
+        assert_eq!(lit.label().unwrap(), "net far");
+        let other = Highlight::with_net(&Focus::default(), None, "gone", &netlist);
+        assert!(other.ties(&sheet).is_empty());
     }
 
     #[test]

@@ -13,13 +13,13 @@
 //!   resolver names those nets `VCC` / `GND`,
 //! - every net the code names has a label with that name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cw_core::geometry::{Degrees, Millimetres, Placement, Point};
 use cw_core::schematic::{
-    Item, Label, LabelKind, Property, Schematic, SourceSpan, SymbolInstance, Wire,
+    Item, Property, Schematic, SourceSpan, SymbolInstance, is_ground,
 };
-use cw_kicad::sch::LibSymbol;
+use cw_kicad::sch::{LibSymbol, PinType};
 use cw_lang::project::ProjectFiles;
 use cw_lang::ast;
 use cw_lang::diagnostic::Diagnostic;
@@ -27,7 +27,7 @@ use cw_lang::span::Span;
 use cw_pcb::{self as pcb, Board as PcbBoard, Footprint, Layer as PcbLayer, Net as PcbNet, Pad, PadShape};
 use uuid::Uuid;
 
-use crate::arrange::arrange;
+use crate::arrange::{Drawing, Net, arrange};
 use crate::meaning::Meanings;
 use crate::elaborate::{Elaborator, End, Named, Part, did_you_mean};
 use crate::section::Section;
@@ -182,8 +182,7 @@ pub fn lower(document: &ast::Document) -> Result<Lowered, LowerError> {
 /// longest, and [`Lowered::routing`] has what is needed for them.
 pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
     let mut circuit = Elaborator::new(document)?;
-    let mut schematic = draw(&circuit, |_| true);
-    arrange(&mut schematic, &circuit.library);
+    let schematic = arrange(draw(&circuit, |_| true), &circuit.library);
     let netlist = compare(&circuit, &schematic)?;
     let meanings = {
         let part_of = part_of(&circuit, &schematic);
@@ -241,7 +240,7 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
 }
 
 /// The parts that are `wanted` and their nets, before the sheet is laid out.
-pub(crate) fn draw(circuit: &Elaborator, wanted: impl Fn(&Part) -> bool) -> Schematic {
+pub(crate) fn draw(circuit: &Elaborator, wanted: impl Fn(&Part) -> bool) -> Drawing {
     let mut schematic = Schematic::new("circuitwright");
     // So far apart that no pin is where another part is.
     let reach = circuit.library.iter().filter_map(cw_kicad::installed::extent);
@@ -307,67 +306,93 @@ pub(crate) fn draw(circuit: &Elaborator, wanted: impl Fn(&Part) -> bool) -> Sche
         rails.push(symbol);
     }
 
-    let mut wires = Vec::new();
-    let mut used = vec![false; rails.len()];
-    for net in circuit.nets() {
-        let here = |end: &End| matches!(end, End::Pin(part, _) if parts[*part].is_some());
-        let whole = parts.iter().all(Option::is_some);
-        if !whole && !net.ends.iter().any(here) {
-            continue;
+    let whole = parts.iter().all(Option::is_some);
+    // The symbols on the sheet, and which each part and each supply is.
+    let mut spots = Vec::new();
+    for symbol in parts.into_iter() {
+        spots.push(symbol.is_some().then_some(schematic.items.len()));
+        schematic.items.extend(symbol.map(Item::Symbol));
+    }
+    let on_sheet = |end: &End| matches!(end, End::Pin(part, _) if spots[*part].is_some());
+    let mut stated = circuit.nets();
+    stated.retain(|net| whole || net.ends.iter().any(on_sheet));
+    let used: BTreeSet<usize> = stated
+        .iter()
+        .flat_map(|net| &net.ends)
+        .filter_map(|end| match end {
+            End::Rail(rail) => Some(*rail),
+            End::Pin(..) => None,
+        })
+        .collect();
+    let mut supplies = BTreeMap::new();
+    for (index, symbol) in rails.into_iter().enumerate() {
+        if whole || used.contains(&index) {
+            supplies.insert(index, schematic.items.len());
+            schematic.items.push(Item::Symbol(symbol));
         }
-        let ends: Vec<Point> = net
+    }
+
+    let nets = stated.iter().map(|stated| {
+        let mut net = Net::default();
+        // The pin it is best called by, of the part with the most of them.
+        let mut most = 0;
+        // One that goes on elsewhere says where to.
+        let mut away = None;
+        let mut feeds = false;
+        for end in &stated.ends {
+            match end {
+                End::Rail(rail) => net.supplies.extend(supplies.get(rail)),
+                End::Pin(part, number) => {
+                    let part_of = &circuit.parts[*part];
+                    let name = format!("{}.{number}", part_of.reference);
+                    let Some(symbol) = spots[*part] else {
+                        away.get_or_insert(name);
+                        continue;
+                    };
+                    net.pins.push((symbol, number.clone()));
+                    let lib = circuit.library.iter().find(|lib| lib.lib_id == part_of.symbol);
+                    let pins = lib.map_or(&[][..], |lib| lib.pins.as_slice());
+                    feeds |= pins.iter().any(|pin| {
+                        pin.number == *number
+                            && matches!(pin.pin_type, PinType::PowerIn | PinType::PowerOut)
+                    });
+                    if pins.len() > most {
+                        most = pins.len();
+                        net.spare = called(pins, number)
+                            .map_or(name, |pin| format!("{}.{pin}", part_of.reference));
+                    }
+                }
+            }
+        }
+        // The names of a supplied net are second to its supply's.
+        let supplied: Vec<&str> = stated
             .ends
             .iter()
             .filter_map(|end| match end {
-                End::Pin(part, number) => {
-                    cw_netlist::pin_at(parts[*part].as_ref()?, &circuit.library, number)
-                },
-                End::Rail(rail) => {
-                    used[*rail] = true;
-                    Some(rails[*rail].at.position)
-                }
+                End::Rail(rail) => Some(circuit.rails[*rail].net.as_str()),
+                End::Pin(..) => None,
             })
             .collect();
-        let mut ends = ends;
-        // Pins at one point need no wire.
-        ends.dedup();
-        // The names of a supplied net are second to its supply's.
-        let rail = net.ends.iter().find_map(|end| match end {
-            End::Rail(rail) => Some(&circuit.rails[*rail].net),
-            End::Pin(..) => None,
-        });
-        let kind = if rail.is_some() { LabelKind::Local } else { LabelKind::Global };
-        // Next to a pin, for a supply has its own label.
-        let at = ends.get(usize::from(rail.is_some())).copied();
-        // One that goes on elsewhere says where to.
-        let away = net.ends.iter().find_map(|end| match end {
-            End::Pin(part, number) if parts[*part].is_none() => {
-                Some(format!("{}.{number}", circuit.parts[*part].reference))
-            }
-            _ => None,
-        });
-        let away = away.filter(|_| net.names.is_empty() && rail.is_none());
-        for name in net.names.iter().filter(|name| rail != Some(*name)).chain(&away) {
-            let Some(at) = at else { continue };
-            wires.push(Item::Label(Label::new(kind, name, at, Degrees(0.0))));
+        let names = stated.names.iter().filter(|name| !supplied.contains(&name.as_str()));
+        net.names = names.cloned().collect();
+        if stated.names.is_empty() && supplied.is_empty() {
+            net.names.extend(away);
+        } else if let Some(name) = net.names.first() {
+            // Of two or three pins, a wire tells more.
+            net.feeds = is_ground(name) || (feeds && stated.ends.len() > 3);
         }
-        if ends.len() >= 2 {
-            wires.push(Item::Wire(Wire::new(ends)));
-        }
-    }
-    let whole = parts.iter().all(Option::is_some);
-    schematic.items.extend(parts.into_iter().flatten().map(Item::Symbol));
-    for ((symbol, rail), used) in rails.into_iter().zip(&circuit.rails).zip(used) {
-        if !whole && !used {
-            continue;
-        }
-        let at = symbol.at.position;
-        schematic.items.push(Item::Symbol(symbol));
-        let label = Label::new(LabelKind::Power, &rail.net, at, Degrees(0.0));
-        schematic.items.push(Item::Label(label));
-    }
-    schematic.items.extend(wires);
-    schematic
+        net
+    });
+    let nets = nets.collect();
+    Drawing { schematic, nets }
+}
+
+/// The name of a pin, if it has one that no other has and that can be read.
+fn called<'a>(pins: &'a [cw_kicad::sch::LibPin], number: &str) -> Option<&'a str> {
+    let name = pins.iter().find(|pin| pin.number == number)?.name.as_str();
+    let alone = pins.iter().filter(|pin| pin.name == name).count() == 1;
+    let plain = name.chars().all(|c| c.is_alphanumeric() || "_+-".contains(c));
+    (alone && plain && !name.is_empty() && name.len() <= 12).then_some(name)
 }
 
 /// The part that each symbol is: they come first on the sheet, in their
@@ -1132,6 +1157,7 @@ fn pad_net(netlist: &cw_netlist::Netlist, nets: &[PcbNet], uuid: Uuid, number: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cw_core::schematic::Wire;
 
     /// Whatever the reason, a drawing with other nets than the code's must
     /// not pass for the circuit.
@@ -1141,7 +1167,7 @@ mod tests {
         let (document, problems, _) = cw_lang::parse(code);
         assert!(problems.is_empty());
         let circuit = Elaborator::new(&document).unwrap();
-        let sheet = draw(&circuit, |_| true);
+        let sheet = arrange(draw(&circuit, |_| true), &circuit.library);
         assert!(compare(&circuit, &sheet).is_ok());
 
         let pin = |part: usize| {
@@ -1154,7 +1180,7 @@ mod tests {
         assert!(error.message.contains("joins `R1"), "{error}");
 
         let mut cut = sheet.clone();
-        cut.items.retain(|item| !matches!(item, Item::Wire(_)));
+        cut.items.retain(|item| matches!(item, Item::Symbol(_)));
         let error = compare(&circuit, &cut).unwrap_err();
         assert!(error.message.contains("does not join"), "{error}");
     }

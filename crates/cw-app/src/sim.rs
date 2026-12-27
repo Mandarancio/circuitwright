@@ -331,8 +331,8 @@ pub fn thermal_ui(
     clicked
 }
 
-/// The outcome of every `test` block.
-pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[cw_doc::Outcome]) {
+/// The outcome of every `test` block. Returns the number of the one clicked.
+pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[cw_doc::Outcome]) -> Option<usize> {
     use cw_doc::TestResult;
     let count =
         |wanted: fn(&TestResult) -> bool| outcomes.iter().filter(|o| wanted(&o.result)).count();
@@ -341,9 +341,10 @@ pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[cw_doc::Outcome]) {
     let skipped = outcomes.len() - passed - failed;
     ui.weak(format!("{passed} passed, {failed} failed, {skipped} skipped"));
     ui.add_space(4.0);
+    let mut clicked = None;
     let grid = egui::Grid::new("tests").num_columns(3).striped(true).spacing([20.0, 6.0]);
     grid.show(ui, |ui| {
-        for outcome in outcomes {
+        for (index, outcome) in outcomes.iter().enumerate() {
             let (colour, verdict, detail) = match &outcome.result {
                 TestResult::Pass(got) => (theme::GOOD, "Pass", format!("{got}")),
                 TestResult::Fail { wanted, got } => {
@@ -352,11 +353,15 @@ pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[cw_doc::Outcome]) {
                 TestResult::Skipped(reason) => (theme::FAINT, "Skipped", reason.clone()),
             };
             ui.colored_label(colour, verdict);
-            ui.label(&outcome.name);
+            let name = ui.selectable_label(false, &outcome.name);
+            if name.on_hover_text("Show it in the code").clicked() {
+                clicked = Some(index);
+            }
             ui.weak(detail);
             ui.end_row();
         }
     });
+    clicked
 }
 
 #[cfg(test)]

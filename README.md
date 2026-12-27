@@ -42,6 +42,8 @@ board {
 ```
 
 There are no coordinates for the schematic: parts are placed and wired for you.
+Supplies are signs at the pins, and a net that goes far has its name at each end
+instead of a long wire. Click a name, and dashed lines show where it goes on.
 [The language guide](docs/language.md) has the rest.
 
 ## Features

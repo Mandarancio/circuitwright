@@ -392,6 +392,12 @@ impl NoConnect {
     }
 }
 
+/// Whether a supply's name is that of a ground, whose sign hangs down.
+pub fn is_ground(name: &str) -> bool {
+    let name = name.to_uppercase();
+    ["GND", "VSS", "EARTH"].iter().any(|ground| name.contains(ground))
+}
+
 impl Label {
     pub fn new(kind: LabelKind, text: &str, at: Point, rotation: Degrees) -> Self {
         Self {

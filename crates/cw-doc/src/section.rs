@@ -50,8 +50,8 @@ pub fn draw_section(
 ) -> Result<Sheet, LowerError> {
     let circuit = Elaborator::new(document)?;
     let wanted: BTreeSet<&str> = parts.iter().map(String::as_str).collect();
-    let mut schematic = draw(&circuit, |part| wanted.contains(part.reference.as_str()));
-    arrange(&mut schematic, &circuit.library);
+    let drawing = draw(&circuit, |part| wanted.contains(part.reference.as_str()));
+    let schematic = arrange(drawing, &circuit.library);
     let mut netlist = cw_netlist::resolve(&schematic, &circuit.library);
     let names: HashMap<(String, &str), &str> = pins(whole)
         .flat_map(|(net, pins)| pins.into_iter().map(move |pin| (pin, whole.nets[net].name.as_str())))

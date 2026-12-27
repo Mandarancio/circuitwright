@@ -2,11 +2,13 @@
 //!
 //! The inverse of [`crate::lower`], and the reason the two projections of
 //! one document never drift: every symbol becomes a part assignment with
-//! its fields, power symbols become `VCC = 5V` lines, and every wire becomes a `--` chain between the pins and rails it joins.
+//! its fields, power symbols become `VCC = 5V` lines, and every net becomes a
+//! `--` chain of the supplies and the pins on it.
 //! Layout is not preserved — the DSL is positional, so a serialised
 //! document re-lowers to the same auto layout, not the original pixels.
 
-use cw_core::geometry::Point;
+use std::collections::HashMap;
+
 use cw_core::schematic::{Item, Label, LabelKind, Schematic, SymbolInstance};
 
 use cw_kicad::sch::LibSymbol;
@@ -50,54 +52,47 @@ pub fn serialize(schematic: &Schematic, library: &[LibSymbol]) -> String {
         out.push_str(&part_line(symbol));
     }
 
-    // Net declarations: net labels become `net <name> { <pins> }`.
-    // A label at a pin position names that net; emit even with one pin.
-    let mut seen_nets: Vec<(String, f64, f64)> = Vec::new();
+    // What each net joins, however it is drawn: `net <name> { <pins> }` for
+    // each of its names, and a chain of its supplies and its pins.
+    let supplies: Vec<String> = symbols(schematic)
+        .filter(|symbol| symbol.lib_id.contains("power:"))
+        .filter_map(|symbol| prop(symbol, "Value"))
+        .collect();
+    let netlist = cw_netlist::resolve(schematic, library);
+    let mut names: Vec<Vec<(String, bool)>> = vec![Vec::new(); netlist.nets.len()];
     for label in labels(schematic) {
-        if !matches!(label.kind, LabelKind::Global | LabelKind::Local) {
+        let Some(net) = netlist.nets.iter().position(|net| net.items.contains(&label.uuid)) else {
             continue;
-        }
-        let key = (label.text.clone(), label.at.x.0, label.at.y.0);
-        if seen_nets.contains(&key) {
-            continue;
-        }
-        seen_nets.push(key);
-        // Find pins at this label's position.
-        let mut pins: Vec<String> = Vec::new();
-        for symbol in symbols(schematic) {
-            let Some(reference) = prop(symbol, "Reference") else { continue };
-            for (number, at) in self::pins(symbol, library) {
-                if at.x.0 == label.at.x.0 && at.y.0 == label.at.y.0 {
-                    pins.push(format!("{}.{number}", word(&reference)));
-                }
-            }
-        }
-        if !pins.is_empty() {
-            out.push_str(&format!("net {} {{ {} }}\n", word(&label.text), pins.join("  ")));
+        };
+        let supply = label.kind == LabelKind::Power && supplies.contains(&label.text);
+        let name = (word(&label.text), supply);
+        if !names[net].contains(&name) {
+            names[net].push(name);
         }
     }
-
-    // Connections: each wire becomes a chain of the pins it joins.
-    // Wires with no pin endpoint are net-declaration artifacts and are skipped.
-    for item in &schematic.items {
-        let Item::Wire(wire) = item else { continue };
-        if wire.points.len() < 2 {
+    let references: HashMap<uuid::Uuid, String> = symbols(schematic)
+        .filter_map(|symbol| Some((symbol.uuid, word(&prop(symbol, "Reference")?))))
+        .collect();
+    let mut chains = String::new();
+    for (net, names) in netlist.nets.iter().zip(names) {
+        let pins: Vec<String> = net
+            .pins
+            .iter()
+            .filter_map(|pin| Some(format!("{}.{}", references.get(&pin.symbol)?, pin.number)))
+            .collect();
+        if pins.is_empty() {
             continue;
         }
-        let mut terms: Vec<String> = Vec::new();
-        let mut pin_count = 0;
-        for point in &wire.points {
-            if let Some((name, is_pin)) = name_at(schematic, library, *point) {
-                pin_count += usize::from(is_pin);
-                terms.push(name);
-            }
+        for (name, _) in names.iter().filter(|name| !name.1) {
+            out.push_str(&format!("net {name} {{ {} }}\n", pins.join("  ")));
         }
-        // Emit only wires where at least one endpoint is a pin.
-        if pin_count >= 1 && terms.len() >= 2 {
-            out.push_str(&terms.join(" -- "));
-            out.push('\n');
+        let fed = names.into_iter().filter(|name| name.1).map(|name| name.0);
+        let chain: Vec<String> = fed.chain(pins).collect();
+        if chain.len() > 1 {
+            chains += &format!("{}\n", chain.join(" -- "));
         }
     }
+    out.push_str(&chains);
 
     out
 }
@@ -203,50 +198,12 @@ fn part_line(symbol: &SymbolInstance) -> String {
     line
 }
 
-/// The DSL name at `point`, a pin (`R1.1`) or a rail/net label's text, and
-/// whether it is a pin.
-/// Pins are checked first — a label at a pin position is a net label on
-/// that pin, but the pin is the more specific name for a chain term.
-fn name_at(
-    schematic: &Schematic,
-    library: &[LibSymbol],
-    point: Point,
-) -> Option<(String, bool)> {
-    // Pins first.
-    for symbol in symbols(schematic) {
-        let Some(reference) = prop(symbol, "Reference") else { continue };
-        for (number, at) in pins(symbol, library) {
-            if at.x.0 == point.x.0 && at.y.0 == point.y.0 {
-                return Some((format!("{}.{number}", word(&reference)), true));
-            }
-        }
-    }
-    // Then labels: a rail or net label names the point.
-    for label in labels(schematic) {
-        if label.at.x.0 == point.x.0 && label.at.y.0 == point.y.0 {
-            return Some((word(&label.text), false));
-        }
-    }
-    None
-}
-
 /// Every label in the schematic, in document order.
 fn labels(schematic: &Schematic) -> impl Iterator<Item = &Label> {
     schematic.items.iter().filter_map(|item| match item {
         Item::Label(label) => Some(label),
         _ => None,
     })
-}
-
-/// Every pin of a symbol: its number and where it is placed.
-fn pins(symbol: &SymbolInstance, library: &[LibSymbol]) -> Vec<(String, Point)> {
-    let lib = library.iter().find(|lib| lib.lib_id == symbol.lib_id);
-    lib.iter()
-        .flat_map(|lib| &lib.pins)
-        .filter_map(|pin| {
-            Some((pin.number.clone(), cw_netlist::pin_at(symbol, library, &pin.number)?))
-        })
-        .collect()
 }
 
 /// The value of a symbol property by name.

@@ -100,6 +100,14 @@ pub fn show(
         }
     }
 
+    // Between the pieces of the net clicked, which only its name joins.
+    for (from, to) in scene.lit.ties(scene.schematic) {
+        let line = egui::Stroke::new(1.5, theme::PICKED.gamma_multiply(0.8));
+        if let Some(ends) = within(rect, at_point(from), at_point(to)) {
+            painter.extend(egui::Shape::dashed_line(&ends, line, 7.0, 5.0));
+        }
+    }
+
     let lit = |element: &Element| match &element.part {
         Part::Pin(number) => scene.lit.has_pin(element.item, number),
         Part::Item => scene.lit.has_item(element.item),
@@ -201,6 +209,26 @@ pub fn show(
     clicked
 }
 
+/// The piece of a line that is in `rect`: zoomed in, the rest would be a
+/// great many dashes that nobody sees.
+fn within(rect: egui::Rect, from: egui::Pos2, to: egui::Pos2) -> Option<[egui::Pos2; 2]> {
+    let way = to - from;
+    let (mut first, mut last) = (0.0_f32, 1.0_f32);
+    for axis in 0..2 {
+        let (low, high) = (rect.min[axis] - from[axis], rect.max[axis] - from[axis]);
+        if way[axis] == 0.0 {
+            if low > 0.0 || high < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = (low / way[axis], high / way[axis]);
+        first = first.max(a.min(b));
+        last = last.min(a.max(b));
+    }
+    (first < last).then(|| [from + way * first, from + way * last])
+}
+
 /// The line of a primitive `width` millimetres wide, in points.
 fn stroke(width: f64, scale: f32, colour: egui::Color32) -> egui::Stroke {
     egui::Stroke::new(((width * f64::from(scale)) as f32).max(LINE_FLOOR), colour)
@@ -256,6 +284,17 @@ R1 = res "10k" ref=R1 pkg=R_0402
 VCC -- R1.pin1
 R1.pin2 -- GND
 "#;
+
+    #[test]
+    fn a_line_is_cut_at_the_edges_of_the_view() {
+        use egui::pos2;
+        let rect = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 50.0));
+        let cut = |a, b| within(rect, a, b);
+        assert_eq!(cut(pos2(-100.0, 20.0), pos2(300.0, 20.0)), Some([pos2(0.0, 20.0), pos2(100.0, 20.0)]));
+        assert_eq!(cut(pos2(10.0, 10.0), pos2(90.0, 40.0)), Some([pos2(10.0, 10.0), pos2(90.0, 40.0)]));
+        assert_eq!(cut(pos2(-10.0, 60.0), pos2(300.0, 60.0)), None);
+        assert_eq!(cut(pos2(-10.0, 20.0), pos2(-5.0, 90.0)), None);
+    }
 
     #[test]
     fn a_lowered_sketch_draws_a_non_empty_drawing() {
