@@ -225,6 +225,8 @@ pub struct Zone {
     pub min_thickness: f64,
     /// What the fill keeps from copper of other nets, mm.
     pub clearance: f64,
+    /// Where zones overlap, the one with the highest is there.
+    pub priority: u32,
     /// The copper itself, as polygons without holes. Empty when it is not
     /// filled.
     pub fill: Vec<Vec<[f64; 2]>>,
@@ -254,6 +256,8 @@ pub struct Board {
     pub vias: Vec<Via>,
     /// The zones, in file order.
     pub zones: Vec<Zone>,
+    /// The corners of the board's edge, in order; empty when it states none.
+    pub outline: Vec<[f64; 2]>,
     /// The board thickness, mm, as the file's `general.thickness`.
     pub thickness: f64,
 }
@@ -272,6 +276,12 @@ impl Board {
     /// Every pad on the board, with its footprint reference, in file order.
     pub fn pads(&self) -> impl Iterator<Item = (&Footprint, &Pad)> {
         self.footprints.iter().flat_map(|f| f.pads.iter().map(move |p| (f, p)))
+    }
+
+    /// The zone a layer has at a place, the one on top.
+    pub fn plane_at(&self, layer: Layer, at: [f64; 2]) -> Option<&Zone> {
+        let there = |zone: &&Zone| zone.layer == layer && crate::geometry::inside(at, &zone.polygon);
+        self.zones.iter().filter(there).max_by_key(|zone| zone.priority)
     }
 
     /// The footprint whose reference designator is `reference`, if any.

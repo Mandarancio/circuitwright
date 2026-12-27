@@ -8,9 +8,11 @@
 
 pub mod board;
 pub mod drc;
+pub mod format;
 mod geometry;
 pub mod library;
 pub mod load;
+pub mod memory;
 pub mod outline;
 pub mod plane;
 pub mod ratsnest;
@@ -21,10 +23,12 @@ pub mod write;
 pub use board::{
     Board, Footprint, Layer, MOST_INNER, Model, Net, Pad, PadShape, Segment, Via, Zone,
 };
+pub use format::{FORMATS, Format};
 pub use drc::{DrcCheck, Violation, least_gap, run_drc};
 pub use load::load;
-pub use outline::{body, bounds};
+pub use memory::{Kept, Memory, reroute};
+pub use outline::{area, body, bounds, edge, outside, overlap};
 pub use plane::{pour, pour_all};
 pub use ratsnest::{Rat, ratsnest};
-pub use route::{Match, Order, Pair, Plan, Routed, Rules, autoroute, extent, route};
+pub use route::{EDGE, Match, Order, Pair, Plan, Routed, Rules, autoroute, extent, route};
 pub use write::{PCB_VERSION, write_board, write_board_outlined};

@@ -323,7 +323,7 @@ fn way<'g>(
     }
     // Leaning a little to the goal saves looking at every way that is as
     // long.
-    let mut ahead = Ahead::new(router, &task, Others::Block);
+    let mut ahead = Ahead::new(router, 0, &task, Others::Block);
     ahead.scale *= LEAN;
     let mut steps: Vec<Step> = Vec::new();
     let mut open: BinaryHeap<Open> = BinaryHeap::new();
@@ -381,7 +381,7 @@ fn way<'g>(
             if router.class(net, next) != Some(net.wide) {
                 continue;
             }
-            let mut length = router.pitch as f32 * router.price[layer].unwrap_or(1.0);
+            let mut length = router.pitch as f32 * router.price(next as usize, layer);
             if next_way % 2 == 1 {
                 length *= std::f32::consts::SQRT_2;
             }

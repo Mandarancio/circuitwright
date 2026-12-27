@@ -14,8 +14,8 @@ pub fn write_board(board: &Board) -> String {
     write(board, None)
 }
 
-/// Writes `board` with a rectangular outline from `min` to `max`. [`Board`]
-/// holds no outline, and KiCad cannot build a 3D body without one.
+/// Writes `board` with a rectangular outline from `min` to `max` if it states
+/// none itself: KiCad cannot build a 3D body without one.
 pub fn write_board_outlined(board: &Board, min: [f64; 2], max: [f64; 2]) -> String {
     write(board, Some((min, max)))
 }
@@ -64,8 +64,10 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
         ]));
     }
     let nets = &board.nets;
-    if let Some((min, max)) = outline {
-        doc.push(outline_sexp(min, max));
+    if board.outline.len() >= 3 {
+        doc.push(edge_sexp("gr_poly", vec![corners(&board.outline)]));
+    } else if let Some((min, max)) = outline {
+        doc.push(edge_sexp("gr_rect", vec![point("start", min), point("end", max)]));
     }
     for footprint in &board.footprints {
         doc.push(footprint_sexp(footprint, nets));
@@ -200,10 +202,12 @@ fn pad_sexp(pad: &Pad, nets: &[crate::board::Net]) -> Sexp {
         PadShape::Trapezoid => "trapezoid",
         PadShape::Custom => "custom",
     };
+    // A hole with no copper around it.
+    let bare = pad.number.is_empty() && pad.drill.is_some_and(|drill| drill >= pad.size[0].min(pad.size[1]));
     let mut body = vec![
         Sexp::Symbol("pad".into()),
         Sexp::String(pad.number.clone()),
-        Sexp::Symbol(if pad.smd { "smd" } else { "thru_hole" }.into()),
+        Sexp::Symbol(if pad.smd { "smd" } else if bare { "np_thru_hole" } else { "thru_hole" }.into()),
         Sexp::Symbol(shape.into()),
         Sexp::List(vec![
             Sexp::Symbol("at".into()),
@@ -236,22 +240,25 @@ fn pad_sexp(pad: &Pad, nets: &[crate::board::Net]) -> Sexp {
     Sexp::List(body)
 }
 
-fn outline_sexp(min: [f64; 2], max: [f64; 2]) -> Sexp {
-    Sexp::List(vec![
-        Sexp::Symbol("gr_rect".into()),
-        point("start", min),
-        point("end", max),
+/// A closed line on the layer of the board's edge.
+fn edge_sexp(kind: &str, shape: Vec<Sexp>) -> Sexp {
+    let mut body = vec![Sexp::Symbol(kind.into())];
+    body.extend(shape);
+    body.extend([
         Sexp::List(vec![
             Sexp::Symbol("stroke".into()),
             Sexp::List(vec![Sexp::Symbol("width".into()), num(0.1)]),
             Sexp::List(vec![Sexp::Symbol("type".into()), Sexp::Symbol("solid".into())]),
         ]),
         Sexp::List(vec![Sexp::Symbol("fill".into()), Sexp::Symbol("no".into())]),
-        Sexp::List(vec![
-            Sexp::Symbol("layer".into()),
-            Sexp::String("Edge.Cuts".into()),
-        ]),
-    ])
+        Sexp::List(vec![Sexp::Symbol("layer".into()), Sexp::String("Edge.Cuts".into())]),
+    ]);
+    Sexp::List(body)
+}
+
+/// `(pts (xy x y) ...)`
+fn corners(polygon: &[[f64; 2]]) -> Sexp {
+    Sexp::List(layer_list("pts", polygon.iter().map(|p| point("xy", *p)).collect()))
 }
 
 fn segment_sexp(seg: &Segment) -> Sexp {
@@ -291,9 +298,6 @@ fn zone_sexp(zone: &Zone, nets: &[crate::board::Net]) -> Sexp {
     let pair = |name: &str, value: f64| Sexp::List(vec![symbol(name), num(value)]);
     let layer =
         || Sexp::List(vec![symbol("layer"), Sexp::String(zone.layer.name().into())]);
-    let corners = |polygon: &[[f64; 2]]| {
-        Sexp::List(layer_list("pts", polygon.iter().map(|p| point("xy", *p)).collect()))
-    };
     let filled = !zone.fill.is_empty();
     let mut fill = vec![symbol("fill")];
     if filled {
@@ -312,6 +316,9 @@ fn zone_sexp(zone: &Zone, nets: &[crate::board::Net]) -> Sexp {
         Sexp::List(fill),
         Sexp::List(vec![symbol("polygon"), corners(&zone.polygon)]),
     ];
+    if zone.priority > 0 {
+        zone_fields.insert(4, pair("priority", f64::from(zone.priority)));
+    }
     for polygon in &zone.fill {
         zone_fields.push(Sexp::List(vec![symbol("filled_polygon"), layer(), corners(polygon)]));
     }
@@ -375,9 +382,11 @@ mod tests {
                 polygon: square(10.0),
                 min_thickness: 0.2,
                 clearance: 0.25,
+                priority: 2,
                 fill: vec![square(9.0)],
             }],
             thickness: 1.6,
+            outline: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 9.0], [4.0, 12.0]],
             ..Board::default()
         };
         assert_eq!(crate::load(&write_board(&board)).unwrap(), board);
@@ -442,6 +451,7 @@ mod tests {
                 net: 1,
             }],
             zones: vec![],
+            outline: vec![],
             thickness: 1.6,
         };
         let text = write_board(&board);

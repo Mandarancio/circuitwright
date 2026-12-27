@@ -221,6 +221,8 @@ pub enum BoardItem {
     Plane(Plane),
     Pair(Pair),
     Match(Match),
+    Shape(Shape),
+    Holes(Holes),
 }
 
 /// `layers 4`.
@@ -235,7 +237,46 @@ pub struct Layers {
 pub struct Plane {
     pub nets: Vec<Ident>,
     pub layer: Option<Ident>,
+    /// The corners of the region it fills, if not all of the board.
+    pub within: Option<Vec<[Value; 2]>>,
     pub span: Span,
+}
+
+/// How large the board is: `size 100, 80`, `format eurocard` or
+/// `outline 0, 0 to 50, 0 to 50, 30`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    /// Where its top left is; at 0, 0 when it does not say.
+    pub at: Option<[Value; 2]>,
+    pub rot: Option<Value>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapeKind {
+    Size { size: [Value; 2], corner: Option<Value> },
+    Format { name: Ident, length: Option<Value> },
+    Outline(Vec<[Value; 2]>),
+}
+
+/// Mounting holes: `hole 5, 5 m3`, or `holes m3 inset 4` for one in each
+/// corner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Holes {
+    /// Where, for a single one.
+    pub at: Option<[Value; 2]>,
+    pub size: HoleSize,
+    pub inset: Option<Value>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HoleSize {
+    /// By the screw that goes through: `m3`.
+    Screw(Ident),
+    /// By its diameter.
+    Wide(Value),
 }
 
 /// `pair USB_P, USB_N 0.2mm gap 0.15mm`: two nets side by side.

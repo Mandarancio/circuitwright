@@ -24,6 +24,7 @@ test "power light" {
 }
 
 board "sensor" {
+    size 42, 29 at 2, 7
     place J1 at 5, 15
     place F1.A.R1 at 15, 10
     place F1.A.C1 at 20, 20

@@ -51,6 +51,11 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("board", "place", "puts a part somewhere, in mm: `place R1 at 10, 5`"),
     ("board", "route", "lays the tracks of nets: `route VCC, GND 0.5mm`"),
     ("board", "plane", "fills a layer with a net: `plane GND on inner1`"),
+    ("board", "size", "how large the board is, in mm: `size 100, 80 corner 3`"),
+    ("board", "format", "a standard board or case: `format din_4`"),
+    ("board", "outline", "the board's edge by its corners: `outline 0, 0 to 50, 0 to 50, 30`"),
+    ("board", "hole", "a mounting hole: `hole 5, 5 m3`"),
+    ("board", "holes", "a mounting hole in each corner: `holes m3 inset 4`"),
     ("board", "pair", "two nets side by side: `pair P, N 0.2mm gap 0.15mm`"),
     ("board", "match", "makes nets equally long: `match D0, D1 within 0.3mm`"),
     ("board", "layers", "how many layers of copper: `layers 4`"),
@@ -77,7 +82,11 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("on board", "on", "the layer: `on bottom`"),
     ("on board", "rotated", "the angle, in degrees: `rotated 90`"),
     ("on board", "gap", "what is between the tracks of a pair"),
-    ("on board", "within", "how much the lengths may differ"),
+    ("on board", "within", "how much lengths may differ, or the region of a plane"),
+    ("on board", "to", "the next corner: `0, 0 to 50, 30`"),
+    ("on board", "corner", "what the corners are rounded by: `corner 3`"),
+    ("on board", "length", "how long a board is that can have any length"),
+    ("on board", "inset", "how far the holes are from the edges: `inset 4`"),
 ];
 
 /// What a word of the language says.
@@ -214,6 +223,25 @@ impl Project {
                         known
                     }
                     "layers" | "rules" | "stackup" => Vec::new(),
+                    "format" if line.len() == 1 => {
+                        cw_pcb::FORMATS.iter().map(|format| keyword(format.name, format.title)).collect()
+                    }
+                    "hole" | "holes" if line.len() == if first == "hole" { 4 } else { 1 } => {
+                        let screws = cw_pcb::format::SCREWS.iter();
+                        screws.map(|(name, size)| keyword(name, &format!("a hole of {size} mm"))).collect()
+                    }
+                    "size" | "format" | "outline" | "holes" | "hole" => {
+                        let known: &[&str] = match first {
+                            _ if line.len() == 1 => &[],
+                            "size" => &["corner", "at"],
+                            "format" => &["rotated", "at", "length"],
+                            "outline" => &["to"],
+                            "holes" => &["inset"],
+                            _ => &[],
+                        };
+                        let after = matches!(last, Some(Token::Ident { .. } | Token::Number { .. }));
+                        words("on board").into_iter().filter(|w| after && known.contains(&w.label.as_str())).collect()
+                    }
                     _ if listed || line.is_empty() => {
                         let mut nets = self.things(scope);
                         if first == "route" {
@@ -228,7 +256,16 @@ impl Project {
                             "match" => "within",
                             _ => return Vec::new(),
                         };
-                        words("on board").into_iter().filter(|word| word.label == wanted).collect()
+                        // Where a plane is: its layer, then its region.
+                        let region = first == "plane" && matches!(last, Some(Token::Ident { .. }));
+                        let on = line.iter().any(|t| matches!(t, Token::Ident { name, .. } if name == "on"));
+                        words("on board")
+                            .into_iter()
+                            .filter(|word| {
+                                word.label == wanted && !(first == "plane" && on)
+                                    || region && word.label == "within"
+                            })
+                            .collect()
                     }
                 }
             }

@@ -2,6 +2,7 @@
 name = "cw-lsp"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 cw-doc = { path = "../cw-doc" }
@@ -9,6 +10,7 @@ cw-kicad = { path = "../cw-kicad" }
 cw-lang = { path = "../cw-lang" }
 cw-netlist = { path = "../cw-netlist" }
 cw-parts = { path = "../cw-parts" }
+cw-pcb = { path = "../cw-pcb" }
 cw-thermal = { path = "../cw-thermal" }
 lsp-server = "0.10"
 # The last with paths in its `Url`.

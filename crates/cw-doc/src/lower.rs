@@ -29,7 +29,8 @@ use uuid::Uuid;
 
 use crate::arrange::arrange;
 use crate::meaning::Meanings;
-use crate::elaborate::{Elaborator, End, Named, did_you_mean};
+use crate::elaborate::{Elaborator, End, Named, Part, did_you_mean};
+use crate::section::Section;
 use crate::{package, symbol};
 
 /// Vertical distance between two consecutive parts, in millimetres.
@@ -79,6 +80,8 @@ pub struct Lowered {
     pub netlist: cw_netlist::Netlist,
     /// What the names in the code became.
     pub meanings: Meanings,
+    /// The parts of the circuit that can be drawn by themselves.
+    pub sections: Vec<Section>,
     /// What is allowed, but hardly meant.
     pub warnings: Vec<Diagnostic>,
 }
@@ -179,7 +182,7 @@ pub fn lower(document: &ast::Document) -> Result<Lowered, LowerError> {
 /// longest, and [`Lowered::routing`] has what is needed for them.
 pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
     let mut circuit = Elaborator::new(document)?;
-    let mut schematic = draw(&circuit);
+    let mut schematic = draw(&circuit, |_| true);
     arrange(&mut schematic, &circuit.library);
     let netlist = compare(&circuit, &schematic)?;
     let meanings = {
@@ -202,6 +205,7 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
         names: BTreeMap::new(),
         netlist: netlist.clone(),
         meanings,
+        sections: circuit.sections(),
         warnings: std::mem::take(&mut circuit.warnings),
     };
     let mut board_items = Vec::new();
@@ -236,8 +240,8 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
     Ok(lowered)
 }
 
-/// The parts and the nets, before the sheet is laid out.
-fn draw(circuit: &Elaborator) -> Schematic {
+/// The parts that are `wanted` and their nets, before the sheet is laid out.
+pub(crate) fn draw(circuit: &Elaborator, wanted: impl Fn(&Part) -> bool) -> Schematic {
     let mut schematic = Schematic::new("circuitwright");
     // So far apart that no pin is where another part is.
     let reach = circuit.library.iter().filter_map(cw_kicad::installed::extent);
@@ -256,6 +260,10 @@ fn draw(circuit: &Elaborator) -> Schematic {
         |span: Span| SourceSpan { file: span.file, start: span.start, end: span.end };
     let mut parts = Vec::new();
     for (index, part) in circuit.parts.iter().enumerate() {
+        if !wanted(part) {
+            parts.push(None);
+            continue;
+        }
         let mut at = place(index);
         // Upright, with the anode above, for chains run down the sheet.
         if circuit.library.iter().any(|lib| lib.lib_id == part.symbol && symbol::lies(lib)) {
@@ -282,7 +290,7 @@ fn draw(circuit: &Elaborator) -> Schematic {
             let hidden = |(name, value): (&str, &String)| Property { hidden: true, ..prop(name, value) };
             symbol.properties.extend(fields.map(hidden));
         }
-        parts.push(symbol);
+        parts.push(Some(symbol));
     }
     let mut rails = Vec::new();
     for (index, rail) in circuit.rails.iter().enumerate() {
@@ -300,13 +308,24 @@ fn draw(circuit: &Elaborator) -> Schematic {
     }
 
     let mut wires = Vec::new();
+    let mut used = vec![false; rails.len()];
     for net in circuit.nets() {
+        let here = |end: &End| matches!(end, End::Pin(part, _) if parts[*part].is_some());
+        let whole = parts.iter().all(Option::is_some);
+        if !whole && !net.ends.iter().any(here) {
+            continue;
+        }
         let ends: Vec<Point> = net
             .ends
             .iter()
             .filter_map(|end| match end {
-                End::Pin(part, number) => cw_netlist::pin_at(&parts[*part], &circuit.library, number),
-                End::Rail(rail) => Some(rails[*rail].at.position),
+                End::Pin(part, number) => {
+                    cw_netlist::pin_at(parts[*part].as_ref()?, &circuit.library, number)
+                },
+                End::Rail(rail) => {
+                    used[*rail] = true;
+                    Some(rails[*rail].at.position)
+                }
             })
             .collect();
         let mut ends = ends;
@@ -320,7 +339,15 @@ fn draw(circuit: &Elaborator) -> Schematic {
         let kind = if rail.is_some() { LabelKind::Local } else { LabelKind::Global };
         // Next to a pin, for a supply has its own label.
         let at = ends.get(usize::from(rail.is_some())).copied();
-        for name in net.names.iter().filter(|name| rail != Some(*name)) {
+        // One that goes on elsewhere says where to.
+        let away = net.ends.iter().find_map(|end| match end {
+            End::Pin(part, number) if parts[*part].is_none() => {
+                Some(format!("{}.{number}", circuit.parts[*part].reference))
+            }
+            _ => None,
+        });
+        let away = away.filter(|_| net.names.is_empty() && rail.is_none());
+        for name in net.names.iter().filter(|name| rail != Some(*name)).chain(&away) {
             let Some(at) = at else { continue };
             wires.push(Item::Label(Label::new(kind, name, at, Degrees(0.0))));
         }
@@ -328,8 +355,12 @@ fn draw(circuit: &Elaborator) -> Schematic {
             wires.push(Item::Wire(Wire::new(ends)));
         }
     }
-    schematic.items.extend(parts.into_iter().map(Item::Symbol));
-    for (symbol, rail) in rails.into_iter().zip(&circuit.rails) {
+    let whole = parts.iter().all(Option::is_some);
+    schematic.items.extend(parts.into_iter().flatten().map(Item::Symbol));
+    for ((symbol, rail), used) in rails.into_iter().zip(&circuit.rails).zip(used) {
+        if !whole && !used {
+            continue;
+        }
         let at = symbol.at.position;
         schematic.items.push(Item::Symbol(symbol));
         let label = Label::new(LabelKind::Power, &rail.net, at, Degrees(0.0));
@@ -639,7 +670,8 @@ fn board_from(
     let index = |name: &str| nets.iter().find(|n| n.name == name).map(|n| n.index);
     // Nets that are to be routed though no `route` says so.
     let mut implied: Vec<(usize, Span)> = Vec::new();
-    let mut planes: Vec<(usize, PcbLayer)> = Vec::new();
+    type Region = Option<Vec<[f64; 2]>>;
+    let mut planes: Vec<(usize, PcbLayer, Region)> = Vec::new();
 
     for item in items {
         match item {
@@ -760,15 +792,26 @@ fn board_from(
                 }
                 for net in &plane.nets {
                     let Some(number) = index(&net.name).filter(|net| *net != 0) else { continue };
-                    let free = |layer: &PcbLayer| planes.iter().all(|plane| plane.1 != *layer);
+                    // Two planes can be on one layer when each says where.
+                    let region = plane.within.as_ref().map(|corners| region(corners));
+                    let shared = |other: &(usize, PcbLayer, Option<Vec<[f64; 2]>>)| {
+                        matches!((&other.2, &region), (Some(a), Some(b)) if !pcb::overlap(a, b))
+                    };
+                    let free = |layer: &PcbLayer| {
+                        planes.iter().all(|plane| plane.1 != *layer || shared(plane))
+                    };
                     let on = wanted.and_then(|wanted| wanted.1).unwrap_or_else(|| {
                         let inner = layers.iter().filter(|l| matches!(l, PcbLayer::Inner(_)));
                         inner.copied().find(free).unwrap_or(PcbLayer::Bcu)
                     });
-                    if let Some(other) = planes.iter().find(|plane| plane.1 == on) {
+                    let whole = |plane: &&(usize, PcbLayer, Option<Vec<[f64; 2]>>)| {
+                        plane.1 == on && plane.2.is_none() && region.is_none()
+                    };
+                    if let Some(other) = planes.iter().find(whole) {
                         if other.0 != number {
                             let message = format!(
-                                "the plane of `{}` is on `{}` already: put `{}` on another layer",
+                                "the plane of `{}` is on `{}` already: put `{}` on another layer, or say \
+                                 where on this one with `within`",
                                 nets[other.0].name,
                                 layer_name(on),
                                 net.name
@@ -777,7 +820,7 @@ fn board_from(
                         }
                         continue;
                     }
-                    planes.push((number, on));
+                    planes.push((number, on, region));
                     implied.push((number, net.span));
                 }
             }
@@ -812,7 +855,11 @@ fn board_from(
                 routing.plan.matches.push(pcb::Match { nets: members, within });
                 routing.matches.push(group.span);
             }
-            ast::BoardItem::Layers(_) | ast::BoardItem::Stackup(_) | ast::BoardItem::Rules(_) => {}
+            ast::BoardItem::Shape(_)
+            | ast::BoardItem::Holes(_)
+            | ast::BoardItem::Layers(_)
+            | ast::BoardItem::Stackup(_)
+            | ast::BoardItem::Rules(_) => {}
         }
     }
     for (net, span) in implied {
@@ -825,19 +872,150 @@ fn board_from(
         }
     }
 
-    let mut board = PcbBoard { layers, nets, footprints, thickness, ..PcbBoard::default() };
+    let outline = shape(items, &symbols, &mut footprints, warnings);
+    let mut board = PcbBoard { layers, nets, footprints, outline, thickness, ..PcbBoard::default() };
+    for item in items {
+        let ast::BoardItem::Place(place) = item else { continue };
+        if let Some(part) = board.footprint_by_reference(&place.part.name)
+            && let Some(pad) = pcb::outside(&board, part)
+        {
+            let message = format!("pad {pad} of `{}` is not on the board", part.reference);
+            warnings.push(Diagnostic::warning(place.span, message));
+        }
+    }
     if let Some([min, max]) = pcb::extent(&board) {
-        let zone = |(net, layer): (usize, PcbLayer)| pcb::Zone {
-            net,
-            layer,
-            polygon: vec![min, [max[0], min[1]], max, [min[0], max[1]]],
-            min_thickness: 0.2,
-            clearance: routing.plan.rules.clearance,
-            fill: Vec::new(),
+        let whole = match board.outline.is_empty() {
+            true => vec![min, [max[0], min[1]], max, [min[0], max[1]]],
+            false => board.outline.clone(),
         };
-        board.zones = planes.into_iter().map(zone).collect();
+        let mut zones: Vec<pcb::Zone> = planes
+            .into_iter()
+            .map(|(net, layer, region)| pcb::Zone {
+                net,
+                layer,
+                polygon: region.unwrap_or_else(|| whole.clone()),
+                min_thickness: 0.2,
+                clearance: routing.plan.rules.clearance,
+                priority: 0,
+                fill: Vec::new(),
+            })
+            .collect();
+        // The smaller one is on top.
+        let sizes: Vec<f64> = zones.iter().map(|zone| pcb::area(&zone.polygon)).collect();
+        for (i, zone) in zones.iter_mut().enumerate() {
+            let below = |j: usize| sizes[j] > sizes[i] || sizes[j] == sizes[i] && j < i;
+            zone.priority = (0..sizes.len()).filter(|j| below(*j)).count() as u32;
+        }
+        board.zones = zones;
     }
     (board, routing)
+}
+
+/// The corners of a region; two are those of a rectangle.
+fn region(corners: &[[cw_lang::units::Value; 2]]) -> Vec<[f64; 2]> {
+    let corners: Vec<[f64; 2]> =
+        corners.iter().map(|corner| corner.each_ref().map(|value| value.length_mm())).collect();
+    match corners[..] {
+        [a, b] => vec![a, [b[0], a[1]], b, [a[0], b[1]]],
+        _ => corners,
+    }
+}
+
+/// The edge of the board, whose holes are added to its parts.
+fn shape(
+    items: &[ast::BoardItem],
+    symbols: &[&SymbolInstance],
+    footprints: &mut Vec<Footprint>,
+    warnings: &mut Vec<Diagnostic>,
+) -> Vec<[f64; 2]> {
+    use pcb::format;
+    let mut shape = format::Shape::default();
+    let mut warn = |span: Span, message: String| warnings.push(Diagnostic::warning(span, message));
+    for item in items {
+        let ast::BoardItem::Shape(said) = item else { continue };
+        if !shape.outline.is_empty() {
+            warn(said.span, "the board has its size already: this one is left out".into());
+            continue;
+        }
+        let found = match &said.kind {
+            ast::ShapeKind::Size { size, corner } => {
+                let size = size.each_ref().map(|value| value.length_mm());
+                let corner = corner.as_ref().map_or(0.0, |corner| corner.length_mm());
+                format::Shape { outline: format::rectangle(size, corner), holes: Vec::new() }
+            }
+            ast::ShapeKind::Outline(corners) => {
+                format::Shape { outline: region(corners), holes: Vec::new() }
+            }
+            ast::ShapeKind::Format { name, length } => {
+                let Some(format) = format::format(&name.name) else {
+                    let known = pcb::FORMATS.iter().map(|format| format.name.to_string()).collect();
+                    let hint = did_you_mean(&name.name, known);
+                    warn(name.span, format!("there is no format `{}`{hint}", name.name));
+                    continue;
+                };
+                if length.is_some() && !format.any_length {
+                    warn(said.span, format!("`{}` has one length only", format.name));
+                }
+                format.shape(length.as_ref().map(|length| length.length_mm()).filter(|l| *l > 0.0))
+            }
+        };
+        let turn = said.rot.as_ref().map_or(0.0, |turn| turn.scaled()) / 90.0;
+        if turn.fract() != 0.0 {
+            warn(said.span, "a board is rotated by quarters: 90, 180 or 270".into());
+        }
+        let at = said.at.as_ref().map_or([0.0; 2], |at| at.each_ref().map(|value| value.length_mm()));
+        let found = found.turned(turn.round() as i32).moved(at);
+        let area = pcb::area(&found.outline);
+        if area.is_nan() || area <= 0.0 {
+            warn(said.span, "a board of this size has no room".into());
+            continue;
+        }
+        shape = found;
+    }
+    for item in items {
+        let ast::BoardItem::Holes(said) = item else { continue };
+        let size = match &said.size {
+            ast::HoleSize::Wide(size) => size.length_mm(),
+            ast::HoleSize::Screw(name) => match format::screw(&name.name.to_lowercase()) {
+                Some(size) => size,
+                None => {
+                    let known: Vec<String> =
+                        format::SCREWS.iter().map(|screw| format!("`{}`", screw.0)).collect();
+                    let message =
+                        format!("there is no screw `{}`: write a diameter, or {}", name.name, known.join(", "));
+                    warn(said.span, message);
+                    continue;
+                }
+            },
+        };
+        if size <= 0.0 {
+            warn(said.span, "a hole has a diameter, as `3.2mm`".into());
+            continue;
+        }
+        if let Some(at) = &said.at {
+            shape.holes.push((at.each_ref().map(|value| value.length_mm()), size));
+            continue;
+        }
+        if shape.outline.is_empty() {
+            warn(said.span, "holes in the corners need a board with a `size` or a `format`".into());
+            continue;
+        }
+        let inset = said.inset.as_ref().map_or(format::inset(size), |inset| inset.length_mm());
+        let end = |axis: usize, pick: fn(f64, f64) -> f64, from: f64| {
+            shape.outline.iter().map(|corner| corner[axis]).fold(from, pick)
+        };
+        let low = [0, 1].map(|axis| end(axis, f64::min, f64::INFINITY) + inset);
+        let high = [0, 1].map(|axis| end(axis, f64::max, f64::NEG_INFINITY) - inset);
+        let corners = [low, [high[0], low[1]], [low[0], high[1]], high];
+        shape.holes.extend(corners.map(|at| (at, size)));
+    }
+    let taken: Vec<String> = symbols.iter().filter_map(|symbol| symbol_reference(symbol)).collect();
+    let free = (1..).map(|number| format!("H{number}")).filter(|name| !taken.contains(name));
+    let holes = shape.holes.iter().zip(free).map(|((at, size), name)| {
+        format::hole(&name, &format!("fp-{}", Uuid::new_v4()), *at, *size)
+    });
+    footprints.extend(holes);
+    shape.outline
 }
 
 /// How much matched lengths may differ when the code does not say, in
@@ -894,7 +1072,7 @@ fn apply(
 }
 
 /// The `Reference` property of a symbol, if it carries one.
-fn symbol_reference(symbol: &SymbolInstance) -> Option<String> {
+pub(crate) fn symbol_reference(symbol: &SymbolInstance) -> Option<String> {
     symbol
         .properties
         .iter()
@@ -963,7 +1141,7 @@ mod tests {
         let (document, problems, _) = cw_lang::parse(code);
         assert!(problems.is_empty());
         let circuit = Elaborator::new(&document).unwrap();
-        let sheet = draw(&circuit);
+        let sheet = draw(&circuit, |_| true);
         assert!(compare(&circuit, &sheet).is_ok());
 
         let pin = |part: usize| {

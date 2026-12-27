@@ -21,6 +21,7 @@ use cw_lang::units::{BaseUnit, Value};
 
 use crate::meaning::{Circuit, Meanings, Thing};
 use crate::lower::LowerError;
+use crate::section::{Section, Subsheet};
 use crate::models::{self, Kind, Library, Used};
 use crate::{library, symbol};
 
@@ -39,6 +40,8 @@ pub(crate) struct Part {
     pub props: Vec<(String, String)>,
     pub model: Option<Model>,
     pub span: Span,
+    /// The scope it is in.
+    pub scope: usize,
 }
 
 /// How a part is simulated.
@@ -90,6 +93,8 @@ struct Scope<'a> {
     circuit: Circuit,
     /// The scope around the place this one's code is written in.
     around: Option<usize>,
+    /// The scope it is used in, and the name it has there.
+    placed: Option<(usize, &'a ast::Ident)>,
     circuits: HashMap<String, (&'a CircuitDef, usize)>,
     params: HashMap<String, (&'a ParamValue, usize)>,
     /// The kinds of part defined here.
@@ -711,6 +716,7 @@ impl<'a> Elaborator<'a> {
             props: fields,
             model,
             span: assign.span,
+            scope,
         });
         Ok(())
     }
@@ -972,7 +978,7 @@ impl<'a> Elaborator<'a> {
     /// Places a circuit's parts in a scope of their own.
     fn instance(
         &mut self,
-        name: &ast::Ident,
+        name: &'a ast::Ident,
         circuit: &ast::Ident,
         given: &'a [Prop],
         scope: usize,
@@ -994,6 +1000,7 @@ impl<'a> Elaborator<'a> {
             prefix: prefix.clone(),
             circuit: Some((definition.name.span.file, definition.name.name.clone())),
             around: Some(written_in),
+            placed: Some((scope, name)),
             ..Scope::default()
         });
         self.scopes[scope].instances.insert(name.name.clone(), inner);
@@ -1396,6 +1403,60 @@ impl<'a> Elaborator<'a> {
         let ground = |end: &End| matches!(end, End::Rail(rail) if self.rails[*rail].ground);
         nets.sort_by_key(|(_, net)| net.ends.iter().any(ground));
         nets.into_iter().map(|(_, net)| net).collect()
+    }
+
+    /// The sheet by its files, and in each the circuits used there, with
+    /// what is in them. Files that place no part are left out.
+    pub fn sections(&self) -> Vec<Section> {
+        // The uses around a scope, the outermost first, itself the last.
+        let uses = |scope: usize| {
+            let mut uses = Vec::new();
+            let mut at = scope;
+            while let Some((outer, _)) = self.scopes[at].placed {
+                uses.insert(0, at);
+                at = outer;
+            }
+            uses
+        };
+        let mut files: Vec<(u32, Vec<Section>)> = Vec::new();
+        let mut file = |number: u32| match files.iter().position(|file| file.0 == number) {
+            Some(at) => at,
+            None => {
+                let part = Section { part: Subsheet::File(number), name: String::new(), depth: 0, parts: Vec::new() };
+                files.push((number, vec![part]));
+                files.len() - 1
+            }
+        };
+        let mut found: Vec<(usize, Vec<usize>, String)> = Vec::new();
+        for part in &self.parts {
+            let uses = uses(part.scope);
+            let outermost = uses.first().and_then(|scope| self.scopes[*scope].placed);
+            let number = outermost.map_or(part.span.file, |(_, name)| name.span.file);
+            found.push((file(number), uses, part.reference.clone()));
+        }
+        for (file, uses, reference) in found {
+            let sections = &mut files[file].1;
+            sections[0].parts.push(reference.clone());
+            let mut above = 0;
+            for (depth, scope) in uses.into_iter().enumerate() {
+                let here = &self.scopes[scope];
+                let this = Subsheet::Use(here.prefix.clone());
+                let at = sections.iter().position(|section| section.part == this).unwrap_or_else(|| {
+                    // After all that is in the one around it.
+                    let inside = sections[above + 1..].iter().take_while(|s| s.depth > depth).count();
+                    let name = here.placed.map_or("", |(_, name)| &name.name);
+                    let circuit = here.circuit.as_ref().map_or("", |circuit| &circuit.1);
+                    let name = format!("{name} ({circuit})");
+                    let section = Section { part: this, name, depth: depth + 1, parts: Vec::new() };
+                    sections.insert(above + 1 + inside, section);
+                    above + 1 + inside
+                });
+                sections[at].parts.push(reference.clone());
+                above = at;
+            }
+        }
+        files.sort_by_key(|file| file.0);
+        files.into_iter().flat_map(|file| file.1).collect()
     }
 
     /// What `path` stands for on the sheet, if it is anything.

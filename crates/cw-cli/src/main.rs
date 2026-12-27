@@ -8,6 +8,7 @@ mod apply;
 mod code;
 mod error;
 mod fmt;
+mod mcp;
 mod netlist;
 mod part;
 mod project;
@@ -44,8 +45,13 @@ circuit code:
                                    netlist and the list of parts to build/;
                                    Gerbers and a 3D model need KiCad
 
+  formats                          the standard boards and cases, with their
+                                   sizes in mm
   fmt [--check] <file.ecl>...      lay out code; with --check only say which
                                    files are not, and fail if there are any
+  guide                            the guide to the language, in Markdown
+  mcp                              serve an AI assistant on stdin and stdout, by
+                                   the Model Context Protocol
   lsp                              serve an editor on stdin and stdout by the
                                    Language Server Protocol
 
@@ -102,6 +108,15 @@ fn main() -> ExitCode {
         };
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if args == ["mcp"] {
+        return match mcp::serve(std::io::stdin().lock(), std::io::stdout(), &cwd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("circuitwright-cli mcp: {error}");
+                ExitCode::from(FAILURE)
+            }
+        };
+    }
     // Only `apply -` reads standard input; nothing else waits on a terminal.
     let mut stdin = String::new();
     if reads_stdin(&args)
@@ -165,6 +180,10 @@ enum Command {
         name: String,
     },
     Check,
+    /// The standard boards.
+    Formats,
+    /// The guide to the language.
+    Guide,
     Sim {
         csv: Option<PathBuf>,
     },
@@ -214,6 +233,8 @@ impl Command {
         match self {
             Self::New { .. } => "new",
             Self::Check => "check",
+            Self::Formats => "formats",
+            Self::Guide => "guide",
             Self::Sim { .. } => "sim",
             Self::Test => "test",
             Self::Build { .. } => "build",
@@ -251,6 +272,8 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
     let result = match &line.command {
         Command::New { name } => code::new(cwd, name),
         Command::Check => code::check(cwd, project),
+        Command::Formats => Ok(code::formats()),
+        Command::Guide => Ok(json!({ "guide": include_str!("../../../docs/language.md") })),
         Command::Sim { csv } => code::sim(cwd, project, csv.as_deref()),
         Command::Test => code::test(cwd, project),
         Command::Build { out, extras } => code::build(cwd, project, out.as_deref(), *extras),
@@ -339,6 +362,8 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
             Ok(Command::New { name: name.to_string() })
         }
         ["check"] => Ok(Command::Check),
+        ["formats"] => Ok(Command::Formats),
+        ["guide"] => Ok(Command::Guide),
         ["sim"] => Ok(Command::Sim { csv: None }),
         ["sim", "--csv", folder] => Ok(Command::Sim { csv: Some(PathBuf::from(folder)) }),
         ["sim", ..] => Err("sim takes only --csv <dir>".to_string()),

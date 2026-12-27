@@ -74,9 +74,8 @@ pub struct Scene<'a> {
     /// table's swatches use.
     pub thermal: Option<&'a cw_thermal::ThermalReport>,
     pub lit: &'a Highlight,
-    /// Whether to draw the board body around the parts. The board model
-    /// holds no outline, so only a board from the code, whose 3D model
-    /// gets the same body, is drawn with one.
+    /// Whether a board that states no outline is drawn with the body its 3D
+    /// model gets around the parts: one from the code is.
     pub body: bool,
 }
 
@@ -92,7 +91,8 @@ pub fn show(
     nav: &mut Nav,
 ) -> Option<Click<String>> {
     let (board, layer) = (scene.board, scene.layer);
-    let bounds = if scene.body { board_body(board) } else { board_bounds(board) };
+    let has_body = scene.body || board.outline.len() >= 3;
+    let bounds = if has_body { board_body(board) } else { board_bounds(board) };
     let response = nav.interact(ui, rect, bounds);
     let painter = ui.painter().with_clip_rect(rect);
     nav.paint_grid(&painter, rect, GRID);
@@ -103,8 +103,17 @@ pub fn show(
     let mm = |value: f64| (value * f64::from(nav.scale())) as f32;
     let on_screen =
         |b: &Bounds| egui::Rect::from_two_pos(at([b.min.x.0, b.min.y.0]), at([b.max.x.0, b.max.y.0]));
-    if scene.body {
-        painter.rect_filled(on_screen(&bounds), 3.0, SUBSTRATE);
+    if let Some(edge) = cw_pcb::edge(board).filter(|_| has_body) {
+        let mut mesh = egui::Mesh::default();
+        for strip in cw_pcb::plane::strips(&edge) {
+            let first = mesh.vertices.len() as u32;
+            strip.iter().for_each(|corner| mesh.colored_vertex(at(*corner), SUBSTRATE));
+            mesh.add_triangle(first, first + 1, first + 2);
+            mesh.add_triangle(first, first + 2, first + 3);
+        }
+        painter.add(mesh);
+        let rim = edge.iter().map(|corner| at(*corner)).collect();
+        painter.add(PathShape::closed_line(rim, egui::Stroke::new(1.0, SILK.gamma_multiply(0.5))));
     }
 
     let on = response.clicked().then(|| {
@@ -320,7 +329,7 @@ fn footprint_body(footprint: &cw_pcb::Footprint) -> Bounds {
     bounds
 }
 
-/// The board material a board without an outline gets.
+/// The box around the board material.
 fn board_body(board: &Board) -> Bounds {
     bounds_of(cw_pcb::body(board))
 }

@@ -258,6 +258,44 @@ board {
 }
 ```
 
+### Size and mounting
+
+```ecl
+board {
+    size 80, 50 corner 3      # width, height, and how round the corners are
+    holes m3                  # a hole for a screw in each corner
+}
+```
+
+State the size of a board that is to be made: without one its edge is a
+rectangle around the parts, which moves with them. Its corner at the top
+left is `0, 0`, unless `at x, y` follows the size. `holes` has 4 mm from the
+edges to the middle of the holes with `inset 4`; `hole 20, 5 m3` makes one, and
+`hole 20, 5 3.2mm` one of any size. The screws are `m2`, `m2.5`, `m3` and `m4`.
+Holes are called `H1`, `H2`, … on the board. Tracks and planes keep 0.5 mm from
+the edge, and a warning tells of pads that are not on the board.
+
+`format` takes a standard board instead of a size, with its holes if it has any:
+
+```ecl
+board {
+    format din_4 rotated 90
+}
+```
+
+- DIN rail cases: `din_1` to `din_6`, `din_9` and `din_12`, by their modules of
+  17.5 mm; `din_um72 length 120` for a profile that is cut to length.
+- Hammond cases: `hammond_1455c801`, `hammond_1455c1201`, `hammond_1455j1201`,
+  `hammond_1455j1601`, `hammond_1455k1201`, `hammond_1455k1601`,
+  `hammond_1455l1201`, `hammond_1455l1601`, `hammond_1455n1201`,
+  `hammond_1455n1601`, `hammond_1593k`.
+- Racks: `eurocard`.
+- Add-on boards: `raspberry_pi_hat`, `raspberry_pi_uhat`, `arduino_uno`,
+  `arduino_mega`, `arduino_nano`, `beaglebone_cape`, `launchpad_40`.
+
+Compare the size with the drawing of the case before you have a board made. Any
+other shape is given by its corners: `outline 0, 0 to 50, 0 to 50, 30 to 0, 20`.
+
 ### Layers and planes
 
 ```ecl
@@ -274,11 +312,25 @@ and `B.Cu` work too. Vias go through all of them.
 
 `plane` fills a layer with the copper of a net, around everything else there.
 Without `on` it is on the first free layer inside the board, or else on the
-bottom. A layer has one plane. The net needs no `route`: its pads go down to
-the plane by a via, and those that go through the board join it by four spokes,
+bottom. The net needs no `route`: its pads go down to the plane by a via, and those that go through the board join it by four spokes,
 so that they can be soldered. No tracks of other nets are put on an inner layer
 with a plane. On an outer one they are, though as few as can be; where they cut
 the plane in pieces, these are joined by tracks.
+
+A layer can have several planes, each `within` a part of the board, such as one
+ground for each side of an isolated circuit:
+
+```ecl
+board {
+    layers 4
+    plane GND  on inner1 within 0, 0 to 48, 50
+    plane GNDA on inner1 within 52, 0 to 100, 50
+}
+```
+
+Two points are the corners of a rectangle, more are those of any shape. One
+plane may lie inside another, which leaves room for it, but not overlap it
+partly. Tracks can cross what is free between the planes.
 
 ### Pairs and equal lengths
 

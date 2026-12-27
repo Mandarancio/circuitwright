@@ -222,6 +222,63 @@ fn the_views_show_what_the_cursor_is_on() {
 }
 
 #[test]
+fn a_part_of_the_circuit_is_shown_by_itself() {
+    let mut window = Window::at(
+        "|VCC = 5V\ncircuit load {\n    input a\n    R1 = 1k\n    a -- R1 -- GND\n}\nX1 = load { a = VCC }\nR7 = 1k\nVCC -- R7 -- GND\n",
+    );
+    window.desk.layout = Layout::single(View::Schematic);
+    window.frame(vec![]);
+    let shows = |window: &mut Window, text: &str| find(&window.frame(vec![]), text).is_some();
+    assert!(shows(&mut window, "R7") && shows(&mut window, "X1_R1"));
+    window.click("Whole circuit");
+    window.click("X1 (load)");
+    assert!(!shows(&mut window, "R7") && shows(&mut window, "X1_R1"));
+    window.click("Up");
+    assert!(shows(&mut window, "R7"));
+}
+
+/// The edge around the parts is only a guess until the code says it.
+#[test]
+fn the_outline_is_written_into_the_code() {
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Pcb);
+    window.frame(vec![]);
+    assert!(!window.desk.workbench.buffer.contains("size"));
+    window.click("Write outline");
+    let workbench = &window.desk.workbench;
+    assert!(workbench.buffer.contains("    size "), "{}", workbench.buffer);
+    assert!(workbench.pcb.board.as_ref().unwrap().outline.len() >= 4);
+    assert!(find(&window.frame(vec![]), "Write outline").is_none());
+}
+
+/// The one at the top right, which is there in every workspace.
+#[test]
+fn the_run_button_runs_the_simulation() {
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Pcb);
+    window.frame(vec![]);
+    window.click("Run");
+    assert!(window.desk.workbench.sim.running() || window.desk.workbench.sim.ran);
+}
+
+/// From the menu into the code, and from there to the board.
+#[test]
+fn a_case_is_chosen_for_the_board() {
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Pcb);
+    window.frame(vec![]);
+    window.click("Size");
+    window.click("DIN rail");
+    let title = cw_pcb::FORMATS.iter().find(|format| format.name == "din_4").unwrap().title;
+    window.click(title);
+    let workbench = &window.desk.workbench;
+    assert!(workbench.buffer.contains("    format din_4\n"), "{}", workbench.buffer);
+    assert!(workbench.dirty());
+    let (min, max) = cw_pcb::body(workbench.pcb.board.as_ref().unwrap()).unwrap();
+    assert_eq!([max[0] - min[0], max[1] - min[1]], [68.0, 86.5]);
+}
+
+#[test]
 fn clicking_a_part_on_the_board_picks_it_everywhere() {
     let mut window = Window::open();
     let rect = window.area(View::Pcb).1;

@@ -321,7 +321,12 @@ fn an_outline_has_the_parts_under_their_circuits() {
 
 #[test]
 fn every_name_in_the_examples_is_known() {
-    for example in ["blinker", "sensor"] {
+    let mut examples = vec!["blinker", "sensor"];
+    // Its parts are from KiCad's libraries.
+    if cw_kicad::installed::symbol("MCU_RaspberryPi:RP2354A").is_ok() {
+        examples.push("daq");
+    }
+    for example in examples {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(example);
         let project = Project::open(&dir.join("main.ecl"), &dir, NONE);
         for (file, text) in project.files.texts.iter().enumerate() {
@@ -488,4 +493,15 @@ fn a_new_part_gets_a_free_name_and_a_line_among_the_others() {
     // Without parts it is before what connects them, or at the end.
     let files = Files::new(&[("main.ecl", "|VCC = 5V")]);
     assert_eq!(files.0.open().room_for_part(0), 8);
+}
+
+#[test]
+fn the_sizes_of_a_board_are_offered() {
+    let of = |code: &str| labels(&[("main.ecl", code)]);
+    let words = of("board {\n    |\n}");
+    for word in ["size", "format", "outline", "hole", "holes"] {
+        assert!(words.contains(&word.to_string()), "{word} in {words:?}");
+    }
+    assert!(of("board {\n    format din|\n}").contains(&"din_4".to_string()));
+    assert!(of("board {\n    holes |\n}").contains(&"m3".to_string()));
 }

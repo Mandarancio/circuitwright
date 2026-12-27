@@ -468,6 +468,36 @@ project \"p\" { simulate { ANALYSIS } }
         assert!(sweeps.len() == 2 && (sweeps[0] - 1e6).abs() < 1.0, "{sweeps:?}");
     }
 
+    /// The amplifier's supplies and ground come from a part without a model.
+    #[test]
+    fn a_side_that_nothing_supplies_does_not_fail_the_rest() {
+        let run = ran(
+            "VCC = 5V\nR1, R2 = 1k\nVCC -- R1 -- mid -- R2 -- GND\n\
+             part converter { pins 1 A, 2 B, 3 P, 4 N }\nU1 = converter\nVCC -- U1.A\nU1.B -- GND\n\
+             C1 = 1uF\nR3 = 1k\nD1 = led\nU1.P -- C1 -- U1.N\nU1.P -- R3 -- lit -- D1 -- U1.N\n\
+             R4 = 1k\nD2 = led\nR4 -- D2 -- GND\n\
+             test \"half\" { voltage mid = 2.5V }\n",
+        );
+        assert_eq!(run.error, None);
+        assert!(run.skipped.contains(&"U1".to_string()), "{:?}", run.skipped);
+        assert!(cw_doc::all_passed(&run.outcomes), "{:?}", run.outcomes);
+    }
+
+    /// The example of an instrument, down to its isolated side.
+    #[test]
+    fn the_instrument_passes_its_tests() {
+        if cw_kicad::installed::symbol("Timer:NE555P").is_err() {
+            return;
+        }
+        let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/daq/main.ecl");
+        let project = cw_lang::project::resolve(&entry, entry.parent().unwrap());
+        let lowered = cw_doc::lower_unrouted(&project.document).unwrap();
+        let run = run_all(&lowered, &analyses_of(&project.document), &Settings::default());
+        assert_eq!(run.error, None);
+        assert_eq!(run.outcomes.len(), 9);
+        assert!(cw_doc::all_passed(&run.outcomes), "{:?}", run.outcomes);
+    }
+
     #[test]
     fn quantities_read_as_engineers_write_them() {
         for (value, text) in [

@@ -1106,3 +1106,42 @@ fn help_is_no_error() {
         assert!(help["usage"].as_str().unwrap().contains("circuitwright-cli [--project"), "{help}");
     }
 }
+
+#[test]
+fn the_standard_boards_are_listed() {
+    let run = Scratch::new().run(&["formats"]);
+    assert_eq!(run.code, 0);
+    let formats = run.stdout["formats"].as_array().unwrap();
+    let four = formats.iter().find(|format| format["name"] == "din_4").unwrap();
+    assert_eq!((&four["group"], &four["size"]), (&json!("DIN rail"), &json!([68.0, 86.5])));
+}
+
+/// As a client talks to it: a line for each message, and only answers back.
+#[test]
+fn an_assistant_is_served_over_standard_input() {
+    let ask = |id: u32, method: &str, params: Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string() + "\n"
+    };
+    let input = ask(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {} }))
+        + "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+        + &ask(2, "tools/list", json!({}))
+        + &ask(3, "tools/call", json!({ "name": "language_guide" }))
+        + &ask(4, "tools/call", json!({ "name": "check", "arguments": { "project": "/nowhere" } }));
+    let run = Scratch::new().run_with_stdin(&["mcp"], &input);
+    assert_eq!((run.code, run.raw_stderr.as_str()), (0, ""));
+    let answers: Vec<Value> =
+        run.raw_stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(answers.iter().map(|answer| answer["id"].as_u64()).collect::<Vec<_>>(), [1, 2, 3, 4].map(Some));
+    assert_eq!(answers[0]["result"]["protocolVersion"], "2025-06-18");
+    let tools = answers[1]["result"]["tools"].as_array().unwrap();
+    // The guide for people names them all.
+    let guide = include_str!("../../../docs/assistants.md");
+    for tool in tools {
+        let name = format!("`{}`", tool["name"].as_str().unwrap());
+        assert!(guide.contains(&name), "{name}");
+    }
+    let text = |answer: &Value| answer["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text(&answers[2]).contains("The `.ecl` language"));
+    assert_eq!(answers[3]["result"]["isError"], true);
+    assert!(text(&answers[3]).contains("no_project"));
+}

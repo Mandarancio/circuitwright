@@ -881,6 +881,7 @@ dependencies = [
  "cw-lang",
  "cw-netlist",
  "cw-parts",
+ "cw-pcb",
  "cw-thermal",
  "lsp-server",
  "lsp-types",

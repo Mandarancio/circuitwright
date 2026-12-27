@@ -7,9 +7,8 @@
 //! never does that, and the result is compared with the connections the
 //! code states before it is accepted.
 
-use std::cmp::Reverse;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use cw_core::geometry::{Millimetres, Mirror, Placement, Point};
 use cw_core::schematic::{Item, Junction, LabelKind, Schematic};
@@ -76,7 +75,7 @@ pub(crate) fn arrange(schematic: &mut Schematic, library: &[LibSymbol]) {
     let nets = joined(schematic, &points);
     let shape = Shape::of(schematic, &parts, &points);
     let known = LAST.with_borrow(|last| {
-        last.as_ref().filter(|last| last.0 == shape).map(|last| last.1.clone())
+        last.iter().find(|last| last.0 == shape).map(|last| last.1.clone())
     });
     if let Some(sheet) = known {
         sheet.put(schematic);
@@ -92,14 +91,20 @@ pub(crate) fn arrange(schematic: &mut Schematic, library: &[LibSymbol]) {
             break;
         }
     }
-    LAST.set(Some((shape, Sheet::of(schematic))));
+    LAST.with_borrow_mut(|last| {
+        last.insert(0, (shape, Sheet::of(schematic)));
+        last.truncate(KEPT);
+    });
 }
 
 thread_local! {
-    /// The last sheet laid out. Most keys typed change a value or a
+    /// The last sheets laid out. Most keys typed change a value or a
     /// comment, and leave everything where it is.
-    static LAST: RefCell<Option<(Shape, Sheet)>> = const { RefCell::new(None) };
+    static LAST: RefCell<Vec<(Shape, Sheet)>> = const { RefCell::new(Vec::new()) };
 }
+
+/// How many are kept: the whole circuit, and the parts of it that are shown.
+const KEPT: usize = 8;
 
 /// All of a schematic that its layout depends on.
 #[derive(Debug, PartialEq)]
@@ -572,6 +577,43 @@ enum Terminal {
     Of(Option<usize>),
 }
 
+/// The states to go on from, the one of the least estimate first and of
+/// those the latest, which is the furthest. Estimates are small numbers, so
+/// there is a stack for each: a heap takes most of the time of a long wire.
+struct Queue {
+    first: i32,
+    /// No stack before this one has anything.
+    at: usize,
+    stacks: Vec<Vec<(i32, u32)>>,
+}
+
+impl Queue {
+    /// For estimates of `first` and up.
+    fn from(first: i32) -> Self {
+        Self { first, at: 0, stacks: Vec::new() }
+    }
+
+    fn push(&mut self, estimate: i32, cost: i32, state: usize) {
+        let stack = (estimate - self.first).max(0) as usize;
+        if stack >= self.stacks.len() {
+            self.stacks.resize_with(stack + 1, Vec::new);
+        }
+        self.stacks[stack].push((cost, state as u32));
+        self.at = self.at.min(stack);
+    }
+
+    /// The cost and the state.
+    fn pop(&mut self) -> Option<(i32, usize)> {
+        while self.at < self.stacks.len() {
+            if let Some((cost, state)) = self.stacks[self.at].pop() {
+                return Some((cost, state as usize));
+            }
+            self.at += 1;
+        }
+        None
+    }
+}
+
 /// Runs wires over the grid. What it knows of each cell is kept in rows:
 /// this runs on every key typed.
 struct Router {
@@ -744,16 +786,20 @@ impl Router {
         } else {
             STEP
         };
-        let least = |at: Cell| distance(at, to) * step;
+        // One that is not straight ahead takes a turn as well.
+        let least = |at: Cell| {
+            let turn = if at.0 != to.0 && at.1 != to.1 { TURN } else { 0 };
+            distance(at, to) * step + turn
+        };
         // A state is a cell and the way it was come to.
-        let mut queue = BinaryHeap::new();
+        let mut queue = Queue::from(least(from));
         for way in 0..4 {
             let state = 4 * start + way;
             self.best[state] = (self.search, 0, u32::MAX);
-            queue.push(Reverse((least(from), 0, state)));
+            queue.push(least(from), 0, state);
         }
         let mut end = None;
-        while let Some(Reverse((_, cost, state))) = queue.pop() {
+        while let Some((cost, state)) = queue.pop() {
             if self.best[state].1 < cost {
                 continue;
             }
@@ -783,7 +829,7 @@ impl Router {
                 let known = self.best[state_there];
                 if known.0 != self.search || cost < known.1 {
                     self.best[state_there] = (self.search, cost, state as u32);
-                    queue.push(Reverse((cost + least(there), cost, state_there)));
+                    queue.push(cost + least(there), cost, state_there);
                 }
             }
         }

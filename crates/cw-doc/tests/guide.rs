@@ -61,3 +61,37 @@ fn the_example_projects_have_no_problems() {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 }
+
+/// The instrument, whose board takes too long to route here: its code has no
+/// problems, and only the three parts of the barrier touch both grounds.
+#[test]
+fn the_instrument_is_isolated() {
+    if cw_kicad::installed::symbol("MCU_RaspberryPi:RP2354A").is_err() {
+        return;
+    }
+    let dir = root().join("examples/daq");
+    for entry in ["main.ecl", "lib/frontend.ecl"] {
+        let project = cw_lang::project::resolve(&dir.join(entry), &dir);
+        assert!(project.diagnostics.is_empty(), "{:?}", project.diagnostics);
+        let lowered = cw_doc::lower_unrouted(&project.document).unwrap_or_else(|e| panic!("{e}"));
+        assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
+        let Some(board) = lowered.board else { continue };
+        let net = |name: &str| board.nets.iter().find(|net| net.name == name).unwrap().index;
+        let (usb, analog) = (net("GND"), net("GNDA"));
+        let on = |part: &cw_pcb::Footprint, net| part.pads.iter().any(|pad| pad.net == net);
+        let both = board.footprints.iter().filter(|part| on(part, usb) && on(part, analog));
+        let mut both: Vec<&str> = both.map(|part| part.reference.as_str()).collect();
+        both.sort_unstable();
+        assert_eq!(both, ["U4", "U5", "U6"]);
+    }
+}
+
+#[test]
+fn the_guide_names_every_standard_board() {
+    let guide = include_str!("../../../docs/language.md");
+    for format in cw_pcb::FORMATS {
+        // The modules of the DIN rail are given as a range.
+        let named = guide.contains(&format!("`{}", format.name));
+        assert!(named || ["din_2", "din_3", "din_4", "din_5"].contains(&format.name), "{}", format.name);
+    }
+}

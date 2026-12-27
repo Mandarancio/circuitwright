@@ -27,6 +27,7 @@ test \"divider\" {
 }
 
 board {
+    size 40, 20
     place R1 at 10, 10
     place R2 at 20, 10
     place C1 at 30, 10

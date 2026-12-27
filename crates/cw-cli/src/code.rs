@@ -84,7 +84,11 @@ pub fn check(cwd: &Path, project: Option<&Path>) -> Result<Value, CliError> {
         let violations = cw_build::violations(board);
         let broken = violations.len();
         let unrouted = cw_pcb::ratsnest(board).len();
-        document["board"] = json!({ "violations": violations, "unrouted": unrouted });
+        document["board"] = json!({
+            "violations": violations,
+            "unrouted": unrouted,
+            "outline_in_code": board.outline.len() >= 3,
+        });
         if broken > 0 {
             let message = format!("the board breaks {broken} design rules");
             return Err(CliError::new("design_rules", message).with(document));
@@ -253,4 +257,19 @@ pub fn build(
 pub fn sheet(entry: &Path) -> Result<cw_kicad::sch::SchematicFile, CliError> {
     let design = Design::open_unrouted(entry);
     Ok(export::sheet(sound(entry, &design)?, &find::name(entry)))
+}
+
+/// The standard boards, for `format` in the code.
+pub fn formats() -> Value {
+    let formats = cw_pcb::FORMATS.iter().map(|format| {
+        json!({
+            "name": format.name,
+            "title": format.title,
+            "group": format.group.title(),
+            "size": format.size,
+            "any_length": format.any_length,
+            "mount": format.mount,
+        })
+    });
+    json!({ "formats": formats.collect::<Vec<_>>() })
 }

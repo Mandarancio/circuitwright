@@ -16,7 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The convergence options the original Python simulator used; kept verbatim
 /// so LED/diode stacks converge the same way they did before the port.
-pub const OPTIONS: &str = ".options gmin=1e-9 reltol=1e-3 vntol=1e-4 abstol=1e-9 method=trap";
+/// `rshunt` ties each node to ground with 1 Tohm: a part without a model is
+/// left out, and what it joined, such as an isolated side with its own ground,
+/// has no voltage otherwise and fails the whole run.
+pub const OPTIONS: &str =
+    ".options gmin=1e-9 reltol=1e-3 vntol=1e-4 abstol=1e-9 method=trap rshunt=1e12";
 
 /// One analysis request: `kind` is `op`, `dc`, `ac`, `tran`, `noise`, `sp`
 /// or `temp`; `params` are the raw key/value tokens the DSL parser produced,

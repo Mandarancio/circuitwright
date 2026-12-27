@@ -92,6 +92,7 @@ fn parse_model(fields: &[Sexp]) -> Option<Model> {
 
 fn parse_board(items: &[Sexp]) -> Board {
     let mut board = Board::default();
+    let mut edges = Vec::new();
     for item in items {
         let Some(fields) = as_list(item) else { continue };
         let Some(name) = head(fields) else { continue };
@@ -119,6 +120,7 @@ fn parse_board(items: &[Sexp]) -> Board {
             "zone" => {
                 board.zones.extend(parse_zones(fields));
             }
+            "gr_line" | "gr_arc" | "gr_rect" | "gr_poly" | "gr_circle" => edges.extend(parse_edge(name, fields)),
             "layers" => {
                 let names = fields[1..].iter().filter_map(as_list).filter_map(|l| l.get(1));
                 board.layers = names.filter_map(as_string).filter_map(Layer::from_name).collect();
@@ -132,6 +134,7 @@ fn parse_board(items: &[Sexp]) -> Board {
             _ => {}
         }
     }
+    board.outline = outline(edges);
     // Net indices may be sparse or unsorted; the model indexes by KiCad's
     // net number, so pad the table up to the largest index seen.
     let max_index = board.nets.iter().map(|net| net.index).max().unwrap_or(0);
@@ -142,6 +145,88 @@ fn parse_board(items: &[Sexp]) -> Board {
     }
     board.nets.sort_by_key(|net| net.index);
     board
+}
+
+/// A line on the layer of the board's edge, as its points.
+fn parse_edge(kind: &str, fields: &[Sexp]) -> Option<Vec<[f64; 2]>> {
+    let field = |name: &str| fields.iter().filter_map(as_list).find(|inner| head(inner) == Some(name));
+    if field("layer").and_then(|layer| layer.get(1)).and_then(as_string) != Some("Edge.Cuts") {
+        return None;
+    }
+    let at = |name: &str| field(name).and_then(numbers).map(|(x, y)| [x, y]);
+    // Along a circle from an angle, by so much.
+    let around = |centre: [f64; 2], radius: f64, from: f64, by: f64| {
+        let steps = ((by.abs() / std::f64::consts::FRAC_PI_2 * 8.0).ceil() as usize).max(1);
+        (0..=steps).map(move |step| {
+            let (sin, cos) = (from + by * step as f64 / steps as f64).sin_cos();
+            [centre[0] + radius * cos, centre[1] + radius * sin]
+        })
+    };
+    let turn = std::f64::consts::TAU;
+    Some(match kind {
+        "gr_poly" => {
+            let mut corners = parse_polygon(fields);
+            corners.extend(corners.first().copied());
+            corners
+        }
+        "gr_rect" => {
+            let (a, b) = (at("start")?, at("end")?);
+            vec![a, [b[0], a[1]], b, [a[0], b[1]], a]
+        }
+        "gr_circle" => {
+            let (centre, end) = (at("center")?, at("end")?);
+            around(centre, (end[0] - centre[0]).hypot(end[1] - centre[1]), 0.0, turn).collect()
+        }
+        "gr_arc" => {
+            let (a, m, b) = (at("start")?, at("mid")?, at("end")?);
+            let square = |p: [f64; 2]| p[0] * p[0] + p[1] * p[1];
+            let d = 2.0 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
+            if d.abs() < 1e-9 {
+                return Some(vec![a, b]);
+            }
+            let (sa, sm, sb) = (square(a), square(m), square(b));
+            let centre = [
+                (sa * (m[1] - b[1]) + sm * (b[1] - a[1]) + sb * (a[1] - m[1])) / d,
+                (sa * (b[0] - m[0]) + sm * (a[0] - b[0]) + sb * (m[0] - a[0])) / d,
+            ];
+            let angle = |p: [f64; 2]| (p[1] - centre[1]).atan2(p[0] - centre[0]);
+            let (from, by) = (angle(a), (angle(b) - angle(a)).rem_euclid(turn));
+            let by = if (angle(m) - from).rem_euclid(turn) <= by { by } else { by - turn };
+            let mut points: Vec<[f64; 2]> =
+                around(centre, (a[0] - centre[0]).hypot(a[1] - centre[1]), from, by).collect();
+            // Its ends are those of the lines next to it.
+            let last = points.len() - 1;
+            (points[0], points[last]) = (a, b);
+            points
+        }
+        _ => vec![at("start")?, at("end")?],
+    })
+}
+
+/// The largest closed line of those that make up the edge: the others are
+/// cut out within it.
+fn outline(mut edges: Vec<Vec<[f64; 2]>>) -> Vec<[f64; 2]> {
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01;
+    let mut best = Vec::new();
+    while let Some(mut line) = edges.pop() {
+        while !near(line[0], line[line.len() - 1]) {
+            let end = line[line.len() - 1];
+            let next = edges.iter().position(|edge| near(edge[0], end) || near(edge[edge.len() - 1], end));
+            let Some(next) = next else { break };
+            let mut next = edges.swap_remove(next);
+            if !near(next[0], end) {
+                next.reverse();
+            }
+            line.extend(next.into_iter().skip(1));
+        }
+        if line.len() > 3 && near(line[0], line[line.len() - 1]) {
+            line.pop();
+            if crate::area(&line) > crate::area(&best) {
+                best = line;
+            }
+        }
+    }
+    best
 }
 
 /// `(net <index> <name>)` — the name is escaped in the file; the sexpr
@@ -394,6 +479,7 @@ fn parse_zones(fields: &[Sexp]) -> Vec<Zone> {
                     }
                 }
             }
+            Some("priority") => zone.priority = number(inner) as u32,
             Some("min_thickness") => zone.min_thickness = number(inner),
             Some("connect_pads") => {
                 let clearance = inner.iter().filter_map(as_list);
@@ -515,6 +601,25 @@ mod tests {
         assert_eq!(pads, [("1", 2, false), ("J1_2", 1, true), ("", 2, false)]);
         // `at` is in inches.
         assert_eq!((found.models[0].path.as_str(), found.models[0].offset), ("A_0.6.stp", [-12.7, 6.35, 0.254]));
+    }
+
+    #[test]
+    fn the_edge_is_put_together_from_its_lines_and_arcs() {
+        let line = |from: &str, to: &str| {
+            format!("(gr_line (start {from}) (end {to}) (layer \"Edge.Cuts\"))")
+        };
+        // Not in order, one the other way around; one corner is round.
+        let text = format!(
+            "(kicad_pcb (version 20241229) (net 0 \"\") {} {} {} {} (gr_arc (start 48 0) (mid 49.4142 0.5858) (end 50 2) (layer \"Edge.Cuts\")) (gr_circle (center 10 10) (end 12 10) (layer \"Edge.Cuts\")))",
+            line("0 0", "48 0"), line("0 30", "0 0"), line("50 2", "50 30"), line("0 30", "50 30"),
+        );
+        let board = load(&text).unwrap();
+        let (min, max) = crate::body(&board).unwrap();
+        for (is, want) in [min[0], min[1], max[0], max[1]].into_iter().zip([0.0, 0.0, 50.0, 30.0]) {
+            assert!((is - want).abs() < 1e-6, "{min:?} {max:?}");
+        }
+        assert!(crate::geometry::inside([49.0, 1.2], &board.outline));
+        assert!(!crate::geometry::inside([49.8, 0.2], &board.outline));
     }
 
     #[test]

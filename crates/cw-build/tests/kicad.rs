@@ -80,6 +80,10 @@ fn kicad_reads_the_examples() {
     for name in ["blinker", "sensor"] {
         agrees(name, &examples.join(name).join("main.ecl"));
     }
+    // Its parts are from KiCad's libraries.
+    if cw_kicad::installed::symbol("MCU_RaspberryPi:RP2354A").is_ok() {
+        agrees("daq", &examples.join("daq/main.ecl"));
+    }
 }
 
 /// The supplies are driven: no error of KiCad's rules is about power.

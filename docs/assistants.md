@@ -1,0 +1,61 @@
+# Circuitwright for AI assistants
+
+An assistant such as Claude can write circuit code, check it, simulate it and
+export it. There are two parts, and each works without the other:
+
+- the **MCP server**, `circuitwright-cli mcp`, gives it the tools;
+- the **skill**, [`skills/circuitwright`](../skills/circuitwright/SKILL.md), tells
+  it how to work with them.
+
+This is apart from the assistant in the application's own window.
+
+## The server
+
+Install the programs with `cargo xtask install`. Then, for Claude Code:
+
+```sh
+claude mcp add --scope user circuitwright -- circuitwright-cli mcp
+```
+
+Other programs that speak the Model Context Protocol take it as JSON. If they do
+not find the program, give its whole path, from `which circuitwright-cli`:
+
+```json
+{
+  "mcpServers": {
+    "circuitwright": { "command": "circuitwright-cli", "args": ["mcp"] }
+  }
+}
+```
+
+| Tools | What they do |
+|---|---|
+| `language_guide`, `board_formats` | the language, and the standard boards |
+| `new_project`, `read_code`, `write_code`, `format_code` | the code |
+| `check`, `test`, `simulate`, `nets`, `components` | what is right and wrong with it |
+| `build` | the files for KiCad and for the board maker |
+| `search_parts`, `show_part` | the libraries on this computer |
+| `search_online`, `import_part`, `fetch_part` | parts from elsewhere |
+
+Each answers with the JSON of the [command](cli.md) that does the same.
+
+- `write_code` writes only `.ecl` files, and only within the project's folder.
+- `build` and `import_part` replace files of the same name. `check` keeps the
+  board's tracks in the project's `.elec`.
+- Only the last row goes to the network. `search_online` sends the words of the
+  search; `fetch_part` works only after you have accepted EasyEDA's licence in
+  the settings.
+- The server runs as you and can read any project that you can. Let the
+  assistant ask before it writes, if you want to see each change.
+
+## The skill
+
+For Claude Code, copy it to your own skills, or to `.claude/skills` in a project:
+
+```sh
+mkdir -p ~/.claude/skills
+cp -r skills/circuitwright ~/.claude/skills/
+```
+
+It is a plain Markdown file, so other assistants can take it as instructions. It
+works with the command line too, when there is no server.

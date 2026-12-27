@@ -6,7 +6,9 @@
 
 pub mod export;
 pub mod find;
+pub mod routes;
 pub mod settings;
+pub mod shape;
 pub mod sim;
 
 pub use settings::Settings;
@@ -38,7 +40,7 @@ impl Design {
         if let Some(lowered) = &mut design.lowered {
             // Routing adds to the warnings, which are told already.
             let told = lowered.warnings.len();
-            lowered.route();
+            routed(lowered, entry);
             design.problems.extend(lowered.warnings.iter().skip(told).cloned());
         }
         design
@@ -60,6 +62,17 @@ impl Design {
         let (line, column) = LineMap::new(text).line_col(span.start);
         (self.files.files.get(file).cloned().unwrap_or_default(), line, column)
     }
+}
+
+/// Routes the board of the project that begins with `entry`, or takes the
+/// tracks that are kept there.
+fn routed(lowered: &mut Lowered, entry: &Path) {
+    let Some(board) = &mut lowered.board else { return };
+    let (never, file) = (std::sync::atomic::AtomicBool::new(false), routes::file(entry));
+    let plan = &lowered.routing.plan;
+    let Some((routed, _)) = routes::route(board, plan, None, Some(&file), &never) else { return };
+    lowered.warnings.extend(lowered.routing.warnings(board, &routed));
+    routed.apply(board);
 }
 
 /// The design rules a board breaks, in words.

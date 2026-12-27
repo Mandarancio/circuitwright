@@ -2,7 +2,8 @@
 //! room for them.
 
 use super::pair::{Lane, Link};
-use super::{Match, Pair, Plan, Rules, extent};
+use super::{EDGE, Match, Pair, Plan, Rules, extent};
+use crate::geometry::{inside, sides};
 use crate::board::{Board, Layer, Segment};
 use crate::drc::pad_on;
 use crate::geometry::{between_lines, line_to_pad};
@@ -139,9 +140,15 @@ pub(super) fn length(board: &Board, net: usize) -> f64 {
     own.map(|t| (t.start[0] - t.end[0]).hypot(t.start[1] - t.end[1])).sum()
 }
 
-fn in_extent(bounds: Option<[Point; 2]>, points: &[Point], half: f64) -> bool {
+/// Whether a line of corners is where copper can be on `board`.
+fn in_extent(board: &Board, bounds: Option<[Point; 2]>, points: &[Point], half: f64) -> bool {
     let Some([min, max]) = bounds else { return false };
-    points.iter().all(|p| (0..2).all(|i| p[i] - half >= min[i] && p[i] + half <= max[i]))
+    points.iter().all(|p| {
+        (0..2).all(|i| p[i] - half >= min[i] && p[i] + half <= max[i])
+            && (board.outline.is_empty() || inside(*p, &board.outline))
+    }) && points.windows(2).all(|two| {
+        sides(&board.outline).all(|side| between_lines((two[0], two[1]), side) >= EDGE + half - 1e-9)
+    })
 }
 
 /// Makes the tracks of `net` longer by `need`; those the board had `before`
@@ -170,7 +177,7 @@ fn lengthen(
             _ => room.clearance,
         };
         let clear = |points: &[Point]| {
-            in_extent(bounds, points, run.width / 2.0)
+            in_extent(before, bounds, points, run.width / 2.0)
                 && points.windows(2).all(|two| {
                     let line = (two[0], two[1]);
                     room.clear(line, run.width, run.layer, &least, &|t| *t == run, &|_| false)
@@ -236,7 +243,7 @@ fn lengthen_link(
         };
         let room = Room { board, clearance: rules.clearance };
         let clear = |points: &[Point]| {
-            in_extent(bounds, points, width / 2.0)
+            in_extent(before, bounds, points, width / 2.0)
                 && points.windows(2).all(|two| {
                     let line = (two[0], two[1]);
                     let others = link.centre.windows(2).enumerate().all(|(j, w)| {

@@ -32,6 +32,7 @@ simulate {
 }
 
 board "blinker" {
+    size 40, 28 at 0.5, 5
     place J1 at 6, 22 rotated 270
     place U1 at 20, 14
     place R1 at 30, 8

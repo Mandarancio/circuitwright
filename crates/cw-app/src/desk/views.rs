@@ -26,7 +26,11 @@ use crate::{canvas, pcb, sim, theme};
 #[derive(Debug)]
 pub struct AreaState {
     schematic: Nav,
+    /// The part of the circuit on the sheet; all of it when none.
+    part: Option<cw_doc::Subsheet>,
     pcb: Nav,
+    /// The width, the height and the corners being chosen for the board.
+    size: Option<[f64; 3]>,
     layer: Layer,
     rats: bool,
     heat: bool,
@@ -38,7 +42,9 @@ impl Default for AreaState {
     fn default() -> Self {
         Self {
             schematic: Nav::default(),
+            part: None,
             pcb: Nav::default(),
+            size: None,
             layer: Layer::Fcu,
             rats: true,
             heat: true,
@@ -108,6 +114,7 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             }
         }
         View::Schematic => {
+            part_menu(ui, state, workbench);
             heat_toggle(ui, state, workbench);
             fit_button(ui, view, state);
         }
@@ -125,11 +132,33 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
                     state.layer = layer;
                 }
             }
+            if workbench.pcb.file.is_none() && workbench.document.is_some() {
+                shape_menu(ui, state, workbench);
+                let unwritten = workbench.pcb.board.as_ref().and_then(cw_build::shape::unwritten);
+                if let Some(change) = unwritten
+                    && ui
+                        .button("Write outline")
+                        .on_hover_text(
+                            "The code gives no size: this edge is drawn around the parts, and moves with them. Write it into the code.",
+                        )
+                        .clicked()
+                {
+                    workbench.shape_board(&change);
+                }
+            }
             ui.toggle_value(&mut state.rats, "Ratsnest")
                 .on_hover_text("Show the connections not routed yet");
             if workbench.routing() {
                 ui.spinner();
                 ui.weak("Routing");
+            } else if workbench.pcb.file.is_none()
+                && workbench.pcb.board.is_some()
+                && ui
+                    .button("Reroute")
+                    .on_hover_text("Find all tracks anew. An edit only changes those it has to.")
+                    .clicked()
+            {
+                workbench.route_anew();
             }
             heat_toggle(ui, state, workbench);
             fit_button(ui, view, state);
@@ -170,6 +199,118 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
         View::Assistant => chat::controls(ui, context.assistant),
         View::Parts => shelf::controls(ui, context.shelf),
         View::Problems | View::Sheet => {}
+    }
+}
+
+/// Chooses the size of the board, a standard one or a case for it, and its
+/// mounting holes. It writes them into the code.
+fn shape_menu(ui: &mut Ui, state: &mut AreaState, workbench: &mut Workbench) {
+    use cw_build::shape::Change;
+    let body = workbench.pcb.board.as_ref().and_then(cw_pcb::body);
+    let now = body.map(|(min, max)| [max[0] - min[0], max[1] - min[1]].map(|side| (side * 100.0).round() / 100.0));
+    let mut change = None;
+    let menu = ui.menu_button("Size", |ui| {
+        if let Some([width, height]) = now {
+            ui.weak(format!("Now {width} x {height} mm"));
+        }
+        for group in cw_pcb::format::Group::ALL {
+            ui.menu_button(group.title(), |ui| {
+                for format in cw_pcb::FORMATS.iter().filter(|format| format.group == group) {
+                    let [width, height] = format.size;
+                    let hint = format!("{width} x {height} mm. Held by: {}", format.mount);
+                    if ui.button(format.title).on_hover_text(hint).clicked() {
+                        change = Some(Change::Format(format.name.into()));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        ui.menu_button("Mounting holes", |ui| {
+            for (screw, size) in cw_pcb::format::SCREWS {
+                let name = format!("{} in each corner", screw.to_uppercase());
+                if ui.button(name).on_hover_text(format!("Holes of {size} mm")).clicked() {
+                    change = Some(Change::Holes(Some(screw.into())));
+                    ui.close();
+                }
+            }
+            if ui.button("None in the corners").clicked() {
+                change = Some(Change::Holes(None));
+                ui.close();
+            }
+        });
+        ui.separator();
+        let [width, height] = now.unwrap_or([50.0, 50.0]);
+        let size = state.size.get_or_insert_with(|| {
+            let corner = workbench.document.as_ref().map_or(0.0, cw_build::shape::corner);
+            [width, height, corner]
+        });
+        for (name, value) in ["Width", "Height", "Corners"].into_iter().zip(&mut *size) {
+            ui.horizontal(|ui| {
+                let range = if name == "Corners" { 0.0..=50.0 } else { 5.0..=600.0 };
+                let field = egui::DragValue::new(value).range(range).speed(0.5).max_decimals(2);
+                ui.add(field.suffix(" mm"));
+                ui.label(name);
+            });
+        }
+        if ui.button("Use this size").clicked() {
+            // Where it is now, for the parts stay where they are.
+            let at = match workbench.pcb.board.as_ref().and_then(cw_build::shape::unwritten) {
+                Some(Change::Size { at, .. }) => at,
+                _ => body.map_or([0.0; 2], |body| body.0),
+            };
+            change = Some(Change::Size { size: [size[0], size[1]], at, corner: size[2] });
+            ui.close();
+        }
+    });
+    menu.response.on_hover_text("The size of the board, standard ones and cases, and mounting holes");
+    if menu.inner.is_none() {
+        // The next time it begins with the size there is then.
+        state.size = None;
+    }
+    if let Some(change) = change {
+        workbench.shape_board(&change);
+        state.pcb.fit();
+    }
+}
+
+/// Chooses what of the circuit the sheet shows: all of it, what a file
+/// places, or a circuit in use.
+fn part_menu(ui: &mut Ui, state: &mut AreaState, workbench: &Workbench) {
+    let sections = &workbench.sections;
+    let shown = state.part.as_ref().and_then(|part| sections.iter().position(|s| s.part == *part));
+    // A single file without circuits has nothing to choose from.
+    if sections.len() < 2 {
+        state.part = None;
+        return;
+    }
+    const WHOLE: &str = "Whole circuit";
+    let mut wanted = shown;
+    // Up to what the part is in.
+    if let Some(at) = shown
+        && ui.button("Up").on_hover_text("Show what this is a part of").clicked()
+    {
+        wanted = (0..at).rev().find(|above| sections[*above].depth < sections[at].depth);
+    }
+    let name = shown.map_or(WHOLE.into(), |at| workbench.section_name(&sections[at]));
+    egui::ComboBox::from_id_salt(ui.id().with("part of the circuit"))
+        .selected_text(name)
+        .height(480.0)
+        .show_ui(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.selectable_value(&mut wanted, None, WHOLE);
+            for (at, section) in sections.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0 * section.depth as f32);
+                    ui.selectable_value(&mut wanted, Some(at), workbench.section_name(section));
+                    let count = section.parts.len();
+                    ui.weak(if count == 1 { "1 part".into() } else { format!("{count} parts") });
+                });
+            }
+        });
+    let part = wanted.map(|at| sections[at].part.clone());
+    if part != state.part {
+        state.part = part;
+        state.schematic.fit();
     }
 }
 
@@ -268,7 +409,7 @@ fn schematic(
     workbench: &mut Workbench,
     commands: &mut Vec<Command>,
 ) {
-    let (Some(schematic), Some(drawing)) = (&workbench.schematic, &workbench.drawing) else {
+    let (Some(schematic), Some(_)) = (&workbench.schematic, &workbench.drawing) else {
         ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
         if workbench.outdated() {
             empty(ui, rect, "Nothing to draw yet", "Fix the problems in the code");
@@ -282,6 +423,23 @@ fn schematic(
         empty(ui, rect, "An empty circuit", "Add a part in the code, such as  R1 = res \"10k\"");
         return;
     }
+    if let Some(sheet) = state.part.clone().and_then(|part| workbench.sheet(&part)) {
+        let scene = canvas::Scene {
+            schematic: &sheet.schematic,
+            drawing: &sheet.drawing,
+            thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
+            lit: &workbench.lit_on(&sheet),
+        };
+        if let Some(Click { on, twice }) = canvas::show(ui, rect, &scene, &mut state.schematic) {
+            let on = on.and_then(|uuid| sheet.reference_of(&uuid));
+            pick(workbench, Click { on, twice }, commands);
+        }
+        if workbench.outdated() {
+            note(ui, rect, OLDER, theme::WARN);
+        }
+        return;
+    }
+    let (Some(schematic), Some(drawing)) = (&workbench.schematic, &workbench.drawing) else { return };
     let scene = canvas::Scene {
         schematic,
         drawing,

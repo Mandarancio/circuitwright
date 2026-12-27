@@ -22,6 +22,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
 
 # The rasteriser and the sheet's layout run while the user drags and types:
 # too slow unoptimised, even to work on the rest. So is a look through all

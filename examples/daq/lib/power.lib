@@ -1,0 +1,58 @@
+* Simple models of the parts that make and carry the supplies. They say what
+* a part gives at rest, and are not the makers' models: no start, no noise, no
+* limit of the current. The connections are the numbers of the pins.
+
+* A fuse that holds, and a bead, at DC.
+.subckt FUSE_750MA 1 2
+R1 1 2 0.15
+.ends
+.subckt BEAD_600R 1 2
+R1 1 2 0.2
+.ends
+
+* AP2112K-3.3: VIN GND EN NC VOUT, 0.25 V of dropout. What flows out comes in.
+.subckt AP2112K_33 1 2 3 4 5
+Bout x 2 V = max(0, min(3.3, V(1,2) - 0.25))
+Vout x y 0
+Rout y 5 0.05
+Bin 1 2 I = I(Vout)
+R4 4 2 1meg
+R3 3 2 3meg
+.ends
+
+* L78L05: OUT GND IN, 1.7 V of dropout.
+.subckt L78L05 1 2 3
+Bout x 2 V = max(0, min(5, V(3,2) - 1.7))
+Vout x y 0
+Rout y 1 0.2
+Bin 3 2 I = I(Vout) + 3m*tanh(V(3,2))
+.ends
+
+* TEC2-1223WI: -Vin +Vin Remote NC +Vout Com -Vout. On from 4.5 V, at 80 %.
+* The barrier is 1 Mohm here, far less than the real one, to give the analog
+* side a voltage against the other ground.
+.subckt TEC2_1223WI 1 2 3 5 6 7 8
+Bon on 0 V = 0.5 + 0.5*tanh(20*(V(2,1) - 4.5))
+Bp p 7 V = 15*V(on)
+Vp p q 0
+Rp q 6 0.5
+Bn n 7 V = -15*V(on)
+Vn n m 0
+Rn m 8 0.5
+Bin 2 1 I = 15*V(on)*(I(Vp) - I(Vn))/0.8/max(1, V(2,1))
+R3 3 1 1meg
+R5 5 7 1meg
+Riso 7 1 1meg
+.ends
+
+* AD5689R after power-up: its reference of 2.5 V, and both outputs in the
+* middle, for RSTSEL is high and GAIN low.
+.subckt AD5689R_RESET 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
+Bon on 0 V = 0.5 + 0.5*tanh(20*(V(5,4) - 2.7))
+Bref r 4 V = 2.5*V(on)
+Rref r 1 0.05
+Ba a 4 V = 1.25*V(on)
+Ra a 3 0.5
+Bb b 4 V = 1.25*V(on)
+Rb b 7 0.5
+.ends

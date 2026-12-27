@@ -581,8 +581,10 @@ impl Parser {
                 Some("plane") => parser.parse_plane().map(BoardItem::Plane),
                 Some("pair") => parser.parse_pair().map(BoardItem::Pair),
                 Some("match") => parser.parse_match().map(BoardItem::Match),
+                Some("size" | "format" | "outline") => parser.parse_shape().map(BoardItem::Shape),
+                Some("hole" | "holes") => parser.parse_holes().map(BoardItem::Holes),
                 _ => {
-                    parser.expected("`place`, `route`, `plane`, `pair`, `match`, `layers`, `rules` or `}` in board");
+                    parser.expected("`place`, `route`, `plane`, `pair`, `match`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
                     None
                 }
             };
@@ -612,7 +614,88 @@ impl Parser {
         Some(nets)
     }
 
-    /// `plane GND`, `plane GND on inner1`
+    /// `10, 5`
+    fn parse_point(&mut self) -> Option<[Value; 2]> {
+        let x = self.expect_number("a position in millimetres, as in `10, 5`")?;
+        if !self.expect(&Token::Comma) {
+            return None;
+        }
+        Some([x, self.expect_number("the y position in millimetres")?])
+    }
+
+    /// `0, 0 to 50, 0 to 50, 30`, which may go on in the next line after a
+    /// `to`.
+    fn parse_corners(&mut self) -> Option<Vec<[Value; 2]>> {
+        let mut corners = vec![self.parse_point()?];
+        while self.eat_word("to") {
+            self.skip_newlines();
+            corners.push(self.parse_point()?);
+        }
+        if corners.len() < 2 {
+            self.expected("`to` and another corner, as in `0, 0 to 50, 30`");
+            return None;
+        }
+        Some(corners)
+    }
+
+    /// `size 100, 80 corner 3`, `format din_4 rotated 90`,
+    /// `outline 0, 0 to 50, 0 to 50, 30`
+    fn parse_shape(&mut self) -> Option<Shape> {
+        let start = self.peek().span()?;
+        let word = self.peek_word()?;
+        self.advance(); // the word
+        let mut kind = match word.as_str() {
+            "size" => ShapeKind::Size { size: self.parse_point()?, corner: None },
+            "outline" => ShapeKind::Outline(self.parse_corners()?),
+            _ => ShapeKind::Format { name: self.expect_ident()?, length: None },
+        };
+        let (mut at, mut rot) = (None, None);
+        loop {
+            match &mut kind {
+                ShapeKind::Size { corner, .. } if self.eat_word("corner") => {
+                    *corner = Some(self.expect_number("what the corners are rounded by, as `3mm`")?);
+                }
+                ShapeKind::Format { length, .. } if self.eat_word("length") => {
+                    *length = Some(self.expect_number("how long the board is, as `120mm`")?);
+                }
+                ShapeKind::Format { .. } if self.eat_word("rotated") || self.eat_word("rot") => {
+                    rot = Some(self.expect_number("a quarter of a turn or more, as `90`")?);
+                }
+                ShapeKind::Size { .. } | ShapeKind::Format { .. } if self.eat_word("at") => {
+                    at = Some(self.parse_point()?);
+                }
+                _ => break,
+            }
+        }
+        Some(Shape { kind, at, rot, span: self.since(start) })
+    }
+
+    /// `hole 5, 5 m3`, `holes 3.2mm inset 4`
+    fn parse_holes(&mut self) -> Option<Holes> {
+        let start = self.peek().span()?;
+        let one = self.eat_word("hole");
+        if !one {
+            self.advance(); // 'holes'
+        }
+        let at = match one {
+            true => {
+                self.eat_word("at");
+                Some(self.parse_point()?)
+            }
+            false => None,
+        };
+        let size = match self.peek() {
+            Token::Ident { .. } => HoleSize::Screw(self.expect_path()?),
+            _ => HoleSize::Wide(self.expect_number("a screw or a diameter, as `m3` or `3.2mm`")?),
+        };
+        let inset = match !one && self.eat_word("inset") {
+            true => Some(self.expect_number("how far from the edges, as `4mm`")?),
+            false => None,
+        };
+        Some(Holes { at, size, inset, span: self.since(start) })
+    }
+
+    /// `plane GND`, `plane GND on inner1 within 0, 0 to 48, 80`
     fn parse_plane(&mut self) -> Option<Plane> {
         let start = self.peek().span()?;
         self.advance(); // 'plane'
@@ -621,7 +704,11 @@ impl Parser {
             true => Some(self.expect_path()?),
             false => None,
         };
-        Some(Plane { nets, layer, span: self.since(start) })
+        let within = match self.eat_word("within") {
+            true => Some(self.parse_corners()?),
+            false => None,
+        };
+        Some(Plane { nets, layer, within, span: self.since(start) })
     }
 
     /// `pair USB_P, USB_N 0.2mm gap 0.15mm`

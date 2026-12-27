@@ -19,10 +19,10 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::atomic::AtomicBool;
 
-use crate::board::{Board, Layer, Pad, Segment, Via};
+use crate::board::{Board, Layer, Pad, Segment, Via, Zone};
 use crate::drc::pad_on;
-use crate::geometry::{line_to_pad, to_line};
-use crate::ratsnest::pad_groups;
+use crate::geometry::{inside, line_to_pad, sides, to_line};
+use crate::ratsnest::{on_plane, pad_groups};
 
 mod pair;
 mod tune;
@@ -104,7 +104,7 @@ impl Routed {
         }
     }
 
-    fn missing(&self) -> usize {
+    pub(crate) fn missing(&self) -> usize {
         self.unrouted.iter().map(|net| net.1).sum()
     }
 }
@@ -116,6 +116,10 @@ const MOST_NODES: f64 = 2e6;
 /// How far copper may be outside of the outermost pads. The board's edge is
 /// a little further out.
 pub const REACH: f64 = 1.5;
+/// The least between copper and the edge of a board with an outline, and how
+/// far around its pads a way is looked for there.
+pub const EDGE: f64 = 0.5;
+const ROOM: f64 = 6.0;
 /// How far from its pad a track may be narrow.
 const NECK: f64 = 2.5;
 /// What things cost, in millimetres of track.
@@ -134,6 +138,9 @@ const HOLES: f64 = 0.25;
 /// The rounds of negotiation, and those without progress to give up after.
 const ROUNDS: usize = 60;
 const PATIENCE: usize = 14;
+/// The same while there is a finer grid to go to, where only getting better
+/// by a tenth counts as progress.
+const COARSE: usize = 5;
 /// How many times the work of the first grid the finer ones may take, and
 /// what they may in any case, in nodes looked at. Where the room is short a
 /// finer grid seldom helps, and takes long to show it.
@@ -214,24 +221,48 @@ pub fn route(board: &Board, plan: &Plan, stop: &AtomicBool) -> Option<Routed> {
 }
 
 /// How many connections a net lacks.
-fn apart(board: &Board, net: usize) -> usize {
+pub(crate) fn apart(board: &Board, net: usize) -> usize {
     let mut groups: Vec<usize> = pad_groups(board, net).iter().map(|pad| pad.2).collect();
     groups.sort_unstable();
     groups.dedup();
     groups.len().saturating_sub(1)
 }
 
-/// The box copper can be in: around the pads, [`REACH`] further out.
+/// The box copper can be in: around the pads, [`REACH`] further out, or on a
+/// board with an outline what that leaves within [`EDGE`] of it.
 pub fn extent(board: &Board) -> Option<[[f64; 2]; 2]> {
     let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    let outlined = board.outline.len() >= 3;
+    let reach = if outlined { ROOM } else { REACH };
     for (footprint, pad) in board.pads() {
         let centre = footprint.pad_centre(pad);
         for axis in 0..2 {
-            min[axis] = min[axis].min(centre[axis] - pad.extent()[axis] / 2.0 - REACH);
-            max[axis] = max[axis].max(centre[axis] + pad.extent()[axis] / 2.0 + REACH);
+            min[axis] = min[axis].min(centre[axis] - pad.extent()[axis] / 2.0 - reach);
+            max[axis] = max[axis].max(centre[axis] + pad.extent()[axis] / 2.0 + reach);
         }
     }
-    (min[0] <= max[0]).then_some([min, max])
+    if outlined {
+        for axis in 0..2 {
+            let along = || board.outline.iter().map(|corner| corner[axis]);
+            min[axis] = min[axis].max(along().fold(f64::INFINITY, f64::min) + EDGE);
+            max[axis] = max[axis].min(along().fold(f64::NEG_INFINITY, f64::max) - EDGE);
+        }
+    }
+    (min[0] <= max[0] && min[1] <= max[1]).then_some([min, max])
+}
+
+/// Where the grid of a pitch begins and how many nodes it has either way.
+/// `None` when the board has nothing to route or is too large for it.
+fn size(board: &Board, pitch: f64) -> Option<([f64; 2], [usize; 2])> {
+    let [min, max] = extent(board)?;
+    // The nodes are on the middle of the pads of the largest part.
+    let largest = board.footprints.iter().rev().max_by_key(|part| part.pads.len())?;
+    let middle = largest.pad_centre(largest.pads.first()?);
+    let origin =
+        [0, 1].map(|axis| middle[axis] - ((middle[axis] - min[axis]) / pitch).floor() * pitch);
+    let count = [0, 1].map(|axis| ((max[axis] - origin[axis]) / pitch).floor() + 1.0);
+    let nodes = count[0] * count[1];
+    (nodes <= MOST_NODES).then(|| (origin, count.map(|count| count as usize)))
 }
 
 /// Routes single nets. With `planes`, the nets that have one go down to it
@@ -245,9 +276,13 @@ fn negotiate(
 ) -> Option<Routed> {
     let mut wanted: Vec<Order> = Vec::new();
     for order in orders {
-        if order.net != 0 && wanted.iter().all(|other| other.net != order.net) {
+        let known = wanted.iter().any(|other| other.net == order.net);
+        if order.net != 0 && !known && apart(board, order.net) > 0 {
             wanted.push(order.clone());
         }
+    }
+    if wanted.is_empty() {
+        return Some(Routed::default());
     }
     let mut best: Option<Routed> = None;
     let mut budget = usize::MAX;
@@ -256,6 +291,7 @@ fn negotiate(
             break;
         };
         router.budget = budget;
+        router.last = !PITCHES.iter().any(|finer| *finer < pitch && size(board, *finer).is_some());
         let routed = router.run(stop)?;
         budget = budget.min((FINER * router.work).max(LEAST_WORK));
         if best.as_ref().is_none_or(|best| routed.missing() < best.missing()) {
@@ -327,6 +363,8 @@ struct Net {
     paths: Vec<Path>,
     /// The layers with a plane of this net; empty for nets without.
     planes: Vec<usize>,
+    /// The boxes around those planes, in nodes.
+    regions: Vec<[i32; 4]>,
     missing: usize,
     /// The nodes of either layer near enough to its pads for a neck.
     necks: Vec<bool>,
@@ -346,10 +384,15 @@ struct Router<'a> {
     /// The nodes looked at, and how many may be before it settles.
     work: usize,
     budget: usize,
+    /// Whether there is no finer grid to go to.
+    last: bool,
     rules: &'a Rules,
     layers: Vec<Layer>,
-    /// What a track on each layer costs; `None` where none may be.
-    price: Vec<Option<f32>>,
+    /// What a track on each layer costs where there is no plane.
+    price: Vec<f32>,
+    /// Whose plane each node is on, or 0, and whether a via there is well
+    /// within it; empty for a board without planes.
+    over: Vec<(u32, bool)>,
     pitch: f64,
     origin: [f64; 2],
     across: usize,
@@ -368,12 +411,24 @@ struct Router<'a> {
     history: Vec<f32>,
     nets: Vec<Net>,
     // What a search writes on; an entry counts when its stamp is current.
-    cost: Vec<f32>,
-    parent: Vec<u32>,
-    step: Vec<u8>,
-    stamp: Vec<u32>,
+    seen: Vec<Seen>,
     now: u32,
-    heap: BinaryHeap<Open>,
+    queue: Queue,
+}
+
+/// What a search knows of a node: what it costs, the node before and the
+/// step from there. Together, for they are read together.
+#[derive(Clone, Copy)]
+struct Seen {
+    cost: f32,
+    parent: u32,
+    stamp: u32,
+    step: u8,
+    /// Whether the search may end here.
+    end: bool,
+    /// Whether a via would be too near to another hole of the net, for the
+    /// nodes of the first layer.
+    hole: bool,
 }
 
 /// A node to go on from, the cheapest first.
@@ -402,6 +457,65 @@ impl Ord for Open {
             .total_cmp(&self.total)
             .then(self.cost.total_cmp(&other.cost))
             .then(other.node.cmp(&self.node))
+    }
+}
+
+/// The nodes to go on from. They are kept in buckets by what they cost: to
+/// put one in and to take one out is a step each, where a heap has to sort.
+/// Within a bucket the last one comes first, which is further on.
+struct Queue {
+    buckets: Vec<Vec<Open>>,
+    /// What the first bucket begins at, and the first that may have any.
+    base: f32,
+    at: usize,
+    count: usize,
+    /// Those beyond the last bucket.
+    far: BinaryHeap<Open>,
+}
+
+/// What a bucket is wide, in millimetres of track, and how many there are.
+const BUCKET: f32 = 0.05;
+const BUCKETS: usize = 4096;
+
+impl Queue {
+    fn new() -> Self {
+        let buckets = (0..BUCKETS).map(|_| Vec::new()).collect();
+        Self { buckets, base: 0.0, at: 0, count: 0, far: BinaryHeap::new() }
+    }
+
+    fn clear(&mut self) {
+        if self.count > 0 {
+            self.buckets.iter_mut().for_each(Vec::clear);
+        }
+        (self.base, self.at, self.count) = (0.0, 0, 0);
+        self.far.clear();
+    }
+
+    fn push(&mut self, open: Open) {
+        let bucket = ((open.total - self.base) / BUCKET) as usize;
+        if bucket >= BUCKETS {
+            return self.far.push(open);
+        }
+        self.at = self.at.min(bucket);
+        self.count += 1;
+        self.buckets[bucket].push(open);
+    }
+
+    fn pop(&mut self) -> Option<Open> {
+        if self.count == 0 {
+            let first = self.far.pop()?;
+            (self.base, self.at) = (first.total, 0);
+            self.push(first);
+            while self.far.peek().is_some_and(|open| (open.total - self.base) / BUCKET < BUCKETS as f32) {
+                let next = self.far.pop()?;
+                self.push(next);
+            }
+        }
+        while self.buckets[self.at].is_empty() {
+            self.at += 1;
+        }
+        self.count -= 1;
+        self.buckets[self.at].pop()
     }
 }
 
@@ -436,28 +550,10 @@ impl<'a> Router<'a> {
         pitch: f64,
         planes: bool,
     ) -> Option<Self> {
-        let [min, max] = extent(board)?;
+        let (origin, [across, down]) = size(board, pitch)?;
         let layers = board.copper();
-        let price = layers.iter().map(|layer| {
-            match (board.zones.iter().any(|zone| zone.layer == *layer), layer) {
-                (true, Layer::Inner(_)) => None,
-                (true, _) => Some(ON_PLANE),
-                (false, Layer::Fcu) => Some(1.0),
-                (false, _) => Some(BELOW),
-            }
-        });
-        let price: Vec<Option<f32>> = price.collect();
-        // The nodes are on the middle of the pads of the largest part.
-        let largest = board.footprints.iter().rev().max_by_key(|part| part.pads.len())?;
-        let middle = largest.pad_centre(largest.pads.first()?);
-        let origin =
-            [0, 1].map(|axis| middle[axis] - ((middle[axis] - min[axis]) / pitch).floor() * pitch);
-        let count = [0, 1].map(|axis| ((max[axis] - origin[axis]) / pitch).floor() + 1.0);
-        let nodes = count[0] * count[1];
-        if nodes.is_nan() || nodes > MOST_NODES {
-            return None;
-        }
-        let [across, down] = count.map(|count| count as usize);
+        let price = layers.iter().map(|layer| if *layer == Layer::Fcu { 1.0 } else { BELOW });
+        let price: Vec<f32> = price.collect();
         let nodes = across * down;
         let all = layers.len() * nodes;
 
@@ -471,17 +567,19 @@ impl<'a> Router<'a> {
         let mut nets = Vec::new();
         for order in orders {
             let pads = pad_groups(board, order.net);
+            let joined = on_plane(board, order.net);
             let own = |layer: &Layer| {
                 planes && board.zones.iter().any(|z| z.net == order.net && z.layer == *layer)
             };
             let own: Vec<usize> = (0..layers.len()).filter(|layer| own(&layers[*layer])).collect();
             let goals: Vec<Goal> = pads
                 .iter()
-                .map(|(pad, centre, group)| Goal {
+                .zip(joined)
+                .map(|((pad, centre, group), joined)| Goal {
                     centre: *centre,
                     group: *group,
                     size: pad.size[0].min(pad.size[1]),
-                    on_plane: own.iter().any(|layer| pad_on(pad, layers[*layer])),
+                    on_plane: !own.is_empty() && joined,
                     nodes: Vec::new(),
                 })
                 .collect();
@@ -495,6 +593,7 @@ impl<'a> Router<'a> {
                 islands: Vec::new(),
                 paths: Vec::new(),
                 planes: own,
+                regions: Vec::new(),
                 missing: 0,
                 necks: Vec::new(),
                 cover: Vec::new(),
@@ -504,9 +603,11 @@ impl<'a> Router<'a> {
         let mut router = Self {
             work: 0,
             budget: usize::MAX,
+            last: false,
             rules,
             layers,
             price,
+            over: Vec::new(),
             pitch,
             origin,
             across,
@@ -519,14 +620,13 @@ impl<'a> Router<'a> {
             used_vias: vec![0; nodes],
             history: vec![0.0; all],
             nets,
-            cost: vec![0.0; all],
-            parent: vec![0; all],
-            step: vec![NO_STEP; all],
-            stamp: vec![0; all],
+            seen: vec![Seen { cost: 0.0, parent: 0, stamp: 0, step: NO_STEP, end: false, hole: false }; all],
             now: 0,
-            heap: BinaryHeap::new(),
+            queue: Queue::new(),
         };
         router.fix(board);
+        router.fix_edge(board);
+        router.fix_planes(board);
         router.find_necks();
         router.find_goal_nodes(board);
         Some(router)
@@ -616,6 +716,104 @@ impl<'a> Router<'a> {
         }
     }
 
+    /// Keeps the copper off the edge of a board that has an outline. A pad
+    /// may be nearer to it than that, and is reached all the same.
+    fn fix_edge(&mut self, board: &Board) {
+        if board.outline.len() < 3 {
+            return;
+        }
+        let nodes = self.nodes();
+        let mut near = vec![f64::INFINITY; nodes];
+        let widest = self.widths.iter().copied().fold(self.rules.via_size, f64::max);
+        for (from, to) in sides(&board.outline) {
+            for node in self.around(from, to, EDGE + widest / 2.0) {
+                let off = to_line(self.position(node), from, to);
+                near[node as usize] = near[node as usize].min(off);
+            }
+        }
+        for (node, off) in near.iter_mut().enumerate() {
+            if !inside(self.position(node as u32), &board.outline) {
+                *off = -1.0;
+            }
+        }
+        for (footprint, pad) in board.pads().filter(|(_, pad)| pad.net != 0) {
+            let centre = footprint.pad_centre(pad);
+            for node in self.around(centre, centre, pad.size[0].hypot(pad.size[1]) / 2.0) {
+                let at = self.position(node);
+                if near[node as usize] >= 0.0 && line_to_pad(at, at, pad, centre) == 0.0 {
+                    near[node as usize] = f64::INFINITY;
+                }
+            }
+        }
+        for (node, off) in near.into_iter().enumerate() {
+            for (class, width) in self.widths.iter().enumerate() {
+                if off < EDGE + width / 2.0 - 1e-9 {
+                    for layer in 0..self.layers.len() {
+                        self.fixed[class][node + layer * nodes] = TAKEN;
+                    }
+                }
+            }
+            if off < EDGE + self.rules.via_size / 2.0 - 1e-9 {
+                self.fixed_vias[node] = TAKEN;
+            }
+        }
+    }
+
+    /// Notes where the planes are. On an inner layer they are for their own
+    /// nets only.
+    fn fix_planes(&mut self, board: &Board) {
+        if board.zones.is_empty() {
+            return;
+        }
+        let nodes = self.nodes();
+        self.over = vec![(0, false); self.layers.len() * nodes];
+        // The one on top comes last.
+        let mut zones: Vec<&Zone> = board.zones.iter().collect();
+        zones.sort_by_key(|zone| zone.priority);
+        for zone in zones {
+            let Some(layer) = self.layers.iter().position(|layer| *layer == zone.layer) else {
+                continue;
+            };
+            let corner = |pick: fn(f64, f64) -> f64, from: f64| {
+                [0, 1].map(|axis| zone.polygon.iter().map(|at| at[axis]).fold(from, pick))
+            };
+            let (min, max) = (corner(f64::min, f64::INFINITY), corner(f64::max, f64::NEG_INFINITY));
+            for node in self.around(min, max, 0.0) {
+                if inside(self.position(node), &zone.polygon) {
+                    self.over[node as usize + layer * nodes] = (zone.net as u32, true);
+                }
+            }
+            let within = self.rules.via_size / 2.0 + zone.clearance;
+            for (from, to) in sides(&zone.polygon) {
+                for node in self.around(from, to, within) {
+                    if to_line(self.position(node), from, to) < within {
+                        self.over[node as usize + layer * nodes].1 = false;
+                    }
+                }
+            }
+            let node = |at: [f64; 2], axis: usize| ((at[axis] - self.origin[axis]) / self.pitch) as i32;
+            let region = [node(min, 0), node(min, 1), node(max, 0), node(max, 1)];
+            for net in self.nets.iter_mut().filter(|net| net.planes.contains(&layer)) {
+                if net.net == zone.net {
+                    net.regions.push(region);
+                }
+            }
+        }
+        for (node, (net, _)) in self.over.iter().enumerate().filter(|(_, over)| over.0 != 0) {
+            if matches!(self.layers[node / nodes], Layer::Inner(_)) {
+                self.fixed.iter_mut().for_each(|fixed| take(&mut fixed[node], *net as usize));
+            }
+        }
+    }
+
+    /// What a track costs at a node, for its length.
+    fn price(&self, node: usize, layer: usize) -> f32 {
+        match self.over.get(node) {
+            Some((net, _)) if *net != 0 => ON_PLANE,
+            _ => self.price[layer],
+        }
+    }
+
     fn find_necks(&mut self) {
         for index in 0..self.nets.len() {
             let net = &self.nets[index];
@@ -671,10 +869,6 @@ impl<'a> Router<'a> {
     /// The class of width a net's track has at a node; `None` where it
     /// cannot be.
     fn class(&self, net: &Net, node: u32) -> Option<usize> {
-        let layer = node as usize / self.nodes();
-        if self.price[layer].is_none() && !net.planes.contains(&layer) {
-            return None;
-        }
         if open(self.fixed[net.wide][node as usize], net.net) {
             return Some(net.wide);
         }
@@ -686,62 +880,70 @@ impl<'a> Router<'a> {
 
     // ---------------------------------------------------------- the search
 
+    /// Where another via of a net would be too near to those it has.
+    fn near_holes(&self, index: usize) -> Vec<u32> {
+        let (nodes, apart) = (self.nodes() as u32, self.rules.via_drill + HOLES);
+        let steps = self.nets[index].paths.iter().flat_map(|path| path.nodes.windows(2));
+        let drilled = steps.filter(|two| two[0] / nodes != two[1] / nodes);
+        let near = drilled.flat_map(|two| {
+            let hole = self.position(two[0]);
+            let far = move |at: [f64; 2]| (hole[0] - at[0]).hypot(hole[1] - at[1]) >= apart;
+            self.around(hole, hole, apart).filter(move |node| !far(self.position(*node)))
+        });
+        near.collect()
+    }
+
     /// The cheapest way for a net to do `task`.
     fn search(&mut self, index: usize, task: &Task, others: Others) -> Option<(Vec<u32>, usize)> {
         self.now += 1;
-        self.heap.clear();
-        let net = &self.nets[index];
+        self.queue.clear();
         let nodes = self.nodes();
-        let ahead = Ahead::new(self, task, others);
-        let drilled: Vec<[f64; 2]> = net
-            .paths
-            .iter()
-            .flat_map(|path| path.nodes.windows(2))
-            .filter(|two| (two[0] as usize) / nodes != (two[1] as usize) / nodes)
-            .map(|two| self.position(two[0]))
-            .collect();
-        let apart = self.rules.via_drill + HOLES;
-
+        let ahead = Ahead::new(self, index, task, others);
+        let holes = self.near_holes(index);
+        holes.iter().for_each(|node| self.seen[*node as usize].hole = true);
+        task.targets.keys().for_each(|node| self.seen[*node as usize].end = true);
         for &(node, cost) in &task.sources {
-            let at = node as usize;
-            if self.stamp[at] != self.now || cost < self.cost[at] {
-                (self.stamp[at], self.cost[at]) = (self.now, cost);
-                (self.parent[at], self.step[at]) = (node, NO_STEP);
+            let seen = &mut self.seen[node as usize];
+            if seen.stamp != self.now || cost < seen.cost {
+                (seen.stamp, seen.cost) = (self.now, cost);
+                (seen.parent, seen.step) = (node, NO_STEP);
                 let total = cost + ahead.from(self, node);
-                self.heap.push(Open { total, cost, node });
+                self.queue.push(Open { total, cost, node });
             }
         }
         // The best end found: what it costs, its node and its goal.
         let mut end: Option<(f32, u32, usize)> = None;
-        while let Some(Open { total, cost, node }) = self.heap.pop() {
+        while let Some(Open { total, cost, node }) = self.queue.pop() {
             if end.is_some_and(|end| end.0 <= total) {
                 break;
             }
             let at = node as usize;
-            if cost > self.cost[at] {
+            let Seen { cost: least, step: came, end: may_end, .. } = self.seen[at];
+            if cost > least {
                 continue;
             }
             self.work += 1;
             let (layer, flat) = (at / nodes, at % nodes);
-            let came = self.step[at];
-            for &(goal, extra) in task.targets.get(&node).into_iter().flatten() {
+            let ends = may_end.then(|| task.targets.get(&node)).flatten();
+            for &(goal, extra) in ends.into_iter().flatten() {
                 if end.is_none_or(|end| cost + extra < end.0) {
                     end = Some((cost + extra, node, goal));
                 }
             }
             if task.plane
-                && self.nets[index].planes.contains(&layer)
+                && self.over[at] == (self.nets[index].net as u32, true)
                 && end.is_none_or(|end| cost < end.0)
             {
                 end = Some((cost, node, NO_GOAL));
             }
             let (x, y) = ((flat % self.across) as i32, (flat / self.across) as i32);
             let reach = |router: &mut Self, next: usize, cost: f32, step: u8| {
-                if router.stamp[next] != router.now || cost < router.cost[next] {
-                    (router.stamp[next], router.cost[next]) = (router.now, cost);
-                    (router.parent[next], router.step[next]) = (node, step);
+                let seen = &mut router.seen[next];
+                if seen.stamp != router.now || cost < seen.cost {
+                    (seen.stamp, seen.cost) = (router.now, cost);
+                    (seen.parent, seen.step) = (node, step);
                     let total = cost + ahead.from(router, next as u32);
-                    router.heap.push(Open { total, cost, node: next as u32 });
+                    router.queue.push(Open { total, cost, node: next as u32 });
                 }
             };
             for (step, (dx, dy)) in STEPS.iter().enumerate() {
@@ -764,7 +966,7 @@ impl<'a> Router<'a> {
                     Others::Block => 1.0,
                     Others::Cost(cost) => (1.0 + self.history[next]) * (1.0 + cost * used),
                 };
-                let mut length = self.pitch as f32 * self.price[layer].unwrap_or(ON_PLANE);
+                let mut length = self.pitch as f32 * self.price(next, layer);
                 if step % 2 == 1 {
                     length *= std::f32::consts::SQRT_2;
                 }
@@ -774,14 +976,8 @@ impl<'a> Router<'a> {
                 reach(self, next, cost + length * dearer + TURNS[turn], step as u8);
             }
             // Through the board to another layer.
-            let here = self.position(node);
             let net = &self.nets[index];
-            if !open(self.fixed_vias[flat], net.net)
-                || self.on_pad[flat]
-                || drilled.iter().any(|hole| {
-                    (hole[0] - here[0]).hypot(hole[1] - here[1]) < apart
-                })
-            {
+            if !open(self.fixed_vias[flat], net.net) || self.on_pad[flat] || self.seen[flat].hole {
                 continue;
             }
             let used = f32::from(self.used_vias[flat]);
@@ -799,10 +995,12 @@ impl<'a> Router<'a> {
             }
         }
 
+        task.targets.keys().for_each(|node| self.seen[*node as usize].end = false);
+        holes.iter().for_each(|node| self.seen[*node as usize].hole = false);
         let (_, mut node, goal) = end?;
         let mut path = vec![node];
-        while self.parent[node as usize] != node {
-            node = self.parent[node as usize];
+        while self.seen[node as usize].parent != node {
+            node = self.seen[node as usize].parent;
             path.push(node);
         }
         path.reverse();
@@ -966,8 +1164,8 @@ impl<'a> Router<'a> {
                     };
                     for layer in layers {
                         let node = node as usize + layer * nodes;
-                        if self.stamp[node] != self.now {
-                            self.stamp[node] = self.now;
+                        if self.seen[node].stamp != self.now {
+                            self.seen[node].stamp = self.now;
                             covered.push(node as u32);
                         }
                     }
@@ -1044,10 +1242,14 @@ impl<'a> Router<'a> {
                 self.history[*node as usize] += 0.4;
             }
             since += 1;
-            if conflicts.len() < fewest {
+            let progress = match self.last {
+                true => conflicts.len() < fewest,
+                false => conflicts.len() * 10 <= fewest.saturating_mul(9),
+            };
+            if progress {
                 (fewest, since) = (conflicts.len(), 0);
             }
-            if conflicts.is_empty() || since > PATIENCE || self.work > self.budget {
+            if conflicts.is_empty() || since > (if self.last { PATIENCE } else { COARSE }) || self.work > self.budget {
                 break;
             }
             pressure = (pressure * 1.5_f32).min(100.0);
@@ -1122,20 +1324,31 @@ impl<'a> Router<'a> {
 struct Ahead {
     /// Boxes around the goals, in nodes; none when that says nothing.
     boxes: Vec<[i32; 4]>,
+    /// For many boxes, the steps to the nearest from each square of
+    /// [`SQUARE`] nodes, so that not all are looked at each time.
+    squares: Vec<f32>,
     /// What a step counts.
     scale: f32,
 }
 
+/// The nodes along the side of a square, and the boxes it takes to use them.
+const SQUARE: usize = 8;
+const MANY: usize = 4;
+
+/// The steps between two boxes.
+fn between(a: &[i32; 4], b: &[i32; 4]) -> f32 {
+    let dx = (b[0] - a[2]).max(a[0] - b[2]).max(0) as f32;
+    let dy = (b[1] - a[3]).max(a[1] - b[3]).max(0) as f32;
+    dx.max(dy) + (std::f32::consts::SQRT_2 - 1.0) * dx.min(dy)
+}
+
 impl Ahead {
-    fn new(router: &Router, task: &Task, others: Others) -> Self {
+    fn new(router: &Router, index: usize, task: &Task, others: Others) -> Self {
         let eager = match others {
             Others::Block => 1.0,
             Others::Cost(_) => EAGER,
         };
         let scale = eager * router.pitch as f32;
-        if task.plane {
-            return Self { boxes: Vec::new(), scale };
-        }
         let mut goals: BTreeMap<usize, [i32; 4]> = BTreeMap::new();
         for (node, targets) in &task.targets {
             let node = *node as usize % router.nodes();
@@ -1146,27 +1359,36 @@ impl Ahead {
             }
         }
         let mut boxes: Vec<[i32; 4]> = goals.into_values().collect();
-        // One around them all when there are too many to look at each time.
-        if boxes.len() > 8 {
-            let all = |a: [i32; 4], b: [i32; 4]| {
-                [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
-            };
-            boxes = boxes.into_iter().reduce(all).into_iter().collect();
+        if task.plane {
+            boxes.extend(&router.nets[index].regions);
         }
-        Self { boxes, scale }
+        let mut squares = Vec::new();
+        if boxes.len() > MANY {
+            let side = SQUARE as i32;
+            for y in 0..router.down.div_ceil(SQUARE) as i32 {
+                for x in 0..router.across.div_ceil(SQUARE) as i32 {
+                    let (x, y) = (x * side, y * side);
+                    let square = [x, y, x + side - 1, y + side - 1];
+                    let steps = boxes.iter().map(|b| between(&square, b));
+                    squares.push(steps.fold(f32::INFINITY, f32::min));
+                }
+            }
+        }
+        Self { boxes, squares, scale }
     }
 
     fn from(&self, router: &Router, node: u32) -> f32 {
+        let node = node as usize % router.nodes();
+        let (x, y) = (node % router.across, node / router.across);
+        if !self.squares.is_empty() {
+            let across = router.across.div_ceil(SQUARE);
+            return self.squares[y / SQUARE * across + x / SQUARE] * self.scale;
+        }
         if self.boxes.is_empty() {
             return 0.0;
         }
-        let node = node as usize % router.nodes();
-        let (x, y) = ((node % router.across) as i32, (node / router.across) as i32);
-        let steps = |b: &[i32; 4]| {
-            let dx = (b[0] - x).max(x - b[2]).max(0) as f32;
-            let dy = (b[1] - y).max(y - b[3]).max(0) as f32;
-            dx.max(dy) + (std::f32::consts::SQRT_2 - 1.0) * dx.min(dy)
-        };
-        self.boxes.iter().map(steps).fold(f32::INFINITY, f32::min) * self.scale
+        let here = [x as i32, y as i32, x as i32, y as i32];
+        let steps = self.boxes.iter().map(|b| between(&here, b));
+        steps.fold(f32::INFINITY, f32::min) * self.scale
     }
 }

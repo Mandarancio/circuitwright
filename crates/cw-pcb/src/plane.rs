@@ -9,7 +9,8 @@
 
 use crate::board::{Board, Zone, rotated};
 use crate::drc::pad_on;
-use crate::geometry::{inside, line_to_pad, to_line};
+use crate::geometry::{inside, line_to_pad, sides, to_line};
+use crate::route::EDGE;
 
 /// The grid, and the most nodes it may have before it gets coarser.
 const PITCH: f64 = 0.1;
@@ -18,7 +19,7 @@ const MOST_NODES: f64 = 2e6;
 pub(crate) const RELIEF: f64 = 0.25;
 pub(crate) const SPOKE: f64 = 0.4;
 /// What the fill keeps on top of its clearance, for the grid's error.
-const SPARE: f64 = 0.01;
+const SPARE: f64 = 0.02;
 /// How far a corner may be off when the edge is simplified.
 const SMOOTH: f64 = 0.004;
 
@@ -106,14 +107,29 @@ impl Field {
             cap: zone.min_thickness / 2.0 + 2.0 * pitch,
             clear: Vec::new(),
         };
-        let corners = &zone.polygon;
-        let to_edge = |at: [f64; 2]| {
-            let sides = (0..corners.len()).map(|i| (corners[i], corners[(i + 1) % corners.len()]));
-            let off = sides.map(|(a, b)| to_line(at, a, b)).fold(f64::INFINITY, f64::min);
-            if inside(at, corners) { off.min(field.cap) } else { -off }
-        };
-        field.clear = (0..across * down).map(|node| to_edge(field.position(node)) as f32).collect();
+        field.clear = vec![field.cap as f32; across * down];
+        field.keep_within(&zone.polygon, 0.0);
         Some(field)
+    }
+
+    /// Keeps the fill in a polygon, `room` from its sides.
+    fn keep_within(&mut self, polygon: &[[f64; 2]], room: f64) {
+        self.keep_to(polygon, room, true);
+    }
+
+    /// Keeps the fill to the inside of a polygon, or to its outside.
+    fn keep_to(&mut self, polygon: &[[f64; 2]], room: f64, within: bool) {
+        // Far from the sides it only matters on which side a node is.
+        let mut off = vec![f64::INFINITY; self.clear.len()];
+        for (from, to) in sides(polygon) {
+            for node in self.around(from, to, room + self.cap) {
+                off[node] = off[node].min(to_line(self.position(node), from, to));
+            }
+        }
+        for (node, off) in off.into_iter().enumerate() {
+            let off = if inside(self.position(node), polygon) == within { off } else { -off };
+            self.clear[node] = self.clear[node].min((off - room).max(-1.0) as f32);
+        }
     }
 
     fn position(&self, node: usize) -> [f64; 2] {
@@ -143,6 +159,15 @@ impl Field {
     fn keep_clear(&mut self, board: &Board, zone: &Zone) {
         let room = zone.clearance + SPARE;
         let foreign = |net: usize| net != zone.net;
+        if board.outline.len() >= 3 {
+            self.keep_within(&board.outline, EDGE);
+        }
+        // Another plane that lies over this one.
+        for other in &board.zones {
+            if other.layer == zone.layer && other.priority > zone.priority && foreign(other.net) {
+                self.keep_to(&other.polygon, room, false);
+            }
+        }
         for (footprint, pad) in board.pads().filter(|(_, pad)| pad_on(pad, zone.layer)) {
             let centre = footprint.pad_centre(pad);
             let half = pad.size[0].hypot(pad.size[1]) / 2.0;
@@ -436,6 +461,7 @@ mod tests {
             polygon: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]],
             min_thickness: 0.2,
             clearance: 0.2,
+            priority: 0,
             fill: Vec::new(),
         };
         let nets = (0..3).map(|index| Net { index, name: format!("n{index}") }).collect();

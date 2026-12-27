@@ -76,6 +76,15 @@ pub(crate) fn pad_groups(board: &Board, net: usize) -> Vec<(&Pad, [f64; 2], usiz
     pads.collect()
 }
 
+/// For the same pads, whether copper joins them to a plane of the net.
+pub(crate) fn on_plane(board: &Board, net: usize) -> Vec<bool> {
+    let (copper, groups) = connected(by_net(board).remove(&net).unwrap_or_default());
+    let planes = copper.iter().enumerate().filter(|(_, copper)| matches!(copper, Copper::Zone(..)));
+    let planes: Vec<usize> = planes.map(|(index, _)| group(&groups, index)).collect();
+    let pads = copper.iter().enumerate().filter(|(_, copper)| matches!(copper, Copper::Pad(..)));
+    pads.map(|(index, _)| planes.contains(&group(&groups, index))).collect()
+}
+
 /// The ratsnest of `board`: for every net, the lines that would join those
 /// of its pads that no copper joins.
 pub fn ratsnest(board: &Board) -> Vec<Rat> {

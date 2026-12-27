@@ -50,6 +50,11 @@ pub(crate) fn line_to_pad(from: [f64; 2], to: [f64; 2], pad: &Pad, centre: [f64;
         .fold(f64::INFINITY, f64::min)
 }
 
+/// The sides of a polygon.
+pub(crate) fn sides(polygon: &[[f64; 2]]) -> impl Iterator<Item = ([f64; 2], [f64; 2])> {
+    (0..polygon.len()).map(|i| (polygon[i], polygon[(i + 1) % polygon.len()]))
+}
+
 /// Whether a polygon has `at` in it.
 pub(crate) fn inside(at: [f64; 2], polygon: &[[f64; 2]]) -> bool {
     let mut inside = false;

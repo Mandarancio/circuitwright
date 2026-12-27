@@ -7,7 +7,7 @@
 //! not (a line half typed), the last sound ones stay, so no view goes blank
 //! in the middle of a word.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -85,6 +85,22 @@ pub struct Source {
     pub text: String,
 }
 
+/// A part of the circuit on a sheet of its own.
+#[derive(Debug)]
+pub struct PartSheet {
+    pub schematic: Schematic,
+    pub drawing: Drawing,
+    netlist: cw_netlist::Netlist,
+}
+
+impl PartSheet {
+    /// The reference of symbol `uuid`.
+    pub fn reference_of(&self, uuid: &Uuid) -> Option<String> {
+        let symbol = self.netlist.symbols.iter().find(|symbol| symbol.uuid == *uuid);
+        symbol.map(cw_thermal::reference_of)
+    }
+}
+
 /// The state behind the window.
 #[derive(Debug)]
 pub struct Workbench {
@@ -106,6 +122,15 @@ pub struct Workbench {
     pub schematic: Option<Schematic>,
     /// `schematic`, drawn.
     pub drawing: Option<Arc<Drawing>>,
+    /// The parts of the circuit that have a sheet of their own.
+    pub sections: Vec<cw_doc::Section>,
+    /// The symbols of the parts.
+    library: Vec<cw_kicad::sch::LibSymbol>,
+    /// What the views show, for those to be drawn from: it is sound, which
+    /// `document` need not be.
+    shown: Option<lang::Document>,
+    /// The sheets drawn since then.
+    sheets: HashMap<cw_doc::Subsheet, Arc<PartSheet>>,
     /// The document of the last parse.
     pub document: Option<lang::Document>,
     /// Byte-offset -> line/col map for the open buffer, kept in sync with
@@ -157,6 +182,10 @@ impl Workbench {
             diagnostics: Vec::new(),
             schematic: None,
             drawing: None,
+            sections: Vec::new(),
+            library: Vec::new(),
+            shown: None,
+            sheets: HashMap::new(),
             document: None,
             line_map: lang::span::LineMap::new(""),
             sources: Vec::new(),
@@ -303,6 +332,7 @@ impl Workbench {
             match cw_doc::lower_unrouted(&document) {
                 Ok(mut lowered) => {
                     diagnostics.append(&mut lowered.warnings);
+                    self.shown = Some(document.clone());
                     diagnostics.extend(self.show(lowered));
                 }
                 Err(error) => diagnostics.push(Diagnostic::error(error.span, error.message)),
@@ -319,11 +349,15 @@ impl Workbench {
     fn show(&mut self, lowered: cw_doc::Lowered) -> Vec<Diagnostic> {
         self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &lowered.library)));
         self.schematic = Some(lowered.schematic);
+        self.library = lowered.library;
+        self.sections = lowered.sections;
+        self.sheets.clear();
         self.nets = Some((lowered.netlist, lowered.meanings));
         self.sim.outdated = true;
         match lowered.board {
             Some(board) => {
-                self.routing.start(board, lowered.routing);
+                let file = self.sources.first().map(|entry| cw_build::routes::file(&entry.path));
+                self.routing.start(board, lowered.routing, file);
                 if let Some((board, warnings)) = self.routing.wait(AT_ONCE) {
                     self.set_board(Some(board), None);
                     return warnings;
@@ -355,6 +389,15 @@ impl Workbench {
             self.diagnostics.extend(warnings);
         }
         false
+    }
+
+    /// Looks for all tracks of the board again, not only for those that an
+    /// edit has changed.
+    pub fn route_anew(&mut self) {
+        if self.pcb.file.is_none() && self.pcb.board.is_some() {
+            self.routing.anew();
+            self.set_board(self.routing.unrouted().cloned(), None);
+        }
     }
 
     /// Whether the board's tracks are still being looked for.
@@ -755,6 +798,18 @@ impl Workbench {
         Ok(name)
     }
 
+    /// Changes the size, the format or the holes of the board in the code,
+    /// without saving it.
+    pub fn shape_board(&mut self, change: &cw_build::shape::Change) {
+        let texts: Vec<&str> = self.sources.iter().map(|source| source.text.as_str()).collect();
+        let document = self.document.as_ref();
+        let changed = document.and_then(|document| cw_build::shape::change(document, &texts, change));
+        if let Some((file, text)) = changed {
+            let path = self.sources[file].path.clone();
+            self.replace(vec![(path, Some(text))]);
+        }
+    }
+
     /// Whether the design defines a kind of part of this name.
     pub fn has_kind(&self, name: &str) -> bool {
         let items = self.document.iter().flat_map(|document| &document.items);
@@ -919,6 +974,40 @@ impl Workbench {
         self.select(Some(reference.to_string()));
         self.pending_cursor = self.pending_show.take();
         self.pending_cursor.is_some()
+    }
+
+    // ----- parts of the circuit ---------------------------------------------
+
+    /// What to call a part of the circuit.
+    pub fn section_name(&self, section: &cw_doc::Section) -> String {
+        match &section.part {
+            cw_doc::Subsheet::File(number) => {
+                let source = self.sources.get(*number as usize);
+                source.map_or_else(|| "This file".into(), |source| file_name(&source.path))
+            }
+            cw_doc::Subsheet::Use(_) => section.name.clone(),
+        }
+    }
+
+    /// The sheet of a part of the circuit; `None` when there is no such part
+    /// any more.
+    pub fn sheet(&mut self, part: &cw_doc::Subsheet) -> Option<Arc<PartSheet>> {
+        if let Some(sheet) = self.sheets.get(part) {
+            return Some(sheet.clone());
+        }
+        let section = self.sections.iter().find(|section| section.part == *part)?;
+        let (netlist, _) = self.nets.as_ref()?;
+        let sheet = cw_doc::draw_section(self.shown.as_ref()?, &section.parts, netlist).ok()?;
+        let drawing = Drawing::new(&sheet.schematic, &self.library);
+        let sheet = PartSheet { schematic: sheet.schematic, drawing, netlist: sheet.netlist };
+        let sheet = Arc::new(sheet);
+        self.sheets.insert(part.clone(), sheet.clone());
+        Some(sheet)
+    }
+
+    /// What the views point out, on the sheet of a part of the circuit.
+    pub fn lit_on(&self, sheet: &PartSheet) -> Highlight {
+        Highlight::new(&self.focus, self.selected.as_deref(), &sheet.schematic, &sheet.netlist)
     }
 
     // ----- what the views point out -----------------------------------------

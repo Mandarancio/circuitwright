@@ -27,11 +27,16 @@ circuitwright-cli --project blinker sim --csv out  # and the curves as tables in
 circuitwright-cli --project blinker test           # only the tests; exit code 1 if one fails
 circuitwright-cli --project blinker build          # files for other tools in blinker/build/
 circuitwright-cli fmt --check blinker/main.ecl     # whether the code is laid out
+circuitwright-cli guide                            # the guide to the language, in Markdown
+circuitwright-cli formats                          # standard boards and cases, with their sizes
 ```
 
 - `check` fails with `problems` when the code has errors, and with
   `design_rules` when the board breaks its rules. Connections that have no track
-  yet are counted in `board.unrouted`, and are no failure.
+  yet are counted in `board.unrouted`, and are no failure. `board.outline_in_code`
+  is false when the code gives no size: the edge is then only a guess.
+- The tracks of a board that takes a while are kept in `.elec/routes`, and only
+  what has changed is routed again. Delete the file to route all of it anew.
 - `sim` lists the parts it left out for want of a model in `left_out`.
 - `test` also fails when a test could not be run.
 - `build` writes a KiCad schematic (`.kicad_sch`) and board (`.kicad_pcb`), the

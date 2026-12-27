@@ -256,6 +256,7 @@ fn plane(board: &mut Board, net: usize, layer: Layer) {
         polygon: vec![[left, top], [right, top], [right, bottom], [left, bottom]],
         min_thickness: 0.2,
         clearance: 0.2,
+        priority: 0,
         fill: Vec::new(),
     });
 }

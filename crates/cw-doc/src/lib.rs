@@ -13,6 +13,7 @@ pub mod lower;
 pub mod meaning;
 mod models;
 mod package;
+pub mod section;
 pub mod serialize;
 mod symbol;
 pub mod tests;
@@ -20,6 +21,7 @@ pub mod tests;
 pub use elaborate::{kind_pins, kinds, pin_called};
 pub use lower::{lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};
 pub use meaning::{Meanings, Thing};
+pub use section::{Section, Sheet, Subsheet, draw_section};
 pub use serialize::serialize;
 pub use tests::{Outcome, TestResult, all_passed};
 
