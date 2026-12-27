@@ -83,6 +83,10 @@ pub struct Workbench {
     /// A 0-based line the editor should go to, taken by it on its next
     /// frame.
     pub pending_scroll_line: Option<usize>,
+    /// Where in the buffer, in bytes, the editor should put the cursor.
+    pub pending_cursor: Option<usize>,
+    /// What the names in the project mean.
+    names: Option<elec_lsp::Project>,
     /// The part picked in one view and shown in all of them, by reference.
     pub selected: Option<String>,
     /// The last simulation run.
@@ -115,6 +119,8 @@ impl Workbench {
             line_map: lang::span::LineMap::new(""),
             sources: Vec::new(),
             pending_scroll_line: None,
+            pending_cursor: None,
+            names: None,
             selected: None,
             sim: Default::default(),
             pcb: Default::default(),
@@ -163,11 +169,7 @@ impl Workbench {
             if let Some((_, text)) = changes.iter().find(|(changed, _)| same_file(path, changed)) {
                 return Some(text.clone());
             }
-            if self.open_file.as_deref().is_some_and(|open| same_file(path, open)) {
-                return Some(self.buffer.clone());
-            }
-            let draft = self.drafts.iter().find(|(draft, _)| same_file(path, draft));
-            draft.map(|(_, draft)| draft.buffer.clone())
+            self.unsaved_text(path)
         };
         let entry = self.sources.first().map(|source| source.path.clone());
         let main = Some(self.root.join("main.ecl")).filter(|main| main.is_file());
@@ -178,6 +180,15 @@ impl Workbench {
             }
         }
         lang::project::resolve_with(open, &self.root, &unsaved)
+    }
+
+    /// The text of a file in the editor or left unsaved.
+    fn unsaved_text(&self, path: &Path) -> Option<String> {
+        if self.open_file.as_deref().is_some_and(|open| same_file(path, open)) {
+            return Some(self.buffer.clone());
+        }
+        let draft = self.drafts.iter().find(|(draft, _)| same_file(path, draft));
+        draft.map(|(_, draft)| draft.buffer.clone())
     }
 
     /// The entry of the project, where that is not the open file.
@@ -223,18 +234,21 @@ impl Workbench {
         self.line_map = lang::span::LineMap::new(&self.buffer);
         if !self.open_is_ecl() {
             self.diagnostics.clear();
+            self.names = None;
             self.watch(Vec::new());
             return;
         }
         let (document, mut diagnostics, files) = match self.open_file.clone() {
             Some(path) => {
                 let project = self.resolve(&path);
+                self.names = Some(elec_lsp::Project::new(project.clone()));
                 let sources = project.files.iter().cloned().zip(project.texts);
                 self.sources = sources.map(|(path, text)| Source { path, text }).collect();
                 (project.document, project.diagnostics, project.files)
             }
             None => {
                 self.sources.clear();
+                self.names = None;
                 let (document, diagnostics, _) = lang::parse(&self.buffer);
                 (document, diagnostics, Vec::new())
             }
@@ -556,6 +570,132 @@ impl Workbench {
             }
         }
         self.refresh();
+    }
+
+    // ----- the names in the code --------------------------------------------
+
+    /// What the names mean, and the number of the open file in it.
+    pub fn names(&self) -> Option<(&elec_lsp::Project, u32)> {
+        let names = self.names.as_ref()?;
+        Some((names, names.file(self.open_file.as_deref()?)?))
+    }
+
+    /// What can be written at a byte of the buffer, and where the word there
+    /// begins.
+    pub fn completions(&self, offset: usize) -> Option<(usize, Vec<elec_lsp::Completion>)> {
+        let (names, file) = self.names()?;
+        Some(names.complete(file, &self.buffer, offset))
+    }
+
+    /// Where what is at a byte of the buffer is defined.
+    pub fn definition(&self, offset: usize) -> Option<elec_lsp::Place> {
+        let (names, file) = self.names()?;
+        names.definition(file, offset)
+    }
+
+    /// The name at a byte of the buffer.
+    pub fn name_at(&self, offset: usize) -> Option<(usize, usize)> {
+        let (names, file) = self.names()?;
+        names.index.at(file, offset).map(|used| (used.span.start, used.span.end))
+    }
+
+    /// Every place in the open file that means what is at a byte of it.
+    pub fn same_name(&self, offset: usize) -> Vec<(usize, usize)> {
+        let Some((names, file)) = self.names() else { return Vec::new() };
+        let Some(used) = names.index.at(file, offset) else { return Vec::new() };
+        let same = names.index.uses_of(&used.target).into_iter();
+        same.filter(|used| used.span.file == file)
+            .map(|used| (used.span.start, used.span.end))
+            .collect()
+    }
+
+    /// Every place in the project that means what is at a byte of the
+    /// buffer.
+    pub fn uses(&self, offset: usize) -> Vec<elec_lsp::Place> {
+        let Some(open) = &self.open_file else { return Vec::new() };
+        elec_lsp::references(&self.root, open, offset, &|path| self.unsaved_text(path))
+    }
+
+    /// What there is to tell about the name at a byte of the buffer, as
+    /// Markdown, with what the last simulation says of it.
+    pub fn hover(&self, offset: usize) -> Option<String> {
+        let (names, file) = self.names()?;
+        let hover = names.hover(file, offset)?;
+        let mut text = hover.text;
+        let Some(about) = hover.about.filter(|_| !self.sim.outdated) else { return Some(text) };
+        let plot = self.sim.plot.as_ref();
+        if let Some(voltage) = plot.and_then(|plot| plot.op.voltages.get(&about)) {
+            text += &format!("\n\nAt rest: `{}`", crate::sim::quantity(*voltage, "V"));
+        }
+        let parts = self.sim.thermal.iter().flat_map(|thermal| &thermal.parts);
+        if let Some(part) = parts.into_iter().find(|part| part.reference == about) {
+            let power = crate::sim::quantity(part.power_w, "W");
+            text += &format!("\n\nTakes `{power}`, about `{:.0} °C`", part.tj_c);
+        }
+        Some(text)
+    }
+
+    /// The name at a byte of the buffer, or why it cannot be another.
+    pub fn renamable(&self, offset: usize) -> Result<String, String> {
+        let (names, file) = self.names().ok_or("There is no name here")?;
+        elec_lsp::renamable(names, file, offset).map(|name| name.0)
+    }
+
+    /// Gives what is at a byte of the buffer another name in every file of
+    /// the project, without saving them. The cursor stays at the name.
+    pub fn rename(&mut self, offset: usize, new: &str) -> Result<(), String> {
+        let open = self.open_file.clone().ok_or("There is no name here")?;
+        let edits =
+            elec_lsp::rename(&self.root, &open, offset, new, &|path| self.unsaved_text(path))?;
+        let mut changes = Vec::new();
+        let mut cursor = offset;
+        let count: usize = edits.values().map(Vec::len).sum();
+        for (path, edits) in edits {
+            let path = self.known(&path);
+            let text = self.unsaved_text(&path).or_else(|| std::fs::read_to_string(&path).ok());
+            let text = text.ok_or_else(|| format!("cannot read {}", file_name(&path)))?;
+            if same_file(&path, &open) {
+                // By as much as the names before it have grown.
+                for (start, end, new) in edits.iter().filter(|edit| edit.0 <= offset) {
+                    cursor = if offset <= *end {
+                        cursor + start - offset
+                    } else {
+                        cursor + new.len() + start - end
+                    };
+                }
+            }
+            changes.push((path, Some(elec_lsp::apply(&text, &edits))));
+        }
+        if count > 0 {
+            let files = changes.len();
+            self.replace(changes);
+            self.pending_cursor = Some(cursor);
+            self.message = Some(match files {
+                1 => format!("Renamed in {count} places, not saved yet"),
+                _ => format!("Renamed in {count} places of {files} files, not saved yet"),
+            });
+        }
+        Ok(())
+    }
+
+    /// Opens a file with the cursor at a place in it.
+    pub fn go_to_place(&mut self, place: &elec_lsp::Place) {
+        self.open_path(self.known(&place.path));
+        self.pending_cursor = Some(place.start.min(self.buffer.len()));
+    }
+
+    /// A path as the file tree writes it, for one that may write it
+    /// otherwise.
+    fn known(&self, path: &Path) -> PathBuf {
+        fn find(entries: &[FileEntry], path: &Path) -> Option<PathBuf> {
+            entries.iter().find_map(|entry| match entry.is_dir {
+                true => find(&entry.children, path),
+                false => same_file(&entry.path, path).then(|| entry.path.clone()),
+            })
+        }
+        let mut open = self.open_file.iter().chain(self.drafts.keys());
+        let open = open.find(|open| same_file(open, path)).cloned();
+        open.or_else(|| find(&self.tree, path)).unwrap_or_else(|| path.to_path_buf())
     }
 
     /// Creates an empty `.ecl` file in the project and opens it.

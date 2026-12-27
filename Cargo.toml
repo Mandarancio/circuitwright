@@ -9,6 +9,7 @@ members = [
     "crates/elec-ai",
     "crates/elec-lang",
     "crates/elec-doc",
+    "crates/elec-lsp",
     "crates/elec-cli",
     "crates/elec-thermal",
     "crates/elec-view3d",

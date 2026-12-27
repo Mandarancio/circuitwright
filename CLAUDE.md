@@ -6,8 +6,9 @@ elecagent is an open-source EDA workbench: a Rust/egui desktop app with circuit 
 
 ## Which docs to trust
 
-- `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `elec-lsp`, `elec-plot` and `elec fmt` are not built, and the crate renames/merges in its reuse map were not done.
+- `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `elec-plot` is not built, and the crate renames/merges in its reuse map were not done.
 - `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `elec-doc/tests/guide.rs` checks both; change them with the language.
+- `docs/editors.md` is the guide to the language server in Emacs, Neovim and Helix.
 - `docs/features.md`, `tasks/retarget-opensource-eda.md` and `tasks/prd*` predate the rebuild. Their statements that Emacs or Python is the delivery target are superseded.
 
 ## Commands
@@ -22,6 +23,8 @@ cargo test -p elec-netlist <name_substring>     # one test
 cargo run -p elec-app -- [<dir|.ecl|.kicad_pro>]     # GUI (binary `elec-agent`)
 cargo run -p elec-app -- --screenshot <scene> --out <png> <dir|.kicad_pro>
 cargo run -p elec-cli -- --project <dir> netlist     # headless CLI (binary `elec`)
+cargo run -p elec-cli -- fmt [--check] <file.ecl>...   # layout of the code
+cargo run -p elec-cli -- lsp                           # language server on stdio
 ```
 
 `--screenshot` renders off-screen without a display, but needs a `.kicad_pro`; it does not work on a pure `.ecl` project. Without an argument the GUI opens on the welcome dialog and writes nothing; a directory *named* that has no project gets a starter `main.ecl`.
@@ -30,6 +33,9 @@ Python toolkit (from `python/`): `python -m elecagent.cli --help`
 
 Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
 `emacs -Q --batch -L . -l elecagent-emacs-test.el -f ert-run-tests-batch-and-exit`
+
+`emacs/ecl-mode` is the mode for `.ecl`, whose test runs eglot on the real server; it skips that without one:
+`ELEC=<target>/debug/elec emacs -Q --batch -L . -l ecl-mode-test.el -f ert-run-tests-batch-and-exit`
 
 ### External tools
 
@@ -61,6 +67,8 @@ Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
 - SPICE models: a model file becomes an `Item::Models`; `elec-doc/src/models.rs` reads it and `elaborate.rs` picks the model of each part and matches its pins. The choice travels as hidden `Sim.*` fields, and `Lowered::models` has the text of only the models used. Simulate with `spice::emit_with` and that text, or every such part is left out. With models, ngspice runs with `ngbehavior=ltpsa`, for vendors' files are in PSpice's and LTspice's dialects.
 - ngspice knows nodes as `n1`, `n2`, …; only `elec_sim::spice::Emitted` can map them back to nets. Read an operating point with `Emitted::op_point`, not `parse_op`.
 - `elec-ai` talks to a language model over HTTP (Ollama's protocol and OpenAI's) and knows nothing of the window. It sends `docs/language.md` to the model with every question, so that guide is part of the product: keep it short and right. `elec-app/src/assistant.rs` is the talk itself: it describes the project, tries a proposed file with `Workbench::check`, sends it back at most twice when it has errors, and puts it in the editor (`Workbench::replace`, unsaved) only when the user accepts. Tests use the stand-in server in `elec-ai/tests/common`; no test needs a model.
+- `elec-lsp` knows what names in the code mean. `index.rs` follows the name rules of `elaborate.rs` over the code as written, not unfolded, and goes on where that stops at an error: change the two together. Completion words are in `complete.rs` (`WORDS`), so a new keyword needs an entry there. `rename` tries its edits on a copy and refuses when any name then means something else. `server.rs` is the protocol for other editors (synchronous, on `lsp-server`); the app calls `elec_lsp::Project` directly (`Workbench::names`, `desk/helper.rs`).
+- `elec_lang::format` indents by blocks and changes nothing within a line.
 - DSL `test` blocks are evaluated by `elec-doc/src/tests.rs`. That is product code, not the crate's unit tests.
 
 ### elec-app: state and window
@@ -75,7 +83,7 @@ Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
 
 - Schematic edits are `ChangeSet`s (`elec-core/src/change.rs`): applying one returns its inverse, which is how undo works, and a change set that does not apply leaves the document untouched.
 - `elec-core/src/command.rs` is the command bus shared by CLI and GUI. It does no I/O; callers load and save. Put new project operations there rather than in one front end.
-- `elec` prints exactly one JSON document: the result on stdout, or an error object on stderr. Exit code 1 is a failed command, 2 is a usage error.
+- `elec` prints exactly one JSON document: the result on stdout, or an error object on stderr (`elec lsp` excepted, whose stdout is the protocol). Exit code 1 is a failed command, 2 is a usage error.
 - KiCad project metadata (such as registered boards) lives in the `.elec/project.toml` sidecar beside the `.kicad_pro`.
 
 ### Outside the Rust workspace

@@ -6,6 +6,7 @@
 
 mod apply;
 mod error;
+mod fmt;
 mod netlist;
 mod project;
 mod symbol;
@@ -41,6 +42,10 @@ commands:
                                    or KiCad's netlist s-expression
   nets                          the project's nets as JSON
   components                    the project's components as JSON
+  fmt [--check] <file.ecl>...      lay out code; with --check only say which
+                                   files are not, and fail if there are any
+  lsp                              serve an editor on stdin and stdout by the
+                                   Language Server Protocol
 
 --project names the project directory, or the .kicad_pro file, and defaults
 to the current directory. It does not apply to project init. apply changes the
@@ -49,6 +54,16 @@ result is one JSON document on stdout; errors are JSON on stderr.";
 
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    // An editor has the word from here on; `--stdio` is what some say.
+    if let ["lsp"] | ["lsp", "--stdio"] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return match elec_lsp::server::stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("elec lsp: {error}");
+                ExitCode::from(FAILURE)
+            }
+        };
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     // Only `apply -` reads standard input; nothing else waits on a terminal.
     let mut stdin = String::new();
@@ -134,6 +149,11 @@ enum Command {
     Nets,
     /// The project's components as JSON.
     Components,
+    /// Lay out `.ecl` files, or only say which are not.
+    Format {
+        check: bool,
+        files: Vec<PathBuf>,
+    },
 }
 
 impl Command {
@@ -151,6 +171,7 @@ impl Command {
             Self::Netlist { .. } => "netlist",
             Self::Nets => "nets",
             Self::Components => "components",
+            Self::Format { .. } => "fmt",
         }
     }
 }
@@ -195,6 +216,7 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
         Command::Netlist { format } => netlist::netlist(cwd, line.project.as_deref(), *format),
         Command::Nets => netlist::nets(cwd, line.project.as_deref()),
         Command::Components => netlist::components(cwd, line.project.as_deref()),
+        Command::Format { check, files } => fmt::fmt(cwd, *check, files),
     };
     match result {
         Ok(mut document) => {
@@ -278,6 +300,18 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
         }
         ["nets"] => Ok(Command::Nets),
         ["components"] => Ok(Command::Components),
+        ["fmt", options @ ..] => {
+            let check = options.contains(&"--check");
+            let files = options.iter().filter(|option| **option != "--check");
+            let files: Vec<PathBuf> = files.map(PathBuf::from).collect();
+            if let Some(option) = files.iter().find(|file| file.to_string_lossy().starts_with('-')) {
+                return Err(format!("unknown option `{}`", option.display()));
+            }
+            if files.is_empty() {
+                return Err("fmt needs the files to lay out".to_string());
+            }
+            Ok(Command::Format { check, files })
+        }
         [word, ..] if word.starts_with('-') => Err(format!("unknown option `{word}`")),
         words => Err(format!("unknown command `{}`", words.join(" "))),
     }?;

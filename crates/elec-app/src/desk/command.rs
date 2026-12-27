@@ -15,6 +15,12 @@ pub enum Command {
     Simulate,
     ExportGerbers,
     ExportGlb,
+    /// What can be written at the cursor.
+    Complete,
+    GoToDefinition,
+    FindUses,
+    Rename,
+    Format,
     Show(View),
     Fit,
     SplitRight,
@@ -35,6 +41,7 @@ impl Command {
     pub fn all() -> Vec<Command> {
         use Command::*;
         let mut all = vec![Simulate, Projects, Save, SaveAll, NewFile, ExportGerbers, ExportGlb];
+        all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
         all.extend(View::ALL.map(Show));
         all.extend([
             Fit,
@@ -63,6 +70,11 @@ impl Command {
             Command::Simulate => "Run simulation and tests".into(),
             Command::ExportGerbers => "Export Gerbers".into(),
             Command::ExportGlb => "Export 3D model (.glb)".into(),
+            Command::Complete => "Complete the word".into(),
+            Command::GoToDefinition => "Go to definition".into(),
+            Command::FindUses => "Find uses".into(),
+            Command::Rename => "Rename…".into(),
+            Command::Format => "Format the code".into(),
             Command::Show(view) => format!("Show {}", view.name()),
             Command::Fit => "Fit view".into(),
             Command::SplitRight => "Split area right".into(),
@@ -89,6 +101,11 @@ impl Command {
             Command::SaveAll => (CTRL_SHIFT, Key::S),
             Command::Quit => (CTRL, Key::Q),
             Command::Simulate => (Modifiers::NONE, Key::F5),
+            Command::Complete => (CTRL, Key::Period),
+            Command::GoToDefinition => (Modifiers::NONE, Key::F12),
+            Command::FindUses => (Modifiers::SHIFT, Key::F12),
+            Command::Rename => (Modifiers::NONE, Key::F2),
+            Command::Format => (CTRL_SHIFT, Key::I),
             Command::Fit => (CTRL_SHIFT, Key::F),
             Command::SplitRight => (CTRL, Key::Backslash),
             Command::SplitDown => (CTRL_SHIFT, Key::Backslash),

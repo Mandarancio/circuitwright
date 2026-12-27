@@ -209,7 +209,7 @@ impl State<'_> {
 
 /// Resolves an import path: relative to the importing file's directory,
 /// then to the project root; as it is written, then with `.ecl`.
-fn resolve_path(import: &str, from: &Path, root: &Path) -> PathBuf {
+pub fn resolve_path(import: &str, from: &Path, root: &Path) -> PathBuf {
     let beside = from.parent().unwrap_or(Path::new(".")).join(import);
     let in_root = root.join(import);
     let with_extension = |path: &Path| PathBuf::from(format!("{}.ecl", path.display()));

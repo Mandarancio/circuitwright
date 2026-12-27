@@ -15,6 +15,7 @@
 mod chat;
 mod command;
 mod editor;
+mod helper;
 mod icons;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ use eframe::egui::{
 
 pub use command::Command;
 use editor::Highlighter;
+use helper::Helper;
 use icons::Icon;
 use views::{AreaState, Context};
 
@@ -99,6 +101,7 @@ pub struct Desk {
     ngspice: String,
     assistant: Assistant,
     highlighter: Highlighter,
+    helper: Helper,
     states: HashMap<AreaId, AreaState>,
     /// The area last clicked: what keys and commands are about.
     active: Option<AreaId>,
@@ -160,6 +163,7 @@ impl Desk {
             files,
             ngspice,
             highlighter: Highlighter::default(),
+            helper: Helper::default(),
             states: HashMap::new(),
             active,
             drag: None,
@@ -188,6 +192,7 @@ impl Desk {
         let ground = egui::Frame::NONE.fill(theme::GROUND);
         egui::CentralPanel::default().frame(ground).show(ctx, |ui| self.areas(ui, &mut commands));
         self.palette(ctx, &mut commands);
+        self.helper.dialogs(ctx, &mut self.workbench);
         self.question(ctx);
         for command in commands {
             self.perform(command, ctx);
@@ -280,7 +285,7 @@ impl Desk {
     /// The commands whose keys were pressed. The rest of the keys go to the
     /// KiCad sheet when it is the active area.
     fn keys(&mut self, ctx: &egui::Context) -> Vec<Command> {
-        if self.palette.is_some() || self.asking() || self.covered {
+        if self.palette.is_some() || self.helper.is_open() || self.asking() || self.covered {
             return Vec::new();
         }
         let sheet = self.sheet_listens(ctx);
@@ -348,6 +353,11 @@ impl Desk {
             }
             Command::ExportGerbers => self.export_gerbers(),
             Command::ExportGlb => self.export_glb(),
+            Command::Complete
+            | Command::GoToDefinition
+            | Command::FindUses
+            | Command::Rename
+            | Command::Format => self.helper.perform(command, &mut self.workbench),
             Command::Show(view) => {
                 self.layout.reveal(view);
                 self.assistant.focus |= view == View::Assistant;
@@ -512,6 +522,11 @@ impl Desk {
             items(ui, &[ExportGerbers, ExportGlb], commands);
             ui.separator();
             items(ui, &[Quit], commands);
+        });
+        ui.menu_button("Code", |ui| {
+            items(ui, &[GoToDefinition, FindUses], commands);
+            ui.separator();
+            items(ui, &[Complete, Rename, Format], commands);
         });
         ui.menu_button("View", |ui| {
             let views: Vec<Command> = self.views().map(Show).collect();
@@ -778,6 +793,7 @@ impl Desk {
             workbench: &mut self.workbench,
             shell: self.shell.as_mut(),
             highlighter: &self.highlighter,
+            helper: &mut self.helper,
             assistant: &mut self.assistant,
             commands,
             new_file: &mut self.new_file,

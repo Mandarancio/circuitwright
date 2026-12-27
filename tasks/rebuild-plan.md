@@ -52,7 +52,7 @@ crates/
   elec-ai/        GROW: chat client (OpenAI-compatible + Ollama), diff proposal
   elec-app/       THE application (egui), restructured around the layout above
   elec-cli/       headless CLI: build/sim/bom/thermal/render/gerber/view
-  elec-lsp/       NEW  LSP server for the DSL (tower-lsp): cross-refs,
+  elec-lsp/       NEW  LSP server for the DSL (lsp-server): cross-refs,
                        completion, hover, diagnostics, rename — runs both
                        standalone (`elec lsp`) and embedded in elec-app
 elec-python/      EXISTING python core — stays as scripting/automation layer,
@@ -176,7 +176,7 @@ route {
 
 ### 3.4 LSP (`elec-lsp`)
 
-A proper language server for the DSL, built on `tower-lsp` (the Rust LSP
+A proper language server for the DSL, built on `lsp-server` (not `tower-lsp`: nothing here needs an async runtime; the Rust LSP
 server library), decoupled from the app so it runs both **standalone** and
 **integrated**:
 
@@ -335,7 +335,7 @@ the user shapes freely, Blender-style:
 | R8 | PCB lowering: `board{}` DSL blocks → `elec_pcb::Board` (option 1); gerber export via kicad-cli | `.ecl` board block lowers + renders + DRCs clean; gerbers zip |
 | R9 | 3D viewer: glb load, orbit, export ✅ | demo board renders in 3D |
 | R10 | AI chat: Ollama ask/propose-diff with accept/reject ✅ | "propose: add decoupling cap" produces reviewable diff |
-| R11 | LSP: `elec-lsp` server — cross-refs, completion, hover, diagnostics, rename; standalone (`elec lsp`) + embedded in app | eglot in Emacs gets completions + go-to-def on a `.ecl` file |
+| R11 | LSP: `elec-lsp` server — cross-refs, completion, hover, diagnostics, rename; standalone (`elec lsp`) + embedded in app ✅ | eglot in Emacs gets completions + go-to-def on a `.ecl` file |
 | R12 | Viewport system: Blender-like view manager — create/edit/remove views, pick kind, persist layout ✅ | user splits center into 3 panes (editor + schematic + plot), closes one, reopens it |
 | R13 | Polish: keybindings, settings persistence, CLI parity (`elec build/sim/...`) | CLI and app share one core |
 

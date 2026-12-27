@@ -1072,27 +1072,8 @@ impl<'a> Elaborator<'a> {
     /// The node of the pin called `name`: `1`, `pin1`, `B` or `base`.
     fn pin_named(&mut self, part: usize, owner: &str, name: &str, span: Span) -> Result<usize> {
         let pins = self.pins_of(part);
-        let lower = name.to_lowercase();
-        let short = match lower.as_str() {
-            "anode" => "a",
-            "cathode" => "k",
-            "base" => "b",
-            "collector" => "c",
-            "emitter" => "e",
-            other => other,
-        };
-        let number = lower.strip_prefix("pin").unwrap_or(&lower);
-        if let Some(pin) = pins.iter().find(|pin| pin.0.eq_ignore_ascii_case(number)) {
-            return Ok(self.pin(part, &pin.0));
-        }
-        let called = |other: &str| {
-            let same = pins.iter().filter(|pin| pin.1.eq_ignore_ascii_case(other));
-            same.map(|pin| &pin.0).collect::<Vec<_>>()
-        };
-        let mut found = called(name);
-        if found.is_empty() {
-            found = called(short);
-        }
+        let found: Vec<&String> =
+            pin_called(&pins, name).into_iter().map(|pin| &pins[pin].0).collect();
         let Some((first, others)) = found.split_first() else {
             let message = format!("`{owner}` has no pin `{name}`, only {}", pin_list(owner, &pins));
             return fail(span, message);
@@ -1460,6 +1441,50 @@ const CONNECTOR: &str = "elec-seed:Conn_01x02";
 fn symbol_of(kind: &str) -> Option<String> {
     let known = KINDS.iter().find(|known| known.0.eq_ignore_ascii_case(kind))?;
     Some(format!("elec-seed:{}", known.1))
+}
+
+/// The words for the kinds of part the language has, one for each kind.
+pub fn kinds() -> impl Iterator<Item = &'static str> {
+    let first = |index: usize| KINDS[..index].iter().all(|kind| kind.1 != KINDS[index].1);
+    (0..KINDS.len()).filter(move |index| first(*index)).map(|index| KINDS[index].0)
+}
+
+/// The numbers and names of the pins of a kind the language has; `count` is
+/// that of `connector 4`.
+pub fn kind_pins(kind: &str, count: Option<usize>) -> Option<Vec<(String, String)>> {
+    let id = symbol_of(kind)?;
+    if let (CONNECTOR, Some(count)) = (id.as_str(), count) {
+        return Some((1..=count.min(200)).map(|n| (n.to_string(), n.to_string())).collect());
+    }
+    let symbol = library().iter().find(|symbol| symbol.lib_id == id)?;
+    let mut pins: Vec<_> =
+        symbol.pins.iter().map(|pin| (pin.number.clone(), pin.name.clone())).collect();
+    pins.sort_by_cached_key(|pin| symbol::number_key(&pin.0));
+    Some(pins)
+}
+
+/// Which of `pins`, by number and name, the code means by `name`: `1`,
+/// `pin1`, `B` or `base`. Several when a chip has pins of one name.
+pub fn pin_called(pins: &[(String, String)], name: &str) -> Vec<usize> {
+    let lower = name.to_lowercase();
+    let short = match lower.as_str() {
+        "anode" => "a",
+        "cathode" => "k",
+        "base" => "b",
+        "collector" => "c",
+        "emitter" => "e",
+        other => other,
+    };
+    let number = lower.strip_prefix("pin").unwrap_or(&lower);
+    if let Some(pin) = pins.iter().position(|pin| pin.0.eq_ignore_ascii_case(number)) {
+        return vec![pin];
+    }
+    let called = |other: &str| {
+        let same = (0..pins.len()).filter(|pin| pins[*pin].1.eq_ignore_ascii_case(other));
+        same.collect::<Vec<_>>()
+    };
+    let found = called(name);
+    if found.is_empty() { called(short) } else { found }
 }
 
 /// The word for the parts drawn as `symbol`.

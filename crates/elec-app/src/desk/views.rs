@@ -8,6 +8,7 @@ use elec_view3d::{DrawMode, Viewer};
 use super::chat;
 use super::command::Command;
 use super::editor::{self, Highlighter};
+use super::helper::Helper;
 use super::icons::{self, Icon};
 use crate::assistant::Assistant;
 use crate::layout::View;
@@ -58,6 +59,7 @@ pub struct Context<'a> {
     pub workbench: &'a mut Workbench,
     pub shell: Option<&'a mut Shell>,
     pub highlighter: &'a Highlighter,
+    pub helper: &'a mut Helper,
     pub assistant: &'a mut Assistant,
     /// What the user asked for, done once the frame is drawn.
     pub commands: &'a mut Vec<Command>,
@@ -189,7 +191,9 @@ pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Contex
             ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
             empty(ui, rect, "No file open", "Open one from Files, or press Ctrl+N for a new one");
         }
-        View::Editor => editor::show(ui, context.workbench, context.highlighter),
+        View::Editor => {
+            editor::show(ui, context.workbench, context.highlighter, context.helper)
+        },
         View::Schematic => schematic(ui, rect, state, context.workbench),
         View::Pcb => board(ui, rect, state, context.workbench),
         View::View3d => model(ui, rect, state, context.workbench),

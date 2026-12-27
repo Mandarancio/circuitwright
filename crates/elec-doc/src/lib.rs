@@ -15,6 +15,7 @@ pub mod serialize;
 mod symbol;
 pub mod tests;
 
+pub use elaborate::{kind_pins, kinds, pin_called};
 pub use lower::{LowerError, Lowered, Routing, lower, lower_unrouted};
 pub use serialize::serialize;
 pub use tests::{Outcome, TestResult, all_passed};

@@ -7,6 +7,7 @@ edition.workspace = true
 elec-ai = { path = "../elec-ai" }
 elec-core = { path = "../elec-core" }
 elec-lang = { path = "../elec-lang" }
+elec-lsp = { path = "../elec-lsp" }
 elec-doc = { path = "../elec-doc" }
 elec-netlist = { path = "../elec-netlist" }
 elec-sim = { path = "../elec-sim" }

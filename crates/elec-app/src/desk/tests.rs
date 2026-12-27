@@ -368,3 +368,164 @@ fn a_question_typed_is_answered_with_a_change_to_take() {
     window.drag(accept, accept);
     assert_eq!(window.desk.workbench.buffer, better);
 }
+
+// ----- help with the code -------------------------------------------------
+
+const FILTER: &str = "circuit lowpass {
+    input in
+    output out
+    R1 = 1k
+    in -- R1 -- out
+}
+";
+const USER: &str = "import \"f.ecl\" as f
+VCC = 5V
+F1 = f.lowpass { in = VCC }
+F1.out -- R9 -- GND
+R9 = 1k
+";
+
+impl Window {
+    /// A project with `code` as its `main.ecl`, and the cursor in the
+    /// editor at the `|` in it.
+    fn at(code: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("desk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = code.find('|').expect("a cursor");
+        std::fs::write(dir.join("main.ecl"), code.replacen('|', "", 1)).unwrap();
+        std::fs::write(dir.join("f.ecl"), FILTER).unwrap();
+        let mut window = Self::on(dir);
+        window.desk.workbench.pending_cursor = Some(at);
+        window.frame(vec![]);
+        window.frame(vec![]);
+        window
+    }
+
+    fn type_in(&mut self, text: &str) {
+        for letter in text.chars() {
+            self.frame(vec![Event::Text(letter.to_string())]);
+        }
+        self.frame(vec![]);
+    }
+
+    fn key(&mut self, key: EguiKey) {
+        self.press(Modifiers::NONE, key);
+    }
+
+    fn code(&self) -> &str {
+        &self.desk.workbench.buffer
+    }
+
+    /// The text from the cursor on.
+    fn after_cursor(&self) -> &str {
+        &self.code()[self.desk.helper.cursor(&self.desk.workbench).expect("a cursor")..]
+    }
+}
+
+#[test]
+fn what_is_typed_is_completed_with_tab() {
+    let mut window = Window::at(&USER.replace("F1.out -- R9", "F1|.out -- R9 -- x\nR9"));
+    window.key(EguiKey::End);
+    window.type_in(" -- F1.");
+    assert_eq!(window.desk.helper.offered(), ["in", "out", "R1"]);
+    window.type_in("o");
+    assert_eq!(window.desk.helper.offered(), ["out"]);
+    window.key(EguiKey::Tab);
+    assert!(window.code().contains("-- x -- F1.out\n"), "{}", window.code());
+    assert!(window.desk.helper.offered().is_empty());
+    // It goes on behind the word.
+    window.type_in(" ");
+    assert!(window.code().contains("-- x -- F1.out \n"));
+}
+
+#[test]
+fn a_new_line_is_a_new_line_unless_something_was_picked() {
+    let mut window = Window::at("VCC = 5V\nR1 = 1k\n|\n");
+    window.type_in("V");
+    assert_eq!(window.desk.helper.offered(), ["VCC"]);
+    window.key(EguiKey::Enter);
+    assert!(window.code().contains("R1 = 1k\nV\n"), "{}", window.code());
+    window.type_in("V");
+    window.key(EguiKey::ArrowDown);
+    window.key(EguiKey::Enter);
+    assert!(window.code().contains("V\nVCC\n"), "{}", window.code());
+}
+
+#[test]
+fn escape_only_closes_the_list() {
+    let mut window = Window::at("VCC = 5V\nR1 = 1k\n|\n");
+    window.type_in("V");
+    window.key(EguiKey::Escape);
+    assert!(window.desk.helper.offered().is_empty());
+    window.type_in("5");
+    assert!(window.code().contains("V5\n"), "the editor still has the keyboard");
+}
+
+#[test]
+fn nothing_is_offered_until_asked_where_all_fits() {
+    let mut window = Window::at("VCC = 5V\nR1 = 1k\nVCC -- |\n");
+    window.frame(vec![]);
+    assert!(window.desk.helper.offered().is_empty());
+    window.press(Modifiers::COMMAND, EguiKey::Period);
+    assert!(window.desk.helper.offered().contains(&"R1"));
+}
+
+#[test]
+fn the_definition_is_opened_in_its_file() {
+    let mut window = Window::at(&USER.replace("lowpass", "low|pass"));
+    window.key(EguiKey::F12);
+    window.frame(vec![]);
+    assert!(window.desk.workbench.open_file.as_ref().unwrap().ends_with("f.ecl"));
+    assert!(window.after_cursor().starts_with("lowpass {"));
+}
+
+#[test]
+fn a_rename_changes_all_files_and_saves_none() {
+    let mut window = Window::at(&USER.replace("lowpass", "low|pass"));
+    window.key(EguiKey::F2);
+    window.press(Modifiers::COMMAND, EguiKey::A);
+    window.type_in("a b");
+    window.key(EguiKey::Enter);
+    assert!(window.desk.helper.is_open(), "it says what is wrong and waits");
+    window.press(Modifiers::COMMAND, EguiKey::A);
+    window.type_in("rc");
+    window.key(EguiKey::Enter);
+    assert!(!window.desk.helper.is_open());
+    assert!(window.code().contains("F1 = f.rc {"), "{}", window.code());
+    assert!(window.desk.workbench.diagnostics.is_empty());
+    let other = window.dir.join("f.ecl");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), FILTER);
+    assert!(window.desk.workbench.text_of(&other).unwrap().starts_with("circuit rc {"));
+    assert_eq!(window.desk.workbench.unsaved().len(), 2);
+    assert!(window.after_cursor().starts_with(" {") || window.after_cursor().starts_with("rc"));
+}
+
+#[test]
+fn the_uses_of_a_name_are_listed() {
+    let mut window = Window::at(&USER.replace("R9 = 1k", "R|9 = 1k"));
+    window.press(Modifiers::SHIFT, EguiKey::F12);
+    assert!(window.desk.helper.is_open());
+    window.frame(vec![]);
+    window.key(EguiKey::Enter);
+    window.frame(vec![]);
+    assert!(!window.desk.helper.is_open());
+    assert!(window.after_cursor().starts_with("R9 -- GND"));
+}
+
+#[test]
+fn code_is_laid_out_by_command() {
+    let mut window = Window::at("VCC = 5V\ncircuit a {\ninput |in\n}\n");
+    window.press(Modifiers::COMMAND | Modifiers::SHIFT, EguiKey::I);
+    assert!(window.code().contains("{\n    input in\n}"));
+    assert!(window.after_cursor().starts_with("in\n"), "the cursor stays where it was");
+}
+
+#[test]
+fn typing_goes_on_in_the_editor_after_a_dialog() {
+    let mut window = Window::at(&USER.replace("R9 = 1k", "R|9 = 1k"));
+    window.press(Modifiers::SHIFT, EguiKey::F12);
+    window.key(EguiKey::Enter);
+    window.frame(vec![]);
+    window.type_in("x");
+    assert!(window.code().contains("-- xR9 -- GND"), "{}", window.code());
+}

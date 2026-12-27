@@ -871,3 +871,46 @@ fn netlist_format_accepts_json_and_sexpr_only() {
     scratch.run(&["netlist", "--format", "nope"]).usage_error();
     scratch.run(&["netlist", "--colour"]).usage_error();
 }
+
+#[test]
+fn fmt_lays_out_files_and_check_only_looks() {
+    let scratch = Scratch::new();
+    let (good, bad) = ("R1 = 1k\n", "circuit a {\ninput in\n}\n");
+    std::fs::write(scratch.path().join("good.ecl"), good).unwrap();
+    std::fs::write(scratch.path().join("bad.ecl"), bad).unwrap();
+    let read = |name: &str| std::fs::read_to_string(scratch.path().join(name)).unwrap();
+
+    let error = scratch.run(&["fmt", "--check", "good.ecl", "bad.ecl"]).failure();
+    assert_eq!(error["code"], "not_formatted");
+    assert!(error["message"].as_str().unwrap().contains("bad.ecl"));
+    assert_eq!(read("bad.ecl"), bad);
+
+    let done = scratch.run(&["fmt", "good.ecl", "bad.ecl"]).success();
+    assert_eq!(done["changed"], json!(["bad.ecl"]));
+    assert_eq!(read("bad.ecl"), "circuit a {\n    input in\n}\n");
+    scratch.run(&["fmt", "--check", "good.ecl", "bad.ecl"]).success();
+
+    scratch.run(&["fmt", "missing.ecl"]).failure();
+    scratch.run(&["fmt"]).usage_error();
+    scratch.run(&["fmt", "--wrong", "good.ecl"]).usage_error();
+}
+
+#[test]
+fn lsp_speaks_the_protocol_and_nothing_else() {
+    let scratch = Scratch::new();
+    let message = |body: Value| {
+        let body = body.to_string();
+        format!("Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+    let input = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+        json!({ "jsonrpc": "2.0", "method": "exit" }),
+    ];
+    let input: String = input.into_iter().map(message).collect();
+    let run = scratch.run_with_stdin(&["lsp"], &input);
+    assert_eq!((run.code, run.raw_stderr.as_str()), (0, ""));
+    assert!(run.raw_stdout.starts_with("Content-Length: "), "{}", run.raw_stdout);
+    assert!(run.raw_stdout.contains("\"completionProvider\""));
+}
