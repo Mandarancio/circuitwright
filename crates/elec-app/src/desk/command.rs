@@ -6,6 +6,8 @@ use crate::layout::View;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    /// The dialog with the latest projects.
+    Projects,
     NewFile,
     Save,
     SaveAll,
@@ -32,7 +34,7 @@ impl Command {
     /// The commands of the palette, in its order.
     pub fn all() -> Vec<Command> {
         use Command::*;
-        let mut all = vec![Simulate, Save, SaveAll, NewFile, ExportGerbers, ExportGlb];
+        let mut all = vec![Simulate, Projects, Save, SaveAll, NewFile, ExportGerbers, ExportGlb];
         all.extend(View::ALL.map(Show));
         all.extend([
             Fit,
@@ -53,6 +55,7 @@ impl Command {
 
     pub fn label(self) -> String {
         match self {
+            Command::Projects => "Open or create a project…".into(),
             Command::NewFile => "New file…".into(),
             Command::Save => "Save".into(),
             Command::SaveAll => "Save all".into(),
@@ -80,6 +83,7 @@ impl Command {
         const CTRL: Modifiers = Modifiers::COMMAND;
         const CTRL_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
         let (modifiers, key) = match self {
+            Command::Projects => (CTRL, Key::O),
             Command::NewFile => (CTRL, Key::N),
             Command::Save => (CTRL, Key::S),
             Command::SaveAll => (CTRL_SHIFT, Key::S),

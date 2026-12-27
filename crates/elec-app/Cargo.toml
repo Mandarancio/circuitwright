@@ -25,6 +25,8 @@ eframe = { version = "0.32", default-features = false, features = [
     "x11",
 ] }
 png = "0.17"
+# The system's own dialogs, for choosing a folder.
+rfd = "0.15"
 
 [[bin]]
 name = "elec-agent"

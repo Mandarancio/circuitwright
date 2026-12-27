@@ -299,7 +299,7 @@ fn closing_with_unsaved_changes_asks_first() {
     assert!(!close(&mut window), "nothing to lose");
     window.desk.workbench.buffer.push_str("# more\n");
     assert!(close(&mut window));
-    assert!(window.desk.asking);
+    assert!(window.desk.asking());
 }
 
 #[test]

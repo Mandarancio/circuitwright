@@ -24,7 +24,7 @@ cargo run -p elec-app -- --screenshot <scene> --out <png> <dir|.kicad_pro>
 cargo run -p elec-cli -- --project <dir> netlist     # headless CLI (binary `elec`)
 ```
 
-`--screenshot` renders off-screen without a display, but needs a `.kicad_pro`; it does not work on a pure `.ecl` project. A GUI launch in a directory with no project writes a starter `main.ecl` there.
+`--screenshot` renders off-screen without a display, but needs a `.kicad_pro`; it does not work on a pure `.ecl` project. Without an argument the GUI opens on the welcome dialog and writes nothing; a directory *named* that has no project gets a starter `main.ecl`.
 
 Python toolkit (from `python/`): `python -m elecagent.cli --help`
 
@@ -66,7 +66,8 @@ Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
 
 - `Workbench` (`workbench.rs`) is all the state of a code project: buffer, unsaved drafts, diagnostics, and the schematic, board, 3D and simulation state. Every edit calls `refresh`, which brings the views up to date; on errors they keep the last sound version, while warnings do not hold them back. The document is that of the *entry* file: while a file that the entry imports is open, the views show the whole project (`Workbench::resolve`). Files changed on disk are picked up by `check_disk`.
 - `Layout` (`layout/`) is the Blender-like tree of areas in workspaces, without egui. It is stored in the project's `.elec/layout.toml`, starting from the user's default in `~/.config/elecagent/layout.toml`, or else from `Layout::factory`.
-- `Desk` (`desk/`) is the window: it draws the layout and turns the mouse, keys and menus into calls on the two above. A new view is a `View` variant plus its arms in `desk/views.rs`; a new action is a `Command`. `desk/tests.rs` drives it with synthetic events and no display. `app.rs` only hosts it in eframe.
+- `Desk` (`desk/`) is the window: it draws the layout and turns the mouse, keys and menus into calls on the two above. A new view is a `View` variant plus its arms in `desk/views.rs`; a new action is a `Command`. `desk/tests.rs` drives it with synthetic events and no display. 
+- `Host` (`host.rs`) is what `app.rs` runs in eframe: the `Desk` of the open project, the `Welcome` dialog (`welcome.rs`), or that over the desk. It changes projects by building a new `Desk`, and keeps the latest ones in `~/.config/elecagent/recent.toml` (`recent.rs`).
 - `Shell` (`shell.rs`, drawn by `view.rs`) is the older modal, keyboard-driven KiCad schematic editor, shown in the `Sheet` view. It exists only when the project has a `.kicad_pro`. It takes plain `key::Key` values and knows nothing about egui (`tests/shell.rs`); `render.rs` draws it off-screen to PNG.
 
 ### Editing and the CLI

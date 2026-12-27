@@ -14,8 +14,8 @@ pub const USAGE: &str = "usage: elec-agent [<dir|.ecl|.kicad_pro>]
        elec-agent --screenshot <scene> --out <png> [<dir|.ecl|.kicad_pro>]
 
 Opens the elec project in <dir>, or the .ecl / .kicad_pro file named.
-With no argument, the project in the current directory. A directory with
-no project gets a starter `main.ecl` written into it. A pure .ecl project
+With no argument, a welcome dialog with the latest projects. A directory
+named with no project in it gets a starter `main.ecl`. A pure .ecl project
 needs no .kicad_pro; KiCad files are read and exported when present.
 
 --screenshot renders <scene> of the project to <png> and exits, without
@@ -60,6 +60,8 @@ impl std::error::Error for LoadError {}
 /// What the application was asked to do.
 #[derive(Debug)]
 pub enum Invocation {
+    /// Open the window without a project, on the welcome dialog.
+    Welcome,
     /// Open the project in a window.
     Open(Box<Launched>),
     /// Render `scene` of the project to the PNG file `out`, without a window.
@@ -87,6 +89,7 @@ pub fn launch(args: &[OsString], cwd: &Path) -> Result<Invocation, LoadError> {
         }
     }
     match (scene, out) {
+        (None, None) if rest.is_empty() => Ok(Invocation::Welcome),
         (None, None) => load(&rest, cwd).map(|launched| Invocation::Open(Box::new(launched))),
         (Some(scene), Some(out)) => {
             let scene =
@@ -169,14 +172,8 @@ fn open(path: PathBuf) -> Result<Launched, LoadError> {
 /// the first `.ecl` file found recursively. A directory with no project
 /// gets a starter `main.ecl` written into it and opens that.
 fn open_in(dir: &Path) -> Result<Launched, LoadError> {
-    // Prefer .kicad_pro for full KiCad interop.
-    if let Ok(kicad_pro) = files::find(dir) {
-        let project = files::open(&kicad_pro).map_err(LoadError::Project)?;
-        return Ok(Launched { root: kicad_pro, project: Some(project) });
-    }
-    // Fall back to .ecl files.
-    if let Some(root) = find_ecl(dir) {
-        return Ok(Launched { root, project: None });
+    if let Some(launched) = find_in(dir)? {
+        return Ok(launched);
     }
     // No project yet: create a starter file so the app opens instead of
     // erroring. A write failure is a real error, reported as such.
@@ -187,6 +184,53 @@ fn open_in(dir: &Path) -> Result<Launched, LoadError> {
     })?;
     Ok(Launched { root: starter, project: None })
 }
+
+/// The project in `dir`, if there is one.
+fn find_in(dir: &Path) -> Result<Option<Launched>, LoadError> {
+    // Prefer .kicad_pro for full KiCad interop.
+    if let Ok(kicad_pro) = files::find(dir) {
+        let project = files::open(&kicad_pro).map_err(LoadError::Project)?;
+        return Ok(Some(Launched { root: kicad_pro, project: Some(project) }));
+    }
+    // Fall back to .ecl files.
+    Ok(find_ecl(dir).map(|root| Launched { root, project: None }))
+}
+
+/// Opens the project of a file or in a folder, and writes nothing where
+/// there is none. The error is for people.
+pub fn existing(path: &Path) -> Result<Launched, String> {
+    if !path.exists() {
+        return Err(format!("{} is not there any more", path.display()));
+    }
+    if !path.is_dir() {
+        return open(path.to_path_buf()).map_err(|error| error.to_string());
+    }
+    let none = || format!("There is no project in {}: create a new one instead", path.display());
+    find_in(path).map_err(|error| error.to_string())?.ok_or_else(none)
+}
+
+/// Makes a folder `name` in `parent` with a starter project. One that has
+/// something in it already is left alone.
+pub fn create(parent: &Path, name: &str) -> Result<Launched, String> {
+    let folder = parent.join(name);
+    let failed = |error: std::io::Error| format!("Cannot create {}: {error}", folder.display());
+    std::fs::create_dir_all(&folder).map_err(failed)?;
+    if std::fs::read_dir(&folder).map_err(failed)?.next().is_some() {
+        return Err(format!("There is something in {} already", folder.display()));
+    }
+    let root = folder.join("main.ecl");
+    std::fs::write(&root, STARTER_ECL).map_err(failed)?;
+    Ok(Launched { root, project: None })
+}
+
+/// The file of the project right in `dir`, without a look into its folders.
+pub fn project_file(dir: &Path) -> Option<PathBuf> {
+    files::find(dir).ok().or_else(|| find_ecl_within(dir, 1))
+}
+
+/// How deep in a folder a project is looked for, so that a folder with half
+/// the disk in it does not take forever.
+const DEPTH: usize = 4;
 
 /// The starter project written into an empty directory.
 pub const STARTER_ECL: &str = "\
@@ -219,12 +263,16 @@ board {
 /// The `.ecl` file a project in `dir` begins with: its `main.ecl`, or else
 /// the first by name, those outside of folders before those in them.
 pub(crate) fn find_ecl(dir: &Path) -> Option<PathBuf> {
+    find_ecl_within(dir, DEPTH)
+}
+
+fn find_ecl_within(dir: &Path, depth: usize) -> Option<PathBuf> {
     let main = dir.join("main.ecl");
     if main.is_file() {
         return Some(main);
     }
     let mut level = vec![dir.to_path_buf()];
-    while !level.is_empty() {
+    for _ in 0..depth {
         let mut paths: Vec<PathBuf> = level
             .iter()
             .filter_map(|dir| std::fs::read_dir(dir).ok())
@@ -343,6 +391,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(launched.root, dir.join("robot.kicad_pro"));
+    }
+
+    #[test]
+    fn without_a_project_named_the_welcome_dialog_is_opened() {
+        let dir = scratch();
+        assert!(matches!(launch(&[], &dir), Ok(Invocation::Welcome)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is written");
+        let named = launch(&args(&["."]), &dir);
+        assert!(matches!(named, Ok(Invocation::Open(_))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_project_never_goes_over_something() {
+        let dir = scratch();
+        let made = create(&dir.join("deep"), "new").unwrap();
+        assert_eq!(made.root, dir.join("deep/new/main.ecl"));
+        std::fs::write(&made.root, "mine").unwrap();
+        assert!(create(&dir.join("deep"), "new").is_err());
+        assert_eq!(std::fs::read_to_string(&made.root).unwrap(), "mine");
+        assert_eq!(project_file(&dir), None, "not right in it");
+        assert_eq!(existing(&dir).unwrap().root, made.root);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

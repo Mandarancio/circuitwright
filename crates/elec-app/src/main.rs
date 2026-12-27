@@ -1,8 +1,7 @@
 //! `elec-agent`: the keyboard-driven desktop application.
 //!
-//! `elec-agent [<dir|.kicad_pro>]` opens a project and shows the shell:
-//! a canvas, a status line, a command palette on `Ctrl+K` and context help
-//! on `?`, or on whatever `~/.config/elecagent/keymap.toml` binds instead.
+//! `elec-agent [<dir|.ecl|.kicad_pro>]` opens a project; without one it
+//! opens on the welcome dialog, with the latest projects.
 
 mod app;
 
@@ -10,9 +9,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use elec_app::keymap::Keymap;
+use elec_app::host::Host;
 use elec_app::launch::{Invocation, LoadError, USAGE, launch};
-use elec_app::shell::Shell;
 
 /// Exit code when the project cannot be opened.
 const FAILURE: u8 = 1;
@@ -51,37 +49,14 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Invocation::Open(launched) => opened(*launched),
+        Invocation::Welcome => show(Host::welcome(&cwd, config())),
+        Invocation::Open(launched) => show(Host::open(*launched, config())),
     }
 }
 
-/// The canvas shell for a launch, when there is one: a pure `.ecl`
-/// project has no KiCad schematic to draw.
-fn shell_for(launched: &elec_app::launch::Launched) -> Option<elec_app::shell::Shell> {
-    launched.project.clone().map(Shell::new)
-}
-
-/// Shows the opened project in a window.
-fn opened(launched: elec_app::launch::Launched) -> ExitCode {
-    let title = launched
-        .root
-        .file_stem()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "elecagent".to_string());
-    let shell = shell_for(&launched).map(|shell| shell.with_keymap(keymap()));
-    let settings = elec_app::settings::Settings::load().unwrap_or_else(|error| {
-        eprintln!("elec-agent: {error}; using the default settings");
-        elec_app::settings::Settings::default()
-    });
-    let root = launched.root.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
-    let files = elec_app::layout::Files::of(&root);
-    let mut workbench = elec_app::workbench::Workbench::open(root);
-    // The file named, not only the project it is in.
-    if launched.root.extension().is_some_and(|extension| extension == "ecl") {
-        workbench.open_path(launched.root.clone());
-    }
-    let desk = elec_app::desk::Desk::new(workbench, shell, files, settings.ngspice_path);
-    match app::run(&format!("{title} — elecagent"), desk) {
+/// Shows the window until the user quits.
+fn show(host: Host) -> ExitCode {
+    match app::run(host) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("elec-agent: {error}");
@@ -90,15 +65,10 @@ fn opened(launched: elec_app::launch::Launched) -> ExitCode {
     }
 }
 
-/// The keymap file, or the built-in keys when the file is missing or bad.
-///
-/// A bad file is reported on stderr and the application keeps starting, so
-/// a typo in the keymap never locks the user out.
-fn keymap() -> Keymap {
-    Keymap::load().unwrap_or_else(|error| {
-        eprintln!("elec-agent: {error}; using the default keys");
-        Keymap::default()
-    })
+/// Where the user's configuration is.
+fn config() -> PathBuf {
+    let settings = elec_app::settings::Settings::default_path();
+    settings.parent().map(PathBuf::from).unwrap_or_default()
 }
 
 /// A malformed command line exits 2; a project that cannot be opened, 1.

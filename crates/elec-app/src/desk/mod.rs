@@ -70,6 +70,14 @@ enum Drop {
     Join(AreaId, AreaId),
 }
 
+/// Where the user is going when they are asked about unsaved changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Leaving {
+    Quit,
+    /// To another project.
+    Switch,
+}
+
 /// The palette's state while it is open.
 #[derive(Debug, Default)]
 struct Palette {
@@ -96,8 +104,14 @@ pub struct Desk {
     palette: Option<Palette>,
     renaming: Option<(usize, String)>,
     new_file: Option<String>,
-    /// Whether the user is being asked about unsaved changes.
-    asking: bool,
+    /// What the user is being asked about unsaved changes for.
+    asking: Option<Leaving>,
+    /// Whether another project may take this one's place. For the host.
+    pub may_leave: bool,
+    /// Whether the user asked for the dialog of projects. For the host.
+    pub wants_projects: bool,
+    /// Whether a dialog of the host is over this.
+    pub covered: bool,
     /// Whether the window may close without asking.
     may_close: bool,
     /// An export under way; it ends with a word about it.
@@ -149,7 +163,10 @@ impl Desk {
             palette: None,
             renaming: None,
             new_file: None,
-            asking: false,
+            asking: None,
+            may_leave: false,
+            wants_projects: false,
+            covered: false,
             may_close: false,
             export: None,
             looked: 0.0,
@@ -227,8 +244,23 @@ impl Desk {
         let wanted = ctx.input(|input| input.viewport().close_requested());
         if wanted && !self.may_close && !self.workbench.unsaved().is_empty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.asking = true;
+            self.asking = Some(Leaving::Quit);
         }
+    }
+
+    /// Whether the project can be left now. If not, the user is asked about
+    /// the changes, and [`Desk::may_leave`] says when it can.
+    pub fn leave(&mut self) -> bool {
+        let free = self.workbench.unsaved().is_empty();
+        if !free {
+            self.asking = Some(Leaving::Switch);
+        }
+        free
+    }
+
+    /// Whether the user is being asked about unsaved changes.
+    pub fn asking(&self) -> bool {
+        self.asking.is_some()
     }
 
     /// Whether the KiCad sheet has the keyboard.
@@ -241,7 +273,7 @@ impl Desk {
     /// The commands whose keys were pressed. The rest of the keys go to the
     /// KiCad sheet when it is the active area.
     fn keys(&mut self, ctx: &egui::Context) -> Vec<Command> {
-        if self.palette.is_some() || self.asking {
+        if self.palette.is_some() || self.asking() || self.covered {
             return Vec::new();
         }
         let sheet = self.sheet_listens(ctx);
@@ -285,6 +317,7 @@ impl Desk {
         let area = self.active();
         let split = |layout: &mut Layout, axis| area.and_then(|id| layout.split(id, axis, 0.5));
         match command {
+            Command::Projects => self.wants_projects = true,
             Command::NewFile => {
                 self.layout.reveal(View::Files);
                 self.new_file = Some(String::new());
@@ -462,6 +495,8 @@ impl Desk {
         ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         use Command::*;
         ui.menu_button("File", |ui| {
+            items(ui, &[Projects], commands);
+            ui.separator();
             items(ui, &[NewFile, Save, SaveAll], commands);
             ui.separator();
             items(ui, &[ExportGerbers, ExportGlb], commands);
@@ -979,9 +1014,12 @@ impl Desk {
 
     /// The question before unsaved changes are dropped.
     fn question(&mut self, ctx: &egui::Context) {
-        if !self.asking {
-            return;
-        }
+        let Some(leaving) = self.asking else { return };
+        let (save, discard) = match leaving {
+            Leaving::Quit => ("Save and quit", "Quit without saving"),
+            Leaving::Switch => ("Save and open", "Open without saving"),
+        };
+        let mut go = false;
         let modal = egui::Modal::new(Id::new("unsaved")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.heading("Save your changes?");
@@ -991,26 +1029,30 @@ impl Desk {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Save and quit").clicked() {
+                if ui.button(save).clicked() {
                     match self.workbench.save_all() {
-                        Ok(()) => self.may_close = true,
+                        Ok(()) => go = true,
                         Err(error) => {
                             self.workbench.message = Some(format!("cannot save: {error}"));
                         }
                     }
-                    self.asking = false;
+                    self.asking = None;
                 }
-                if ui.button("Quit without saving").clicked() {
-                    self.may_close = true;
-                    self.asking = false;
+                if ui.button(discard).clicked() {
+                    go = true;
+                    self.asking = None;
                 }
                 if ui.button("Cancel").clicked() {
-                    self.asking = false;
+                    self.asking = None;
                 }
             });
         });
         if modal.should_close() {
-            self.asking = false;
+            self.asking = None;
+        }
+        match leaving {
+            Leaving::Quit => self.may_close |= go,
+            Leaving::Switch => self.may_leave |= go,
         }
         if self.may_close {
             ctx.send_viewport_cmd(ViewportCommand::Close);
