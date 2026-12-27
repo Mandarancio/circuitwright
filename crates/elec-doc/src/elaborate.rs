@@ -11,15 +11,16 @@
 use std::collections::HashMap;
 
 use elec_lang::ast::{
-    self, CircuitDef, Connect, ImportNames, Item, NetDecl, ParamValue, PinDirection, Prop, Term,
-    ValueExpr,
+    self, CircuitDef, Connect, ImportNames, Item, NetDecl, ParamValue, PartDef, PinDirection, Prop,
+    Side, Term, ValueExpr,
 };
+use elec_kicad::sch::LibSymbol;
 use elec_lang::diagnostic::Diagnostic;
 use elec_lang::span::Span;
 use elec_lang::units::{BaseUnit, Value};
 
-use crate::library;
 use crate::lower::LowerError;
+use crate::{library, symbol};
 
 /// Instances inside one another, and parameters set to parameters, deeper
 /// than which something refers to itself.
@@ -30,8 +31,8 @@ const DEPTH: usize = 32;
 pub(crate) struct Part {
     /// Its reference: `R1`, or `U1_R1` for one inside `U1`.
     pub reference: String,
-    /// The library symbol, without the library's name.
-    pub symbol: &'static str,
+    /// The library symbol: `elec-seed:R`.
+    pub symbol: String,
     pub value: Option<String>,
     pub props: Vec<(String, String)>,
     pub span: Span,
@@ -75,12 +76,24 @@ struct Scope<'a> {
     around: Option<usize>,
     circuits: HashMap<String, (&'a CircuitDef, usize)>,
     params: HashMap<String, (&'a ParamValue, usize)>,
+    /// The kinds of part defined here.
+    chips: HashMap<String, Chip>,
     modules: HashMap<String, usize>,
     parts: HashMap<String, usize>,
     instances: HashMap<String, usize>,
     aliases: HashMap<String, &'a ast::Ident>,
     /// Ports and nets.
     nodes: HashMap<String, usize>,
+}
+
+/// A kind of part the design defines.
+#[derive(Debug, Clone)]
+struct Chip {
+    /// What the sheet calls it, for a part without a value.
+    name: Option<String>,
+    /// Its symbol's `lib_id`.
+    symbol: String,
+    footprint: Option<String>,
 }
 
 /// What a name or a path stands for.
@@ -120,6 +133,8 @@ fn fail<T>(span: Span, message: impl Into<String>) -> Result<T> {
 
 pub(crate) struct Elaborator<'a> {
     scopes: Vec<Scope<'a>>,
+    /// The symbols of all parts there can be.
+    pub library: Vec<LibSymbol>,
     pub parts: Vec<Part>,
     pub rails: Vec<Rail>,
     /// The supplies by every name they have.
@@ -149,6 +164,7 @@ impl<'a> Elaborator<'a> {
     pub fn new(document: &'a ast::Document) -> Result<Self> {
         let mut this = Self {
             scopes: vec![Scope::default()],
+            library: library().to_vec(),
             parts: Vec::new(),
             rails: Vec::new(),
             rail_names: HashMap::new(),
@@ -203,6 +219,11 @@ impl<'a> Elaborator<'a> {
                     let name = circuit.name.name.clone();
                     self.scopes[scope].circuits.insert(name, (circuit, scope));
                 }
+                Item::Part(part) => {
+                    self.is_new(&part.name, scope)?;
+                    let chip = self.chip(part)?;
+                    self.scopes[scope].chips.insert(part.name.name.clone(), chip);
+                }
                 Item::Param(param) => {
                     self.is_new(&param.name, scope)?;
                     let name = param.name.name.clone();
@@ -232,6 +253,57 @@ impl<'a> Elaborator<'a> {
         Ok(())
     }
 
+    /// Draws a kind of part.
+    fn chip(&mut self, part: &PartDef) -> Result<Chip> {
+        if part.pins.is_empty() {
+            return fail(part.name.span, format!("the part `{}` has no pins", part.name.name));
+        }
+        for (index, pin) in part.pins.iter().enumerate() {
+            if part.pins[..index].iter().any(|other| other.number == pin.number) {
+                return fail(pin.span, format!("there is already a pin `{}`", pin.number));
+            }
+        }
+        // Pins without a side go down the left and up the right.
+        let open = part.pins.iter().filter(|pin| pin.side.is_none()).count();
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        let mut rest = Vec::new();
+        for pin in &part.pins {
+            let name = pin.name.clone().unwrap_or_else(|| "~".into());
+            let drawn = |side| (pin.number.clone(), name.clone(), side);
+            match pin.side {
+                Some(side) => rest.push(drawn(side)),
+                None if left.len() < open.div_ceil(2) => left.push(drawn(Side::Left)),
+                None => right.push(drawn(Side::Right)),
+            }
+        }
+        right.reverse();
+        let pins: Vec<symbol::Pin> = left.into_iter().chain(right).chain(rest).collect();
+        // Files may each have a part of this name.
+        let name = &part.name.name;
+        let mut symbol = symbol::boxed(&format!("elec-part:{name}"), &pins);
+        let mut count = 1;
+        while let Some(other) = self.library.iter().find(|other| other.lib_id == symbol.lib_id) {
+            if *other == symbol {
+                break;
+            }
+            count += 1;
+            symbol.lib_id = format!("elec-part:{name}_{count}");
+        }
+        let chip = Chip {
+            name: Some(name.clone()),
+            symbol: symbol.lib_id.clone(),
+            footprint: part.footprint.clone(),
+        };
+        self.with_symbol(symbol);
+        Ok(chip)
+    }
+
+    fn with_symbol(&mut self, symbol: LibSymbol) {
+        if !self.library.iter().any(|other| other.lib_id == symbol.lib_id) {
+            self.library.push(symbol);
+        }
+    }
+
     /// `import name from …`
     fn take_out(&mut self, name: &ast::Ident, module: usize, scope: usize) -> Result<()> {
         let from = &self.scopes[module];
@@ -239,10 +311,12 @@ impl<'a> Elaborator<'a> {
             self.scopes[scope].circuits.insert(name.name.clone(), circuit);
         } else if let Some(param) = from.params.get(&name.name).copied() {
             self.scopes[scope].params.insert(name.name.clone(), param);
+        } else if let Some(chip) = from.chips.get(&name.name).cloned() {
+            self.scopes[scope].chips.insert(name.name.clone(), chip);
         } else {
-            let known: Vec<String> = from.circuits.keys().chain(from.params.keys()).cloned().collect();
+            let known: Vec<String> = from.gives().cloned().collect();
             let hint = did_you_mean(&name.name, known);
-            return fail(name.span, format!("the file has no circuit or param `{}`{hint}", name.name));
+            return fail(name.span, format!("the file has no circuit, part or param `{}`{hint}", name.name));
         }
         Ok(())
     }
@@ -253,6 +327,7 @@ impl<'a> Elaborator<'a> {
         let key = name.name.as_str();
         let taken = names.circuits.contains_key(key)
             || names.params.contains_key(key)
+            || names.chips.contains_key(key)
             || names.modules.contains_key(key)
             || names.parts.contains_key(key)
             || names.instances.contains_key(key)
@@ -294,6 +369,10 @@ impl<'a> Elaborator<'a> {
         self.look_up(path, scope, |scope, name| scope.params.get(name).copied())
     }
 
+    fn chip_named(&self, path: &str, scope: usize) -> Option<Chip> {
+        self.look_up(path, scope, |scope, name| scope.chips.get(name).cloned())
+    }
+
     /// A value with the parameter it names put in its place.
     fn value(&self, value: &'a ParamValue, scope: usize, span: Span) -> Result<&'a ParamValue> {
         let (mut value, mut scope) = (value, scope);
@@ -305,16 +384,15 @@ impl<'a> Elaborator<'a> {
         fail(span, "this parameter is set to itself")
     }
 
-    /// The circuits and parameters that can be used in `scope`, as paths.
+    /// The circuits, parts and parameters that can be used in `scope`, as paths.
     fn known(&self, scope: usize) -> Vec<String> {
         let mut known = Vec::new();
         let mut at = Some(scope);
         while let Some(index) = at {
             let here = &self.scopes[index];
-            known.extend(here.circuits.keys().chain(here.params.keys()).cloned());
+            known.extend(here.gives().cloned());
             for (module, inner) in &here.modules {
-                let inner = &self.scopes[*inner];
-                let names = inner.circuits.keys().chain(inner.params.keys());
+                let names = self.scopes[*inner].gives();
                 known.extend(names.map(|name| format!("{module}.{name}")));
             }
             at = here.around;
@@ -343,7 +421,9 @@ impl<'a> Elaborator<'a> {
                     };
                     return self.supply(name, &name.name, Some(volts), assign.span, scope);
                 }
-                let Some(symbol) = symbol_of(&kind.name) else {
+                let chip = self.chip_named(&kind.name, scope);
+                let seeded = || Some(Chip::seeded(symbol_of(&kind.name)?));
+                let Some(mut chip) = chip.or_else(seeded) else {
                     return self.unknown_kind(kind, scope);
                 };
                 let value = match (value, label) {
@@ -353,7 +433,20 @@ impl<'a> Elaborator<'a> {
                     }
                     (None, None) => None,
                 };
-                self.part(assign, symbol, value, props, scope)
+                // `connector 4` is told by how many pins it has.
+                if let (CONNECTOR, Some(PartValue::Number(pins))) = (chip.symbol.as_str(), &value) {
+                    let count = pins.scaled();
+                    if pins.base.is_some() || count.fract() != 0.0 || !(1.0..=200.0).contains(&count) {
+                        let message = "say how many pins the connector has, as in `connector 4`";
+                        return fail(kind.span, message);
+                    }
+                    if count != 2.0 {
+                        chip.symbol = format!("elec-seed:Conn_01x{count:02}");
+                        self.with_symbol(symbol::connector(&chip.symbol, count as usize));
+                    }
+                    return self.part(assign, chip, None, props, scope);
+                }
+                self.part(assign, chip, value, props, scope)
             }
             ValueExpr::Call { name: call, args, .. } => match call.name.as_str() {
                 "gnd" | "ground" => self.ground_named(name, assign.span, scope),
@@ -387,10 +480,13 @@ impl<'a> Elaborator<'a> {
                 if ["supply", "rail"].contains(&target.name.as_str()) {
                     return fail(target.span, format!("say its voltage: `{} = 5V`", name.name));
                 }
+                if let Some(chip) = self.chip_named(&target.name, scope) {
+                    return self.part(assign, chip, None, &[], scope);
+                }
                 if let Some(symbol) = symbol_of(&target.name)
                     && !assigned(items, &target.name)
                 {
-                    return self.part(assign, symbol, None, &[], scope);
+                    return self.part(assign, Chip::seeded(symbol), None, &[], scope);
                 }
                 self.alias(name, target, items, scope)
             }
@@ -444,32 +540,33 @@ impl<'a> Elaborator<'a> {
                 return self.supply(name, &name.name, Some(number), assign.span, scope);
             }
             (_, Some(symbol)) => symbol,
-            (Some(BaseUnit::Ohm), _) => "R",
-            (Some(BaseUnit::Farad), _) => "C",
-            (Some(BaseUnit::Henry), _) => "L",
+            (Some(BaseUnit::Ohm), _) => "elec-seed:R".into(),
+            (Some(BaseUnit::Farad), _) => "elec-seed:C".into(),
+            (Some(BaseUnit::Henry), _) => "elec-seed:L".into(),
             _ => {
                 let (name, text) = (&name.name, &number.text);
                 let message = format!("say what `{name}` is, as in `{name} = resistor {text}`");
                 return fail(assign.value.span(), message);
             }
         };
-        self.part(assign, symbol, Some(PartValue::Number(number)), props, scope)
+        let chip = Chip::seeded(symbol);
+        self.part(assign, chip, Some(PartValue::Number(number)), props, scope)
     }
 
     fn part(
         &mut self,
         assign: &'a ast::Assign,
-        symbol: &'static str,
+        chip: Chip,
         value: Option<PartValue<'a>>,
         props: &'a [Prop],
         scope: usize,
     ) -> Result<()> {
         let name = &assign.name;
         self.is_new(name, scope)?;
-        let measured = match symbol {
-            "R" => Some(("resistance", "10k", BaseUnit::Ohm)),
-            "C" => Some(("capacitance", "100nF", BaseUnit::Farad)),
-            "L" => Some(("inductance", "10uH", BaseUnit::Henry)),
+        let measured = match chip.symbol.as_str() {
+            "elec-seed:R" => Some(("resistance", "10k", BaseUnit::Ohm)),
+            "elec-seed:C" => Some(("capacitance", "100nF", BaseUnit::Farad)),
+            "elec-seed:L" => Some(("inductance", "10uH", BaseUnit::Henry)),
             _ => None,
         };
         if let (Some((quantity, example, unit)), Some(value)) = (measured, &value) {
@@ -497,6 +594,11 @@ impl<'a> Elaborator<'a> {
                 self.warnings.push(Diagnostic::warning(prop.span, message));
             }
         }
+        if let Some(footprint) = chip.footprint
+            && !fields.iter().any(|field| field.0 == "pkg")
+        {
+            fields.push(("pkg".into(), footprint));
+        }
         let reference = format!("{}{}", self.scopes[scope].prefix, name.name);
         if self.parts.iter().any(|part| part.reference == reference) {
             return fail(name.span, format!("there is already a part `{reference}`"));
@@ -504,8 +606,11 @@ impl<'a> Elaborator<'a> {
         self.scopes[scope].parts.insert(name.name.clone(), self.parts.len());
         self.parts.push(Part {
             reference,
-            symbol,
-            value: value.map(|value| value.text().to_string()).filter(|text| !text.is_empty()),
+            symbol: chip.symbol,
+            value: value
+                .map(|value| value.text().to_string())
+                .filter(|text| !text.is_empty())
+                .or(chip.name),
             props: fields,
             span: assign.span,
         });
@@ -747,7 +852,7 @@ impl<'a> Elaborator<'a> {
 
     /// The node of the pin called `name`: `1`, `pin1`, `B` or `base`.
     fn pin_named(&mut self, part: usize, owner: &str, name: &str, span: Span) -> Result<usize> {
-        let pins = pins_of(self.parts[part].symbol);
+        let pins = self.pins_of(part);
         let lower = name.to_lowercase();
         let short = match lower.as_str() {
             "anode" => "a",
@@ -758,15 +863,28 @@ impl<'a> Elaborator<'a> {
             other => other,
         };
         let number = lower.strip_prefix("pin").unwrap_or(&lower);
-        let found = pins
-            .iter()
-            .find(|pin| pin.0 == number)
-            .or_else(|| pins.iter().find(|pin| pin.1.eq_ignore_ascii_case(short)));
-        let Some((number, _)) = found else {
-            let message = format!("`{owner}` has no pin `{name}`, only {}", pin_list(owner, pins));
+        if let Some(pin) = pins.iter().find(|pin| pin.0.eq_ignore_ascii_case(number)) {
+            return Ok(self.pin(part, &pin.0));
+        }
+        let called = |other: &str| {
+            let same = pins.iter().filter(|pin| pin.1.eq_ignore_ascii_case(other));
+            same.map(|pin| &pin.0).collect::<Vec<_>>()
+        };
+        let mut found = called(name);
+        if found.is_empty() {
+            found = called(short);
+        }
+        let Some((first, others)) = found.split_first() else {
+            let message = format!("`{owner}` has no pin `{name}`, only {}", pin_list(owner, &pins));
             return fail(span, message);
         };
-        Ok(self.pin(part, number))
+        // A chip has several pins `GND`, which belong together.
+        let node = self.pin(part, first);
+        for other in others {
+            let other = self.pin(part, other);
+            self.join(node, other);
+        }
+        Ok(node)
     }
 
     /// The one node of something that is not to be run through.
@@ -774,7 +892,7 @@ impl<'a> Elaborator<'a> {
         match self.find(path, scope, span)? {
             Named::Node(node) => Ok(node),
             Named::Part(part) => {
-                let pins = pin_list(path, pins_of(self.parts[part].symbol));
+                let pins = pin_list(path, &self.pins_of(part));
                 fail(span, format!("say which pin of `{path}`: {pins}"))
             }
             Named::Instance(inner) => fail(span, self.which_port(path, inner)),
@@ -786,6 +904,16 @@ impl<'a> Elaborator<'a> {
             self.scopes[inner].nodes.keys().map(|port| format!("`{path}.{port}`")).collect();
         ports.sort();
         format!("say which port of `{path}`: {}", ports.join(", "))
+    }
+
+    /// The numbers and the names of a part's pins, by number.
+    fn pins_of(&self, part: usize) -> Vec<(String, String)> {
+        let id = &self.parts[part].symbol;
+        let symbol = self.library.iter().find(|symbol| symbol.lib_id == *id);
+        let pins = symbol.iter().flat_map(|symbol| &symbol.pins);
+        let mut pins: Vec<_> = pins.map(|pin| (pin.number.clone(), pin.name.clone())).collect();
+        pins.sort_by_cached_key(|pin| symbol::number_key(&pin.0));
+        pins
     }
 
     // ------------------------------------------------------- connections
@@ -873,9 +1001,9 @@ impl<'a> Elaborator<'a> {
                     }
                     Named::Instance(inner) => fail(span, self.which_port(&path, inner)),
                     Named::Part(part) => {
-                        let symbol = self.parts[part].symbol;
-                        let [first, second] = pins_of(symbol) else {
-                            let pins = pin_list(&path, pins_of(symbol));
+                        let pins = self.pins_of(part);
+                        let [first, second] = pins.as_slice() else {
+                            let pins = pin_list(&path, &pins);
                             return fail(span, format!("say which pin of `{path}`: {pins}"));
                         };
                         // Current goes through a diode from its anode.
@@ -933,8 +1061,9 @@ impl<'a> Elaborator<'a> {
                 continue;
             }
             told.push(*part);
-            let Part { reference, symbol, .. } = &self.parts[*part];
-            let pins: Vec<(&str, usize)> = pins_of(symbol)
+            let reference = &self.parts[*part].reference;
+            let pins = self.pins_of(*part);
+            let pins: Vec<(&str, usize)> = pins
                 .iter()
                 .map(|pin| (pin.0.as_str(), self.pins[&(*part, pin.0.clone())]))
                 .collect();
@@ -1035,7 +1164,19 @@ impl<'a> Elaborator<'a> {
     }
 }
 
+impl Chip {
+    /// A kind of part the language has by itself.
+    fn seeded(symbol: String) -> Self {
+        Self { name: None, symbol, footprint: None }
+    }
+}
+
 impl Scope<'_> {
+    /// What other files can use of this one.
+    fn gives(&self) -> impl Iterator<Item = &String> {
+        self.circuits.keys().chain(self.params.keys()).chain(self.chips.keys())
+    }
+
     /// A part, an instance or a net of this scope.
     fn own(&self, name: &str) -> Option<Named> {
         let part = self.parts.get(name).map(|part| Named::Part(*part));
@@ -1094,8 +1235,12 @@ const KINDS: [(&str, &str); 23] = [
     ("r_pack04", "R_Pack04"),
 ];
 
-fn symbol_of(kind: &str) -> Option<&'static str> {
-    KINDS.iter().find(|known| known.0.eq_ignore_ascii_case(kind)).map(|known| known.1)
+/// The symbol of a connector that does not say how many pins it has.
+const CONNECTOR: &str = "elec-seed:Conn_01x02";
+
+fn symbol_of(kind: &str) -> Option<String> {
+    let known = KINDS.iter().find(|known| known.0.eq_ignore_ascii_case(kind))?;
+    Some(format!("elec-seed:{}", known.1))
 }
 
 /// The word for the parts drawn as `symbol`.
@@ -1103,29 +1248,12 @@ pub(crate) fn kind_of(symbol: &str) -> Option<&'static str> {
     KINDS.iter().find(|known| known.1 == symbol).map(|known| known.0)
 }
 
-/// The numbers and the names of a symbol's pins, by number.
-fn pins_of(symbol: &str) -> &'static [(String, String)] {
-    static PINS: std::sync::OnceLock<HashMap<String, Vec<(String, String)>>> =
-        std::sync::OnceLock::new();
-    let pins = PINS.get_or_init(|| {
-        let pins = |symbol: &elec_kicad::sch::LibSymbol| {
-            let mut pins: Vec<(String, String)> =
-                symbol.pins.iter().map(|pin| (pin.number.clone(), pin.name.clone())).collect();
-            pins.sort();
-            pins
-        };
-        library()
-            .iter()
-            .map(|symbol| (symbol.lib_id.trim_start_matches("elec-seed:").to_string(), pins(symbol)))
-            .collect()
-    });
-    pins.get(symbol).map_or(&[], Vec::as_slice)
-}
-
 /// The pins of `owner` as they are written, by name where they have one.
 fn pin_list(owner: &str, pins: &[(String, String)]) -> String {
     let written = |(number, name): &(String, String)| match name.as_str() {
-        "" | "~" => format!("`{owner}.{number}`"),
+        name if name.contains(|c: char| !c.is_alphanumeric() && c != '_') || name.is_empty() => {
+            format!("`{owner}.{number}`")
+        }
         name => format!("`{owner}.{name}`"),
     };
     pins.iter().map(written).collect::<Vec<_>>().join(", ")

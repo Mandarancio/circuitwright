@@ -327,6 +327,11 @@ fn results(ui: &mut Ui, rect: Rect, view: View, context: &mut Context) {
             ui.colored_label(theme::BAD, error);
             ui.add_space(4.0);
         }
+        if !workbench.sim.skipped.is_empty() {
+            let parts = workbench.sim.skipped.join(", ");
+            ui.colored_label(theme::WARN, format!("Left out, having no model: {parts}"));
+            ui.add_space(4.0);
+        }
         match view {
             View::Plots => match &mut workbench.sim.plot {
                 Some(plot) if !plot.series.is_empty() => sim::plot_ui(ui, plot),

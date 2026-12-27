@@ -238,8 +238,7 @@ impl Workbench {
 
     /// Puts a sound document in the views.
     fn show(&mut self, lowered: elec_doc::Lowered) {
-        let library = elec_kicad::seed_symbols::prefixed_symbols();
-        self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &library)));
+        self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &lowered.library)));
         self.schematic = Some(lowered.schematic);
         self.sim.outdated = true;
         match lowered.board {

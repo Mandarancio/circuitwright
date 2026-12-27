@@ -28,21 +28,30 @@ fn the_first_and_the_parts_example_lower() {
 }
 
 #[test]
-fn the_example_project_has_no_problems() {
-    let dir = root().join("examples/sensor");
-    for entry in ["main.ecl", "lib/filters.ecl"] {
+fn the_example_projects_have_no_problems() {
+    let kicad = elec_pcb::library::pads("Package_DIP:DIP-8_W7.62mm").is_ok();
+    for (project, entry, parts) in
+        [("sensor", "main.ecl", 9), ("sensor", "lib/filters.ecl", 0), ("blinker", "main.ecl", 8)]
+    {
+        let dir = root().join("examples").join(project);
         let project = elec_lang::project::resolve(&dir.join(entry), &dir);
         assert!(project.diagnostics.is_empty(), "{:?}", project.diagnostics);
         let lowered = elec_doc::lower(&project.document).unwrap_or_else(|error| panic!("{error}"));
-        assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
-        if let Some(board) = lowered.board {
-            assert_eq!(board.footprints.len(), 9);
-            let wrong: Vec<String> = elec_pcb::run_drc(&board, 0.1, 0.15)
-                .into_iter()
-                .flat_map(|check| check.violations)
-                .map(|violation| violation.to_string())
-                .collect();
-            assert!(wrong.is_empty(), "{wrong:?}");
-        }
+        // The footprints named are KiCad's.
+        let told = |w: &&elec_lang::Diagnostic| kicad || !w.message.contains("footprint");
+        let warnings: Vec<_> = lowered.warnings.iter().filter(told).collect();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let Some(board) = lowered.board else {
+            assert_eq!(parts, 0);
+            continue;
+        };
+        assert_eq!(board.footprints.len(), parts);
+        assert!(!kicad || elec_pcb::ratsnest(&board).is_empty(), "all is routed");
+        let wrong: Vec<String> = elec_pcb::run_drc(&board, 0.1, 0.15)
+            .into_iter()
+            .flat_map(|check| check.violations)
+            .map(|violation| violation.to_string())
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 }

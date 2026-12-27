@@ -18,6 +18,7 @@ use crate::theme;
 struct Run {
     plot: Option<Plot>,
     thermal: Option<ThermalReport>,
+    skipped: Vec<String>,
     outcomes: Vec<elec_doc::Outcome>,
     error: Option<String>,
 }
@@ -29,6 +30,8 @@ pub struct SimState {
     pub plot: Option<Plot>,
     /// The thermal estimate at the operating point.
     pub thermal: Option<ThermalReport>,
+    /// The parts that were left out, for want of a model.
+    pub skipped: Vec<String>,
     /// The outcomes of the document's `test` blocks.
     pub outcomes: Vec<elec_doc::Outcome>,
     /// What went wrong in the last run.
@@ -80,6 +83,7 @@ impl SimState {
         self.ran = true;
         self.plot = run.plot;
         self.thermal = run.thermal;
+        self.skipped = run.skipped;
         self.outcomes = run.outcomes;
         self.error = run.error;
         false
@@ -89,13 +93,14 @@ impl SimState {
 /// The analyses, the thermal estimate and the tests of one document.
 fn run_all(lowered: &elec_doc::Lowered, analyses: &[Analysis], ngspice_exe: &str) -> Run {
     let schematic = &lowered.schematic;
-    let plot = (!analyses.is_empty()).then(|| run(schematic, analyses, ngspice_exe));
+    let library = lowered.library.as_slice();
+    let plot = (!analyses.is_empty()).then(|| run(schematic, library, analyses, ngspice_exe));
     // An `op` among the analyses has printed the operating point already.
     let op = plot
         .as_ref()
         .map(|plot| plot.op.clone())
         .filter(|op| !op.voltages.is_empty())
-        .or_else(|| run_op(schematic, ngspice_exe).0);
+        .or_else(|| run_op(schematic, library, ngspice_exe).0);
     let error = match (&plot, &op) {
         (Some(plot), _) if plot.result.error.is_some() => plot.result.error.clone(),
         (_, None) => Some(format!("{ngspice_exe} gave no operating point")),
@@ -104,7 +109,8 @@ fn run_all(lowered: &elec_doc::Lowered, analyses: &[Analysis], ngspice_exe: &str
     Run {
         thermal: op
             .as_ref()
-            .map(|op| thermal::report(&lowered.schematic, op, thermal::AMBIENT_C)),
+            .map(|op| thermal::report(schematic, library, op, thermal::AMBIENT_C)),
+        skipped: spice::not_simulated(&elec_netlist::resolve(schematic, library)),
         outcomes: elec_doc::tests::run(lowered, op.as_ref()),
         plot,
         error,
@@ -249,12 +255,12 @@ fn net_label(netlist: &elec_netlist::Netlist, name: &str) -> String {
 /// went wrong is in the plot's result.
 pub fn run(
     schematic: &elec_core::schematic::Schematic,
+    library: &[elec_kicad::sch::LibSymbol],
     analyses: &[Analysis],
     ngspice_exe: &str,
 ) -> Plot {
     let specs: Vec<spice::AnalysisSpec> = analyses.iter().map(analysis_to_spec).collect();
-    let library = elec_kicad::seed_symbols::prefixed_symbols();
-    let netlist = elec_netlist::resolve(schematic, &library);
+    let netlist = elec_netlist::resolve(schematic, library);
     let (emitted, result, curves) = simulate(&netlist, &specs, ngspice_exe);
     let op = emitted.op_point(&result.stdout);
 
@@ -288,9 +294,10 @@ pub fn run(
 /// The operating point of `schematic`, and all ngspice said.
 pub fn run_op(
     schematic: &elec_core::schematic::Schematic,
+    library: &[elec_kicad::sch::LibSymbol],
     ngspice_exe: &str,
 ) -> (Option<OpPoint>, String) {
-    let netlist = elec_netlist::resolve(schematic, &elec_kicad::seed_symbols::prefixed_symbols());
+    let netlist = elec_netlist::resolve(schematic, library);
     let specs = [spice::AnalysisSpec::new("op")];
     let (emitted, result, _) = simulate(&netlist, &specs, ngspice_exe);
     let point = emitted.op_point(&result.stdout);
@@ -646,7 +653,7 @@ mod tests {
         let (doc, diags, _) = elec_lang::parse(text);
         assert!(diags.is_empty(), "fixture must parse: {diags:?}");
         let lowered = elec_doc::lower(&doc).expect("must lower");
-        let plot = run(&lowered.schematic, &analyses_of(&doc), "ngspice-47");
+        let plot = run(&lowered.schematic, &lowered.library, &analyses_of(&doc), "ngspice-47");
         assert!(plot.result.ok, "divider must simulate: {:?}", plot.result.error);
         let mid = plot
             .series

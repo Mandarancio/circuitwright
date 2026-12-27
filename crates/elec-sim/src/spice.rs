@@ -540,6 +540,18 @@ fn symbol_kind(symbol: &SymbolInstance) -> Option<SymbolInstanceKind> {
     SymbolInstanceKind::from_lib_id(&symbol.lib_id)
 }
 
+/// The parts of a circuit that have no model, by reference: a simulation
+/// goes on as if they were not there. Connectors have nothing to simulate.
+pub fn not_simulated(netlist: &Netlist) -> Vec<String> {
+    let left_out = |symbol: &&SymbolInstance| {
+        let id = symbol.lib_id.rsplit(':').next().unwrap_or_default();
+        symbol_kind(symbol).is_none()
+            && !["GND", "PWR_FLAG"].contains(&id)
+            && !id.starts_with("Conn_")
+    };
+    netlist.symbols.iter().filter(left_out).map(symbol_ref).collect()
+}
+
 /// The kinds the emitter recognises, mapped from the seeded lib_ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolInstanceKind {
@@ -768,5 +780,13 @@ mod tests {
             line.split(' ').next_back().unwrap().to_string()
         };
         assert_eq!((value("R1"), value("R2")), ("1e6".into(), "4.7e3".into()));
+    }
+
+    #[test]
+    fn parts_without_a_model_are_told() {
+        let mut netlist = divider();
+        assert_eq!(not_simulated(&netlist), Vec::<String>::new());
+        netlist.symbols[1].lib_id = "elec-part:ne555".into();
+        assert_eq!(not_simulated(&netlist), ["R2"]);
     }
 }

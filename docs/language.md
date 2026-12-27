@@ -26,11 +26,41 @@ R5 = resistor 10k pkg=R_0402    # further properties are name=value
 
 The kinds are `resistor`, `capacitor`, `inductor`, `led`, `diode`, `npn`,
 `connector` and `resistor_pack`; short forms such as `res`, `cap` and `ind` work
-too. A `resistor_pack` can not be wired up yet, as its symbol has all pins of a
-side in one place.
+too. `connector 4` has four pins; without a number it has two.
 
 Values are written as engineers write them: `10k`, `4k7`, `2R2`, `1M`, `100nF`,
 `10µH`, `1e-6`, `5%`. A capital `M` is mega and a small `m` is milli.
+
+## Your own parts
+
+A part the language does not know is defined by its pins:
+
+```ecl
+part ne555 {
+    left   2 TRIG, 6 THRES, 5 CONT, 4 RESET
+    right  3 OUT, 7 DISCH
+    top    8 VCC
+    bottom 1 GND
+    footprint "Package_DIP:DIP-8_W7.62mm"
+}
+
+U1 = ne555
+VCC -- (U1.VCC, U1.RESET)
+```
+
+Each pin has its number and, if you like, a name. The sides are where the pins
+are on the symbol. `pins 1 OUT, 2 IN, …` leaves that open: the pins then go down
+the left and up the right, as on a chip. A name with other characters than
+letters, digits and `_` goes in quotes, `3 "IN+"`, and its pin is used by number.
+Pins of the same name are reached together: `U1.GND` is all of them.
+
+A `footprint` is one of KiCad's libraries, which must be installed. Without one
+the board shows simple pads. A single part may have another, as in
+`U1 = ne555 pkg="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"`, and so may the built-in
+kinds: `R1 = 10k pkg="Resistor_SMD:R_0603_1608Metric"`.
+
+Your own parts have no simulation model yet. A simulation leaves them out and
+says so.
 
 ## Supplies
 
@@ -92,11 +122,11 @@ may be left out. A project begins with `main.ecl`.
 | | |
 |---|---|
 | `import "power.ecl"` | The file becomes part of this sheet, as if it were written here. Use it to split a large design. |
-| `import "lib/filters.ecl" as filters` | A module. Its circuits and params are used as `filters.lowpass`. |
+| `import "lib/filters.ecl" as filters` | A module. Its circuits, parts and params are used as `filters.lowpass`. |
 | `import lowpass, highpass from "lib/filters.ecl"` | Only these, without a prefix. |
 
-A module gives its circuits and params, and nothing else: its own parts,
-supplies, tests and simulations stay out of the design. So a module can carry a
+A module gives its circuits, its `part` definitions and its params, and nothing
+else: what it places, its supplies, tests and simulations stay out of the design. So a module can carry a
 bench to try its circuits on. Modules may import others. Files that import each
 other in a circle are an error.
 

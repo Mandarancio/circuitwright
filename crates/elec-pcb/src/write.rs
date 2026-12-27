@@ -147,7 +147,10 @@ fn footprint_sexp(fp: &Footprint, nets: &[crate::board::Net]) -> Sexp {
         ]),
         property("Reference", &fp.reference, "F.SilkS", -2.5),
         property("Value", &fp.reference, "F.Fab", 2.5),
-        Sexp::List(vec![Sexp::Symbol("attr".into()), Sexp::Symbol("smd".into())]),
+        Sexp::List(vec![
+            Sexp::Symbol("attr".into()),
+            Sexp::Symbol(if fp.pads.iter().all(|pad| pad.smd) { "smd" } else { "through_hole" }.into()),
+        ]),
     ];
     for pad in &fp.pads {
         body.push(pad_sexp(pad, nets));

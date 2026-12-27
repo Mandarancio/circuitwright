@@ -79,7 +79,7 @@ fn round_trip_is_stable() {
     let (doc, diags, _lm) = parse(SKETCH);
     assert!(diags.is_empty(), "sketch parses: {diags:?}");
     let lowered = lower(&doc).expect("lowers");
-    let ecl1 = serialize(&lowered.schematic);
+    let ecl1 = serialize(&lowered.schematic, &lowered.library);
     let (doc2, diags2, _lm2) = parse(&ecl1);
     assert!(diags2.is_empty(), "serialised sketch parses: {diags2:?}");
     let lowered2 = lower(&doc2).expect("serialised sketch lowers");
@@ -113,7 +113,7 @@ fn lower_is_deterministic() {
     assert!(diags.is_empty(), "sketch parses: {diags:?}");
     let a = lower(&doc).expect("lowers");
     let b = lower(&doc).expect("lowers");
-    assert_eq!(serialize(&a.schematic), serialize(&b.schematic));
+    assert_eq!(serialize(&a.schematic, &a.library), serialize(&b.schematic, &b.library));
 }
 
 #[test]

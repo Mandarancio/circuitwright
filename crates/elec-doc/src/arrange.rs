@@ -15,11 +15,10 @@ use elec_core::geometry::{Millimetres, Mirror, Placement, Point};
 use elec_core::schematic::{Item, Junction, LabelKind, Schematic};
 use uuid::Uuid;
 
-use crate::library;
+use elec_kicad::sch::LibSymbol;
 
-/// The router's grid, in millimetres: KiCad's 50 mil, which every pin of
-/// the seeded library is on.
-const GRID: f64 = 1.27;
+use crate::symbol::{GRID, box_of};
+
 /// The cells between two columns and between two rows of parts.
 const COLUMN: i32 = 16;
 const ROW: i32 = 14;
@@ -47,6 +46,8 @@ struct Part {
     /// The pins' numbers and their cells from the symbol's position.
     pins: Vec<(String, Cell)>,
     kind: Kind,
+    /// Half the width and height of a big part's box.
+    size: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,11 +58,11 @@ enum Kind {
 }
 
 /// Lays `schematic` out.
-pub(crate) fn arrange(schematic: &mut Schematic) {
-    let parts = parts(schematic);
-    let (points, free) = anchors(schematic, &parts);
+pub(crate) fn arrange(schematic: &mut Schematic, library: &[LibSymbol]) {
+    let parts = parts(schematic, library);
+    let (points, free) = anchors(schematic, &parts, library);
     let nets = joined(schematic, &points);
-    let shape = Shape::of(schematic, &points);
+    let shape = Shape::of(schematic, &parts, &points);
     let known = LAST.with_borrow(|last| {
         last.as_ref().filter(|last| last.0 == shape).map(|last| last.1.clone())
     });
@@ -75,7 +76,7 @@ pub(crate) fn arrange(schematic: &mut Schematic) {
     for spread in 0..3 {
         *schematic = original.clone();
         lay_out(schematic, &parts, &points, free, &nets, 1 + spread);
-        if drawn(schematic) == wanted {
+        if drawn(schematic, library) == wanted {
             break;
         }
     }
@@ -91,17 +92,25 @@ thread_local! {
 /// All of a schematic that its layout depends on.
 #[derive(Debug, PartialEq)]
 struct Shape {
-    symbols: Vec<String>,
+    /// Each symbol, and its pins: a part's definition may change.
+    symbols: Vec<(String, Vec<(String, Cell)>)>,
     wires: Vec<Vec<Anchor>>,
     labels: Vec<(LabelKind, String, Anchor)>,
 }
 
 impl Shape {
-    fn of(schematic: &Schematic, points: &HashMap<(i64, i64), Anchor>) -> Self {
+    fn of(
+        schematic: &Schematic,
+        parts: &[Part],
+        points: &HashMap<(i64, i64), Anchor>,
+    ) -> Self {
+        let mut pins = parts.iter().map(|part| part.pins.clone());
         let mut shape = Self { symbols: Vec::new(), wires: Vec::new(), labels: Vec::new() };
         for item in &schematic.items {
             match item {
-                Item::Symbol(symbol) => shape.symbols.push(symbol.lib_id.clone()),
+                Item::Symbol(symbol) => {
+                    shape.symbols.push((symbol.lib_id.clone(), pins.next().unwrap_or_default()));
+                }
                 Item::Wire(wire) => {
                     shape.wires.push(wire.points.iter().map(|at| points[&key(*at)]).collect());
                 }
@@ -162,14 +171,14 @@ impl Sheet {
     }
 }
 
-fn parts(schematic: &Schematic) -> Vec<Part> {
+fn parts(schematic: &Schematic, library: &[LibSymbol]) -> Vec<Part> {
     let symbols = schematic.items.iter().enumerate().filter_map(|(item, it)| match it {
         Item::Symbol(symbol) => Some((item, symbol)),
         _ => None,
     });
     symbols
         .map(|(item, symbol)| {
-            let lib = library().iter().find(|lib| lib.lib_id == symbol.lib_id);
+            let lib = library.iter().find(|lib| lib.lib_id == symbol.lib_id);
             let cell = |v: f64| (v / GRID).round() as i32;
             let pins = lib.iter().flat_map(|lib| &lib.pins).map(|pin| {
                 let at = pin.at.position;
@@ -180,7 +189,7 @@ fn parts(schematic: &Schematic) -> Vec<Part> {
                 Some("PWR_FLAG") => Kind::Supply,
                 _ => Kind::Part,
             };
-            Part { item, pins: pins.collect(), kind }
+            Part { item, pins: pins.collect(), kind, size: lib.and_then(box_of) }
         })
         .collect()
 }
@@ -193,13 +202,17 @@ fn key(point: Point) -> (i64, i64) {
 
 /// What every point used by a wire or a label is attached to, and how many
 /// are attached to nothing.
-fn anchors(schematic: &Schematic, parts: &[Part]) -> (HashMap<(i64, i64), Anchor>, usize) {
+fn anchors(
+    schematic: &Schematic,
+    parts: &[Part],
+    library: &[LibSymbol],
+) -> (HashMap<(i64, i64), Anchor>, usize) {
     let mut anchors = HashMap::new();
     for (index, part) in parts.iter().enumerate() {
         let Item::Symbol(symbol) = &schematic.items[part.item] else { continue };
         anchors.insert(key(symbol.at.position), Anchor::Centre(index));
         for (pin, (number, _)) in part.pins.iter().enumerate() {
-            if let Some(at) = elec_netlist::pin_at(symbol, library(), number) {
+            if let Some(at) = elec_netlist::pin_at(symbol, library, number) {
                 anchors.insert(key(at), Anchor::Pin(index, pin));
             }
         }
@@ -257,8 +270,8 @@ fn stated(nets: &BTreeMap<Anchor, usize>, parts: &[Part], schematic: &Schematic)
 }
 
 /// The nets the sheet shows, as the pins on each.
-fn drawn(schematic: &Schematic) -> Nets {
-    let netlist = elec_netlist::resolve(schematic, library());
+fn drawn(schematic: &Schematic, library: &[LibSymbol]) -> Nets {
+    let netlist = elec_netlist::resolve(schematic, library);
     let nets = netlist.nets.into_iter().map(|net| {
         net.pins.into_iter().map(|pin| (pin.symbol, pin.number)).collect::<BTreeSet<_>>()
     });
@@ -276,13 +289,34 @@ fn lay_out(
     spread: i32,
 ) {
     let (slots, flipped) = place(parts, nets);
-    let at: Vec<Cell> = slots
-        .iter()
-        .map(|(column, row)| {
-            (MARGIN + *column as i32 * COLUMN * spread, MARGIN + *row as i32 * ROW * spread)
-        })
-        .collect();
-    let right = at.iter().map(|at| at.0).max().unwrap_or(MARGIN) + COLUMN * spread;
+    // A big part widens its column and heightens its row, by its box and by
+    // room for the wires to its pins.
+    let extra = |part: &Part| {
+        let wires = part.pins.len() as i32 / 2;
+        part.size.map_or((0, 0), |(x, y)| (x - 2 + wires, y - 2 + wires))
+    };
+    let columns = slots.iter().map(|slot| slot.0 + 1).max().unwrap_or(0);
+    let rows = slots.iter().map(|slot| slot.1 + 1).max().unwrap_or(0);
+    let (mut wide, mut high) = (vec![0; columns], vec![0; rows]);
+    for (part, (column, row)) in parts.iter().zip(&slots) {
+        let (x, y) = extra(part);
+        wide[*column] = wide[*column].max(x);
+        high[*row] = high[*row].max(y);
+    }
+    let along = |sizes: &[i32], step: i32| -> Vec<i32> {
+        let mut at = MARGIN;
+        let mut before = 0;
+        let place = |(index, size): (usize, &i32)| {
+            at += if index == 0 { *size } else { before + step * spread + size };
+            before = *size;
+            at
+        };
+        sizes.iter().enumerate().map(place).collect()
+    };
+    let (across, down) = (along(&wide, COLUMN), along(&high, ROW));
+    let at: Vec<Cell> = slots.iter().map(|(column, row)| (across[*column], down[*row])).collect();
+    let last = across.last().zip(wide.last()).map_or(MARGIN, |(at, size)| at + size);
+    let right = last + COLUMN * spread;
     let pin = |part: usize, pin: usize| {
         let (x, y) = parts[part].pins[pin].1;
         (at[part].0 + x, at[part].1 + if flipped[part] { -y } else { y })
@@ -293,11 +327,21 @@ fn lay_out(
         Anchor::Free(index) => (right, MARGIN + index as i32 * 4),
     };
 
-    let mut router = Router::new(at.iter().copied().chain([(right, MARGIN + free as i32 * 4)]));
+    let mut router = Router::new(
+        at.iter()
+            .zip(parts)
+            .map(|(at, part)| {
+                let (x, y) = extra(part);
+                (at.0 + x, at.1 + y)
+            })
+            .chain([(right, MARGIN + free as i32 * 4)]),
+    );
     for (index, part) in parts.iter().enumerate() {
-        router.part(at[index], part.kind);
+        router.part(at[index], part);
         for i in 0..part.pins.len() {
-            router.way_out(at[index], pin(index, i));
+            if part.size.is_none() {
+                router.way_out(at[index], pin(index, i));
+            }
             // A pin on no wire is a net of its own, not to be touched.
             let net = nets.get(&Anchor::Pin(index, i)).copied();
             router.terminal(pin(index, i), net);
@@ -423,7 +467,7 @@ fn place(parts: &[Part], nets: &BTreeMap<Anchor, usize>) -> (Vec<(usize, usize)>
                     }
                     rank[*next] = rank[part].map(|rank| rank + 1);
                     parent[*next] = Some(part);
-                    flipped[*next] = pin.is_some_and(|pin| parts[*next].pins[pin].1.1 > 0);
+                    flipped[*next] = parts[*next].size.is_none() && pin.is_some_and(|pin| parts[*next].pins[pin].1.1 > 0);
                     queue.push_back(*next);
                 }
             }
@@ -431,7 +475,7 @@ fn place(parts: &[Part], nets: &BTreeMap<Anchor, usize>) -> (Vec<(usize, usize)>
     }
     // A part on its own from ground up stands on it.
     for part in 0..count {
-        if parent[part].is_none() && parts[part].kind == Kind::Part {
+        if parent[part].is_none() && parts[part].kind == Kind::Part && parts[part].size.is_none() {
             let top = parts[part].pins.iter().position(|pin| pin.1.1 < 0);
             let net = top.and_then(|pin| nets.get(&Anchor::Pin(part, pin)));
             flipped[part] = net.is_some_and(|net| grounded.contains(net));
@@ -530,7 +574,22 @@ impl Router {
         (index as i32 % self.width, index as i32 / self.width)
     }
 
-    fn part(&mut self, (x, y): Cell, kind: Kind) {
+    fn part(&mut self, (x, y): Cell, part: &Part) {
+        let kind = part.kind;
+        if let Some((wide, high)) = part.size {
+            // The box and a cell around it, but for the pins' ends.
+            for dy in -high - 1..=high + 1 {
+                for dx in -wide - 1..=wide + 1 {
+                    if let Some(index) = self.index((x + dx, y + dy)) {
+                        self.solid[index] = true;
+                    }
+                }
+            }
+            // Its reference above and its value below.
+            self.text((x, y), -wide, 2 * wide, -high - 3..=-high - 2);
+            self.text((x, y), -wide, 2 * wide, high + 2..=high + 3);
+            return;
+        }
         let rows = match kind {
             Kind::Part => -2..=2,
             // The sign, beside the point the wire comes to.

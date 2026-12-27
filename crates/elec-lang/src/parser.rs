@@ -271,6 +271,7 @@ impl Parser {
             "project" => self.parse_project().map(Item::Project),
             "board" => self.parse_board().map(Item::Board),
             "circuit" => self.parse_circuit().map(Item::Circuit),
+            "part" => self.parse_part().map(Item::Part),
             "net" => self.parse_net_decl().map(Item::NetDecl),
             "test" => self.parse_test().map(Item::Test),
             "param" => self.parse_param().map(Item::Param),
@@ -742,6 +743,62 @@ impl Parser {
             true
         });
         done.then(|| CircuitDef { name, pins, body, span: self.since(start) })
+    }
+
+    /// `part ne555 { left 2 TRIG, 6 THRES  … }`.
+    fn parse_part(&mut self) -> Option<PartDef> {
+        let start = self.peek().span()?;
+        self.advance(); // 'part'
+        let name = self.expect_ident()?;
+        let mut pins = Vec::new();
+        let mut footprint = None;
+        let done = self.block("part", |parser| {
+            let side = match parser.peek_word().as_deref() {
+                Some("left") => Some(Side::Left),
+                Some("right") => Some(Side::Right),
+                Some("top") => Some(Side::Top),
+                Some("bottom") => Some(Side::Bottom),
+                Some("pin" | "pins") => None,
+                Some("footprint") => {
+                    parser.advance();
+                    let name = parser.expect_str("the footprint's name, in quotes");
+                    footprint = name.map(|name| name.0);
+                    return footprint.is_some();
+                }
+                _ => {
+                    parser.expected("`left`, `right`, `top`, `bottom`, `pins` or `footprint`");
+                    return false;
+                }
+            };
+            parser.advance();
+            loop {
+                let Some(pin) = parser.parse_part_pin(side) else { return false };
+                pins.push(pin);
+                if !parser.eat(&Token::Comma) {
+                    return true;
+                }
+                parser.skip_newlines();
+            }
+        });
+        done.then(|| PartDef { name, pins, footprint, span: self.since(start) })
+    }
+
+    /// A pin's number, `8` or `A1`, and its name, if it has one.
+    fn parse_part_pin(&mut self, side: Option<Side>) -> Option<PartPin> {
+        let (Token::Number { span } | Token::Ident { span, .. }) = self.peek() else {
+            self.expected("a pin's number, as in `1 VCC`");
+            return None;
+        };
+        self.advance();
+        let number = span_text(&self.src, span).to_string();
+        let name = match self.peek() {
+            Token::Ident { name, .. } | Token::Str { value: name, .. } => {
+                self.advance();
+                Some(name)
+            }
+            _ => None,
+        };
+        Some(PartPin { number, name, side, span: self.since(span) })
     }
 
     fn parse_net_decl(&mut self) -> Option<NetDecl> {

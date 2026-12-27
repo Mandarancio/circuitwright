@@ -19,6 +19,7 @@ use elec_core::geometry::{Degrees, Millimetres, Placement, Point};
 use elec_core::schematic::{
     Item, Label, LabelKind, Property, Schematic, SourceSpan, SymbolInstance, Wire,
 };
+use elec_kicad::sch::LibSymbol;
 use elec_lang::ast;
 use elec_lang::diagnostic::Diagnostic;
 use elec_lang::span::Span;
@@ -27,7 +28,7 @@ use uuid::Uuid;
 
 use crate::arrange::arrange;
 use crate::elaborate::{Elaborator, End, Named, did_you_mean};
-use crate::library;
+use crate::symbol;
 
 /// Vertical distance between two consecutive parts, in millimetres.
 const ROW: f64 = 12.7;
@@ -62,6 +63,9 @@ pub struct Lowered {
     pub board: Option<PcbBoard>,
     /// The document's `test` blocks, in source order.
     pub tests: Vec<ast::TestBlock>,
+    /// The symbols of the parts, those the design defines included. What
+    /// reads the schematic's nets or draws it needs them.
+    pub library: Vec<LibSymbol>,
     /// What the tests are about, as the code calls it, to what the
     /// schematic does: a part's reference or a net's name.
     pub names: BTreeMap<String, String>,
@@ -73,11 +77,12 @@ pub struct Lowered {
 pub fn lower(document: &ast::Document) -> Result<Lowered, LowerError> {
     let mut circuit = Elaborator::new(document)?;
     let mut schematic = draw(&circuit);
-    arrange(&mut schematic);
+    arrange(&mut schematic, &circuit.library);
     compare(&circuit, &schematic)?;
 
     let mut lowered = Lowered {
         schematic: Schematic::new("elecagent"),
+        library: circuit.library.clone(),
         project: None,
         board: None,
         tests: Vec::new(),
@@ -108,7 +113,8 @@ pub fn lower(document: &ast::Document) -> Result<Lowered, LowerError> {
     }
     if !board_items.is_empty() {
         let items = names.board(board_items, &mut lowered.warnings);
-        lowered.board = Some(board_from(&items, &schematic, 0.2));
+        let Lowered { library, warnings, .. } = &mut lowered;
+        lowered.board = Some(board_from(&items, &schematic, library, 0.2, warnings));
     }
     lowered.schematic = schematic;
     Ok(lowered)
@@ -129,15 +135,17 @@ fn draw(circuit: &Elaborator) -> Schematic {
         |span: Span| SourceSpan { file: span.file, start: span.start, end: span.end };
     let mut parts = Vec::new();
     for (index, part) in circuit.parts.iter().enumerate() {
-        let mut symbol = SymbolInstance::new(&format!("elec-seed:{}", part.symbol), place(index));
+        let mut symbol = SymbolInstance::new(&part.symbol, place(index));
         symbol.source = Some(source(part.span));
         symbol.properties.push(prop("Reference", &part.reference));
         if let Some(value) = &part.value {
             symbol.properties.push(prop("Value", value));
         }
         for (name, value) in &part.props {
-            let name = if name == "pkg" { "Footprint" } else { name };
-            symbol.properties.push(prop(name, value));
+            // The footprint is not shown on the sheet, as in KiCad.
+            let hidden = name == "pkg";
+            let name = if hidden { "Footprint" } else { name };
+            symbol.properties.push(Property { hidden, ..prop(name, value) });
         }
         parts.push(symbol);
     }
@@ -162,7 +170,7 @@ fn draw(circuit: &Elaborator) -> Schematic {
             .ends
             .iter()
             .filter_map(|end| match end {
-                End::Pin(part, number) => elec_netlist::pin_at(&parts[*part], library(), number),
+                End::Pin(part, number) => elec_netlist::pin_at(&parts[*part], &circuit.library, number),
                 End::Rail(rail) => Some(rails[*rail].at.position),
             })
             .collect();
@@ -203,7 +211,7 @@ fn compare(circuit: &Elaborator, schematic: &Schematic) -> Result<(), LowerError
     });
     let part_of: BTreeMap<Uuid, usize> =
         symbols.take(circuit.parts.len()).enumerate().map(|(part, uuid)| (uuid, part)).collect();
-    let netlist = elec_netlist::resolve(schematic, library());
+    let netlist = elec_netlist::resolve(schematic, &circuit.library);
     let mut drawn: BTreeMap<(usize, &str), usize> = BTreeMap::new();
     for (net, pins) in netlist.nets.iter().map(|net| &net.pins).enumerate() {
         for pin in pins {
@@ -276,7 +284,8 @@ impl Names<'_, '_> {
 
     fn netlist(&mut self) -> &elec_netlist::Netlist {
         let schematic = self.schematic;
-        self.netlist.get_or_insert_with(|| elec_netlist::resolve(schematic, library()))
+        let library = &self.circuit.library;
+        self.netlist.get_or_insert_with(|| elec_netlist::resolve(schematic, library))
     }
 
     /// The name of the net at `path`.
@@ -375,10 +384,11 @@ fn side(layer: &str) -> Option<PcbLayer> {
 fn board_from(
     items: &[ast::BoardItem],
     schematic: &Schematic,
+    library: &[LibSymbol],
     min_track_width: f64,
+    warnings: &mut Vec<Diagnostic>,
 ) -> PcbBoard {
     // Resolve the schematic's nets, so pads can point at net indices.
-    let library = library();
     let netlist = elec_netlist::resolve(schematic, library);
     // Net table: index 0 is unconnected; then one per resolved net.
     let mut nets = vec![PcbNet {
@@ -430,32 +440,46 @@ fn board_from(
                 let rotation = place.rot.as_ref().map(|v| v.scaled()).unwrap_or(0.0);
                 let at = [place.x.length_mm(), place.y.length_mm()];
                 let footprint_uuid = format!("fp-{}", Uuid::new_v4());
-                // Pads: one per pin the resolver reports for the symbol,
-                // at the library's pin offset. The seeded library's 2-pin
-                // parts place pin 1 up and pin 2 down.
-                let mut pads: Vec<Pad> = Vec::new();
-                for lib_pin in library
-                    .iter()
-                    .find(|lib| lib.lib_id == symbol.lib_id)
-                    .map(|lib| lib.pins.as_slice())
-                    .unwrap_or(&[])
+                let lib = library.iter().find(|lib| lib.lib_id == symbol.lib_id);
+                let named = symbol.properties.iter().find(|p| p.name == "Footprint");
+                let named = named.map(|p| p.value.as_str()).filter(|name| name.contains(':'));
+                let found = named.map(pcb::library::pads);
+                if let Some(Err(why)) = &found {
+                    let message = format!("{why}: `{reference}` gets simple pads");
+                    warnings.push(Diagnostic::warning(place.span, message));
+                }
+                let numbers: Vec<&str> =
+                    lib.iter().flat_map(|lib| &lib.pins).map(|pin| pin.number.as_str()).collect();
+                let found = found.and_then(Result::ok);
+                let library_id = match &found {
+                    Some(_) => named.unwrap_or_default().to_string(),
+                    None => symbol.lib_id.clone(),
+                };
+                if let Some(pads) = &found
+                    && let Some(pin) = numbers.iter().find(|n| pads.iter().all(|p| p.number != **n))
                 {
-                    let local = pin_offset(symbol.lib_id.as_str(), lib_pin.number.as_str());
-                    pads.push(Pad {
-                        number: lib_pin.number.clone(),
-                        smd: true,
-                        shape: PadShape::Roundrect,
-                        at: local,
-                        rotation,
-                        size: [2.0, 1.25],
-                        layers: vec![layer],
-                        drill: None,
-                        net: pad_net(&netlist, &nets, symbol.uuid, &lib_pin.number),
-                        footprint: footprint_uuid.clone(),
-                    });
+                    let message = format!("`{library_id}` has no pad for pin {pin} of `{reference}`");
+                    warnings.push(Diagnostic::warning(place.span, message));
+                }
+                let mut pads: Vec<Pad> = match found {
+                    Some(pads) => pads,
+                    None => lib.map(simple_pads).unwrap_or_default(),
+                };
+                for pad in &mut pads {
+                    // The bottom is seen through the board.
+                    if layer == PcbLayer::Bcu {
+                        pad.at[0] = -pad.at[0];
+                        pad.rotation = -pad.rotation;
+                    }
+                    if pad.drill.is_none() {
+                        pad.layers = vec![layer];
+                    }
+                    pad.rotation += rotation;
+                    pad.net = pad_net(&netlist, &nets, symbol.uuid, &pad.number);
+                    pad.footprint = footprint_uuid.clone();
                 }
                 footprints.push(Footprint {
-                    library_id: symbol.lib_id.clone(),
+                    library_id,
                     reference: reference.to_string(),
                     uuid: footprint_uuid,
                     at,
@@ -511,6 +535,28 @@ fn symbol_reference(symbol: &SymbolInstance) -> Option<String> {
         .map(|p| p.value.clone())
 }
 
+/// Pads for a symbol whose part names no footprint there is, on the top and
+/// on no net: one per pin.
+fn simple_pads(lib: &LibSymbol) -> Vec<Pad> {
+    let places = symbol::pads(lib);
+    let place = |(index, pin): (usize, &elec_kicad::sch::LibPin)| Pad {
+        number: pin.number.clone(),
+        smd: true,
+        shape: PadShape::Roundrect,
+        at: match &places {
+            Some(places) => places[index],
+            None => pin_offset(&lib.lib_id, &pin.number),
+        },
+        rotation: 0.0,
+        size: [2.0, 1.25],
+        layers: vec![PcbLayer::Fcu],
+        drill: None,
+        net: 0,
+        footprint: String::new(),
+    };
+    lib.pins.iter().enumerate().map(place).collect()
+}
+
 /// The board-plane offset of pin `number` of symbol `lib_id`. The seeded
 /// library's vertical parts place pin 1 up and pin 2 down (5.08mm); the
 /// LED's pins are horizontal.
@@ -536,4 +582,35 @@ fn pad_net(netlist: &elec_netlist::Netlist, nets: &[PcbNet], uuid: Uuid, number:
             }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever the reason, a drawing with other nets than the code's must
+    /// not pass for the circuit.
+    #[test]
+    fn a_drawing_that_differs_from_the_code_is_an_error() {
+        let code = "VCC = 5V\nR1, R2 = 1k\nVCC -- R1 -- a\nVCC -- R2 -- b\n";
+        let (document, problems, _) = elec_lang::parse(code);
+        assert!(problems.is_empty());
+        let circuit = Elaborator::new(&document).unwrap();
+        let sheet = draw(&circuit);
+        assert_eq!(compare(&circuit, &sheet), Ok(()));
+
+        let pin = |part: usize| {
+            let Item::Symbol(symbol) = &sheet.items[part] else { panic!() };
+            elec_netlist::pin_at(symbol, &circuit.library, "2").unwrap()
+        };
+        let mut joined = sheet.clone();
+        joined.items.push(Item::Wire(Wire::new(vec![pin(0), pin(1)])));
+        let error = compare(&circuit, &joined).unwrap_err();
+        assert!(error.message.contains("joins `R1"), "{error}");
+
+        let mut cut = sheet.clone();
+        cut.items.retain(|item| !matches!(item, Item::Wire(_)));
+        let error = compare(&circuit, &cut).unwrap_err();
+        assert!(error.message.contains("does not join"), "{error}");
+    }
 }

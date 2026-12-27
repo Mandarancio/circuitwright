@@ -34,11 +34,11 @@ fn demo_divider_reports_r2_at_28c() {
 
     // Real ngspice op run through the same path the app's Sim button uses.
     let exe = std::env::var("ELECAGENT_NGSPICE").unwrap_or_else(|_| "ngspice".into());
-    let (op, _stdout) = sim::run_op(&schematic, &exe);
+    let (op, _stdout) = sim::run_op(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &exe);
     let op = op.expect("ngspice produced an op point");
     assert!(!op.voltages.is_empty(), "op point has voltages");
 
-    let report = elec_thermal::report(&schematic, &op, elec_thermal::AMBIENT_C);
+    let report = elec_thermal::report(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &op, elec_thermal::AMBIENT_C);
 
     // R2: explicit power 0.05 W -> Tj = 25 + 0.05·60 = 28 °C (the demo's
     // acceptance).

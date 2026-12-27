@@ -87,10 +87,10 @@ fn demo_board_renders_with_ratsnest_and_thermal_overlay() {
     let drc = elec_pcb::run_drc(&board, 0.2, 0.2);
     assert!(drc.iter().all(|c| c.clean()), "demo DRC clean");
 
-    // The ratsnest draws: two edges on Vout (net 3).
+    // The ratsnest draws: two edges on Vout (net 3), and one on GND to C1.
     let rats = elec_pcb::ratsnest(&board);
-    assert_eq!(rats.len(), 2);
-    assert!(rats.iter().all(|rat| rat.net == 3));
+    assert_eq!(rats.iter().filter(|rat| rat.net == 3).count(), 2);
+    assert_eq!(rats.len(), 3);
 
     // A thermal report from the demo divider: R2 at 28 °C.
     let (doc, diags, _lm) = elec_lang::parse(DEMO_ECL);
@@ -100,7 +100,7 @@ fn demo_board_renders_with_ratsnest_and_thermal_overlay() {
         voltages: [("vcc".into(), 5.0), ("n1".into(), 3.33333)].into(),
         currents: Default::default(),
     };
-    let report = elec_thermal::report(&schematic, &op, elec_thermal::AMBIENT_C);
+    let report = elec_thermal::report(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &op, elec_thermal::AMBIENT_C);
     assert!(!report.parts.is_empty());
 
     // The view draws: substrate, footprints, pads, tracks, rats.

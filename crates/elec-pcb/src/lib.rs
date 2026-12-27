@@ -8,6 +8,7 @@
 
 pub mod board;
 pub mod drc;
+pub mod library;
 pub mod load;
 pub mod ratsnest;
 mod route;

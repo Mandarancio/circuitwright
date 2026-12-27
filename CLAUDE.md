@@ -7,7 +7,7 @@ elecagent is an open-source EDA workbench: a Rust/egui desktop app with circuit 
 ## Which docs to trust
 
 - `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `elec-lsp`, `elec-plot` and `elec fmt` are not built, `elec-ai` is an empty stub, and the crate renames/merges in its reuse map were not done.
-- `docs/language.md` is the guide to the `.ecl` language, and `examples/sensor` a project of several files. `elec-doc/tests/guide.rs` checks both; change them with the language.
+- `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `elec-doc/tests/guide.rs` checks both; change them with the language.
 - `docs/features.md`, `tasks/retarget-opensource-eda.md` and `tasks/prd*` predate the rebuild. Their statements that Emacs or Python is the delivery target are superseded.
 
 ## Commands
@@ -49,7 +49,9 @@ Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
 - `elec_core::schematic::Schematic` is the hub: the DSL and KiCad files both become one, and every tool reads it.
 - **Connectivity is geometric.** `Schematic` stores wires, labels and pins at coordinates, not nets. `elec-netlist` derives nets from coincident points and labels. The DSL has no coordinates, so `elec-doc/src/arrange.rs` places the parts and routes the wires. A wire that touches a foreign pin, or runs along a foreign wire, shorts two nets for every tool downstream; `arrange` therefore compares the drawn nets with those the code states. Take pin positions from `elec_netlist::pin_at`, never from hard-coded offsets.
 - `elec_doc::serialize` writes a `Schematic` back to `.ecl`. It preserves connectivity, not layout.
-- `elec-doc/src/elaborate.rs` gives the code its meaning before anything is drawn: it unfolds circuits (`F1.R1` becomes the part `F1_R1`), decides what each name is and collects the nets. `lower.rs` draws the result. A new part kind needs an entry in its `KINDS` and a symbol in `elec_kicad::seed_symbols`.
+- `elec-doc/src/elaborate.rs` gives the code its meaning before anything is drawn: it unfolds circuits (`F1.R1` becomes the part `F1_R1`), decides what each name is and collects the nets. `lower.rs` draws the result. A new built-in kind needs an entry in its `KINDS` and a symbol in `elec_kicad::seed_symbols`. Kinds that a design defines (`part … { }`) and `connector N` get symbols and simple pads from `symbol.rs`.
+- A lowered schematic is only complete with `Lowered::library`, which has the design's own symbols. Resolve, draw, simulate and serialise with that, not with `seed_symbols::prefixed_symbols()`: a symbol that is missing there has no pins, so its nets silently come apart.
+- `elec_pcb::library::pads` reads pads from the installed KiCad footprint libraries (`pkg="lib:name"`). Without them the board gets simple pads and a warning, so tests that need real pads return early.
 - `elec_lang::project::resolve` reads a file and its imports into one `Document`. A plain `import` merges the file; `import … as` and `import … from` make an `Item::Module`, which gives only circuits and params. `Span::file` is an index into `ProjectFiles::files`; never use a span's offsets on a text without checking its file.
 - Write quantities for ngspice with `units::Value::spice`: ngspice reads `1M` as milli and does not know `4k7`.
 - The 3D view builds a `.glb` with `kicad-cli` on a background thread (`elec-app/src/view3d.rs`) after each change to the board. `elec-view3d` draws it with a software depth-buffer rasteriser, because egui has no depth test. `Board` holds no outline, so a DSL board gets a rectangle around its parts in the PCB and 3D views, but not in Gerbers.

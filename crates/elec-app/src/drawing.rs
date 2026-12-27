@@ -620,6 +620,12 @@ impl Drawing {
             }
             return;
         }
+        // Past the pins above and below, where a box has such.
+        let pins = placed.lib.iter().flat_map(|(lib, ..)| &lib.pins).filter(|pin| {
+            let direction = transform.direction(pin.at.rotation);
+            !is_power && direction.1.abs() > direction.0.abs()
+        });
+        let past = pins.map(|pin| transform.place(pin.at.position).0).reduce(f64::max);
         for (index, field) in placed.fields.iter().enumerate() {
             // The reference leads, above the body; the rest follow below it.
             let (anchor, y) = if index == 0 {
@@ -636,6 +642,10 @@ impl Drawing {
                 (Anchor::ABOVE, extent.min.y.0 - TEXT_GAP)
             } else {
                 (Anchor::BELOW, extent.max.y.0 + TEXT_GAP)
+            };
+            let (anchor, x) = match past {
+                Some(past) => (Anchor { along: Align::Start, ..anchor }, past + 2.0 * TEXT_GAP),
+                None => (anchor, x),
             };
             let mut element = self.begin(placed.item, Part::Item, Ink::Field);
             element.text(&field.value, Xy(x, y), 0.0, anchor, TEXT_SIZE);
@@ -1351,6 +1361,21 @@ mod tests {
         hidden.properties[1].hidden = true;
         let elements = placed_elements(&hidden, &resistor());
         assert_eq!(elements.iter().filter(|e| e.ink == Ink::Field).count(), 1);
+    }
+
+    #[test]
+    fn the_fields_of_a_box_keep_clear_of_the_pins_above_and_below() {
+        let mut lib = resistor();
+        let mut side = lib.pins[0].clone();
+        side.number = "3".into();
+        side.at.rotation = Degrees(0.0);
+        lib.pins.push(side);
+        let fields = [("Reference", "U1"), ("Value", "ne555")];
+        let chip = symbol("Device:R", placement(50.8, 58.42, 0.0, None), &fields);
+        let elements = placed_elements(&chip, &lib);
+        let fields: Vec<_> = elements.iter().filter(|e| e.ink == Ink::Field).collect();
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().all(|field| field.bounds.min.x.0 > 50.8), "right of the pins");
     }
 
     #[test]

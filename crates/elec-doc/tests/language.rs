@@ -281,7 +281,7 @@ fn a_board_reads_like_a_sentence() {
 #[test]
 fn the_code_written_back_means_the_same() {
     let code = format!("{DIVIDER}VCC = 3V3\nD1 = led red\nU1 = divider {{ in = VCC }}\nU1.out -- D1 -- GND\n");
-    let again = elec_doc::serialize(&lowered(&code).schematic);
+    let again = elec_doc::serialize(&lowered(&code).schematic, &lowered(&code).library);
     assert_eq!(net_list(&again), net_list(&code), "{again}");
     assert_eq!(parts(&again), parts(&code), "{again}");
 }
@@ -321,16 +321,4 @@ fn what_is_hardly_meant_is_told() {
 #[test]
 fn a_short_between_supplies_is_an_error() {
     assert!(error("VCC = 5V\nR1 = 1k\nVCC -- R1.1\nR1.1 -- GND\n").contains("shorts"));
-}
-
-/// The pack's symbol has its pins on top of each other. Whatever the reason,
-/// a drawing with other nets than the code's must not pass for the circuit.
-#[test]
-fn a_drawing_that_differs_from_the_code_is_an_error() {
-    let code = "VCC = 5V\nX1 = resistor_pack\nR1, R2 = 1k\nVCC -- R1 -- X1.1\nVCC -- R2 -- X1.2\n";
-    let (document, problems, _) = elec_lang::parse(code);
-    assert!(problems.is_empty());
-    let error = elec_doc::lower(&document).expect_err("an error");
-    assert!(error.message.contains("X1.1") && error.message.contains("X1.2"), "{error}");
-    assert!(code[error.span.start..error.span.end].starts_with("X1"), "{:?}", error.span);
 }

@@ -9,11 +9,24 @@
 use elec_core::geometry::Point;
 use elec_core::schematic::{Item, Label, LabelKind, Schematic, SymbolInstance};
 
-use crate::library;
+use elec_kicad::sch::LibSymbol;
 
-/// Serialise `schematic` as `.ecl` DSL text.
-pub fn serialize(schematic: &Schematic) -> String {
+/// Serialise `schematic` as `.ecl` DSL text. `library` has its symbols:
+/// those the language does not know are written out as `part` blocks.
+pub fn serialize(schematic: &Schematic, library: &[LibSymbol]) -> String {
     let mut out = String::new();
+
+    let mut written: Vec<&str> = Vec::new();
+    for symbol in symbols(schematic) {
+        let id = symbol.lib_id.as_str();
+        if written.contains(&id) || known(id).is_some() {
+            continue;
+        }
+        written.push(id);
+        if let Some(lib) = library.iter().find(|lib| lib.lib_id == id && lib.power.is_none()) {
+            out.push_str(&part_block(lib));
+        }
+    }
 
     // Rails first; ground needs no line of its own.
     for symbol in symbols(schematic) {
@@ -53,7 +66,7 @@ pub fn serialize(schematic: &Schematic) -> String {
         let mut pins: Vec<String> = Vec::new();
         for symbol in symbols(schematic) {
             let Some(reference) = prop(symbol, "Reference") else { continue };
-            for (number, at) in self::pins(symbol) {
+            for (number, at) in self::pins(symbol, library) {
                 if at.x.0 == label.at.x.0 && at.y.0 == label.at.y.0 {
                     pins.push(format!("{}.{number}", word(&reference)));
                 }
@@ -74,7 +87,7 @@ pub fn serialize(schematic: &Schematic) -> String {
         let mut terms: Vec<String> = Vec::new();
         let mut pin_count = 0;
         for point in &wire.points {
-            if let Some((name, is_pin)) = name_at(schematic, *point) {
+            if let Some((name, is_pin)) = name_at(schematic, library, *point) {
                 pin_count += usize::from(is_pin);
                 terms.push(name);
             }
@@ -115,16 +128,58 @@ fn quoted(text: &str) -> String {
     }
 }
 
+/// What the language calls the parts of a symbol it knows by itself.
+fn known(lib_id: &str) -> Option<String> {
+    let id = lib_id.rsplit(':').next()?;
+    if ["GND", "PWR_FLAG"].contains(&id) {
+        return Some(id.to_string());
+    }
+    if lib_id.starts_with("elec-part:") {
+        return None;
+    }
+    let pins = id.strip_prefix("Conn_01x").and_then(|pins| pins.parse::<usize>().ok());
+    match pins {
+        Some(pins) if pins != 2 => Some(format!("connector {pins}")),
+        _ => crate::elaborate::kind_of(id).map(str::to_string),
+    }
+}
+
+/// The definition of a part drawn as `lib`: `part ne555 { … }`.
+fn part_block(lib: &LibSymbol) -> String {
+    let id = lib.lib_id.rsplit(':').next().unwrap_or(&lib.lib_id);
+    let mut block = format!("part {} {{\n", word(id));
+    // By where a pin's line leads: into the body.
+    for (side, rotation) in [("left", 0), ("right", 180), ("top", 270), ("bottom", 90)] {
+        let there = |pin: &&elec_kicad::sch::LibPin| {
+            (pin.at.rotation.0.round() as i64).rem_euclid(360) == rotation
+        };
+        let pins = lib.pins.iter().filter(there).map(|pin| match pin.name.as_str() {
+            "" | "~" => pin.number.clone(),
+            name if word(name) == name => format!("{} {name}", pin.number),
+            name => format!("{} \"{}\"", pin.number, name.replace('"', "'")),
+        });
+        let pins: Vec<String> = pins.collect();
+        if !pins.is_empty() {
+            block.push_str(&format!("    {side} {}\n", pins.join(", ")));
+        }
+    }
+    block + "}\n"
+}
+
 /// One part assignment line: `R1 = resistor 10k pkg="R_0402"`.
 fn part_line(symbol: &SymbolInstance) -> String {
     let reference = prop(symbol, "Reference").unwrap_or_default();
     let id = symbol.lib_id.rsplit(':').next().unwrap_or("R");
-    let kind = crate::elaborate::kind_of(id).map_or_else(|| word(id), str::to_string);
+    let kind = known(&symbol.lib_id).unwrap_or_else(|| word(id));
     let mut line = format!("{} = {kind}", word(&reference));
-    if let Some(value) = prop(symbol, "Value").filter(|value| !value.is_empty()) {
+    if let Some(value) = prop(symbol, "Value").filter(|value| !value.is_empty() && *value != kind) {
         line.push_str(&format!(" {}", quoted(&value)));
     }
-    for property in symbol.properties.iter().filter(|p| !p.hidden && !p.value.is_empty()) {
+    for property in symbol
+        .properties
+        .iter()
+        .filter(|p| (!p.hidden || p.name == "Footprint") && !p.value.is_empty())
+    {
         let name = match property.name.as_str() {
             "Reference" | "Value" => continue,
             "Footprint" => "pkg",
@@ -140,11 +195,15 @@ fn part_line(symbol: &SymbolInstance) -> String {
 /// whether it is a pin.
 /// Pins are checked first — a label at a pin position is a net label on
 /// that pin, but the pin is the more specific name for a chain term.
-fn name_at(schematic: &Schematic, point: Point) -> Option<(String, bool)> {
+fn name_at(
+    schematic: &Schematic,
+    library: &[LibSymbol],
+    point: Point,
+) -> Option<(String, bool)> {
     // Pins first.
     for symbol in symbols(schematic) {
         let Some(reference) = prop(symbol, "Reference") else { continue };
-        for (number, at) in pins(symbol) {
+        for (number, at) in pins(symbol, library) {
             if at.x.0 == point.x.0 && at.y.0 == point.y.0 {
                 return Some((format!("{}.{number}", word(&reference)), true));
             }
@@ -168,12 +227,12 @@ fn labels(schematic: &Schematic) -> impl Iterator<Item = &Label> {
 }
 
 /// Every pin of a symbol: its number and where it is placed.
-fn pins(symbol: &SymbolInstance) -> Vec<(String, Point)> {
-    let lib = library().iter().find(|lib| lib.lib_id == symbol.lib_id);
+fn pins(symbol: &SymbolInstance, library: &[LibSymbol]) -> Vec<(String, Point)> {
+    let lib = library.iter().find(|lib| lib.lib_id == symbol.lib_id);
     lib.iter()
         .flat_map(|lib| &lib.pins)
         .filter_map(|pin| {
-            Some((pin.number.clone(), elec_netlist::pin_at(symbol, library(), &pin.number)?))
+            Some((pin.number.clone(), elec_netlist::pin_at(symbol, library, &pin.number)?))
         })
         .collect()
 }

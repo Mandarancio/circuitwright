@@ -49,6 +49,17 @@ pub fn load(input: &str) -> Result<Board, LoadError> {
     Ok(parse_board(&items[1..]))
 }
 
+/// The copper pads of a `.kicad_mod` document.
+pub(crate) fn footprint_pads(input: &str) -> Option<Vec<Pad>> {
+    let Sexp::List(items) = sexpr::parse(input).ok()?.into_iter().next()? else { return None };
+    if head(&items) != Some("footprint") {
+        return None;
+    }
+    let mut pads = parse_footprint(&items)?.pads;
+    pads.retain(|pad| pad.drill.is_some() || !pad.layers.is_empty());
+    Some(pads)
+}
+
 fn parse_board(items: &[Sexp]) -> Board {
     let mut board = Board::default();
     for item in items {
@@ -196,7 +207,7 @@ fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
             let Some(token) = as_symbol(field) else { continue };
             match token {
                 "smd" => smd = true,
-                "thru_hole" => smd = false,
+                "thru_hole" | "np_thru_hole" => smd = false,
                 other => {
                     if let Some(p) = PadShape::from_token(other) {
                         shape = p;
@@ -220,8 +231,9 @@ fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
             }
             "layers" => {
                 for item in &inner[1..] {
-                    if let Some(l) = as_string(item).and_then(Layer::from_name) {
-                        layers.push(l);
+                    match as_string(item) {
+                        Some("*.Cu" | "F&B.Cu") => layers.extend([Layer::Fcu, Layer::Bcu]),
+                        name => layers.extend(name.and_then(Layer::from_name)),
                     }
                 }
             }
@@ -512,10 +524,11 @@ mod tests {
         assert_eq!(board.segments.len(), 1);
         assert_eq!(board.vias.len(), 1);
         // Vout (net 3) has three pads and no copper: two ratsnest edges.
+        // The copper of GND (net 1) does not reach C1, which is one more.
         let rats = ratsnest(&board);
-        assert_eq!(rats.len(), 2);
-        assert!(rats.iter().all(|rat| rat.net == 3));
-        // GND pads carry copper (segment + via), so no rats for it.
+        assert_eq!(rats.iter().filter(|rat| rat.net == 3).count(), 2);
+        assert_eq!(rats.iter().filter(|rat| rat.net == 1).count(), 1);
+        assert_eq!(rats.len(), 3);
         assert!(board.segments.iter().any(|s| s.net == 1));
         assert!(board.vias.iter().any(|v| v.net == 1));
         let drc = crate::drc::run_drc(&board, 0.2, 0.2);

@@ -11,15 +11,24 @@ mod arrange;
 mod elaborate;
 pub mod lower;
 pub mod serialize;
+mod symbol;
 pub mod tests;
 
 pub use lower::{LowerError, Lowered, lower};
 pub use serialize::serialize;
 pub use tests::{Outcome, TestResult, all_passed};
 
-/// The symbols the DSL places, parsed once.
+/// The symbols the DSL has by itself, parsed once. A design adds those of
+/// its own parts: see [`Lowered::library`].
 fn library() -> &'static [elec_kicad::sch::LibSymbol] {
     static LIBRARY: std::sync::OnceLock<Vec<elec_kicad::sch::LibSymbol>> =
         std::sync::OnceLock::new();
-    LIBRARY.get_or_init(elec_kicad::seed_symbols::prefixed_symbols)
+    LIBRARY.get_or_init(|| {
+        let mut symbols = elec_kicad::seed_symbols::prefixed_symbols();
+        // That one has its pins on top of each other.
+        for symbol in symbols.iter_mut().filter(|s| s.lib_id == "elec-seed:R_Pack04") {
+            *symbol = symbol::resistor_pack(&symbol.lib_id);
+        }
+        symbols
+    })
 }

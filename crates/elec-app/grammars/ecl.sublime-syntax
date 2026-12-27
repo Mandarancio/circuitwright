@@ -22,9 +22,9 @@ contexts:
     - match: '--'
       scope: keyword.operator.ecl
     # A keyword is one only where it is not a name or a pin: `net = …`.
-    - match: '(?<![.\w])(?:project|simulate|analysis|board|circuit|net|test|param|import|from|as|stackup|rules|place|route|layer|input|output|bidir)\b(?!\s*(?:=|--|\.))'
+    - match: '(?<![.\w])(?:project|simulate|analysis|board|circuit|part|net|test|param|import|from|as|stackup|rules|place|route|layer|input|output|bidir)\b(?!\s*(?:=|--|\.))'
       scope: keyword.control.ecl
-    - match: '(?<![.\w])(?:at|on|node|voltage|current|value|tolerance|width|rot|rotated|all|to|step|points|op|dc|ac|tran|transient|noise|sp|temp)\b(?!\s*--)'
+    - match: '(?<![.\w])(?:at|on|node|voltage|current|value|tolerance|width|rot|rotated|left|right|top|bottom|pins?|footprint|all|to|step|points|op|dc|ac|tran|transient|noise|sp|temp)\b(?!\s*--)'
       scope: support.function.ecl
     # What a part or an instance is made of: `R1 = resistor 10k`.
     - match: '(=)\s+([A-Za-z_][A-Za-z0-9_.]*)(?=\s*["({]|\s+\w|\s*$)'

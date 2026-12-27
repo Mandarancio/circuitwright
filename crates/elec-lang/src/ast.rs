@@ -30,6 +30,7 @@ pub enum Item {
     Project(ProjectBlock),
     Board(BoardBlock),
     Circuit(CircuitDef),
+    Part(PartDef),
     NetDecl(NetDecl),
     Test(TestBlock),
     Assign(Assign),
@@ -275,6 +276,34 @@ pub enum PinDirection {
     Input,
     Output,
     Bidir,
+}
+
+/// `part ne555 { … }`: a kind of part, by its pins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartDef {
+    pub name: Ident,
+    pub pins: Vec<PartPin>,
+    /// KiCad's name of its footprint, `Package_DIP:DIP-8_W7.62mm`.
+    pub footprint: Option<String>,
+    pub span: Span,
+}
+
+/// `8 VCC`: a pin's number and its name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartPin {
+    pub number: String,
+    pub name: Option<String>,
+    /// Where it is on the symbol; `None` when the code leaves that open.
+    pub side: Option<Side>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -160,13 +160,11 @@ pub fn reference_of(symbol: &elec_core::schematic::SymbolInstance) -> String {
 /// the report at its ambient temperature — the table stays complete.
 pub fn report(
     schematic: &elec_core::schematic::Schematic,
+    library: &[elec_kicad::sch::LibSymbol],
     op: &OpPoint,
     ambient_c: f64,
 ) -> ThermalReport {
-    let netlist = elec_netlist::resolve(
-        schematic,
-        &elec_kicad::seed_symbols::prefixed_symbols(),
-    );
+    let netlist = elec_netlist::resolve(schematic, library);
 
     // Pins per symbol, from the resolved netlist (a placed symbol's own
     // pins list is empty).
@@ -426,7 +424,7 @@ v(0) = 0.00000e+00
             emitted.text
         );
         let op = parse_op(&stdout);
-        let report = report(&schematic, &op, 25.0);
+        let report = report(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &op, 25.0);
         assert_eq!(report.parts.len(), 2, "both resistors estimated");
         // R1 drops 5 - 3.33 = 1.667 V at 0.333 mA -> 0.556 mW.
         let r1 = report
@@ -461,7 +459,7 @@ v(0) = 0.00000e+00
             .into(),
             currents: BTreeMap::new(),
         };
-        let report = report(&schematic, &op, 25.0);
+        let report = report(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &op, 25.0);
         let r1 = report
             .parts
             .iter()
@@ -501,7 +499,7 @@ R2.pin2 -- GND
             .into(),
             currents: BTreeMap::new(),
         };
-        let report = report(&schematic, &op, 25.0);
+        let report = report(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &op, 25.0);
         let r2 = report
             .parts
             .iter()
