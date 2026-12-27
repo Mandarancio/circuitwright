@@ -2,7 +2,7 @@
 //! [`load`] reads. Gerber export runs on this output via
 //! `kicad-cli pcb export gerbers`.
 
-use crate::board::{Board, Footprint, Pad, PadShape, Segment, Via, Zone};
+use crate::board::{Board, Footprint, Layer, Pad, PadShape, Segment, Via, Zone};
 use elec_kicad::sexpr::{self, Number, Sexp};
 
 /// The KiCad file format version this writer emits. KiCad boards carry a
@@ -44,7 +44,7 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
     ]));
     // The KiCad plotter requires an explicit layer table; emit the two
     // copper layers plus the drawing layers a board references.
-    doc.push(layer_table());
+    doc.push(layer_table(&board.copper()));
     doc.push(Sexp::List(vec![
         Sexp::Symbol("setup".into()),
         Sexp::List(vec![
@@ -77,7 +77,7 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
         doc.push(via_sexp(via));
     }
     for zone in &board.zones {
-        doc.push(zone_sexp(zone));
+        doc.push(zone_sexp(zone, nets));
     }
     doc.push(Sexp::List(vec![
         Sexp::Symbol("embedded_fonts".into()),
@@ -89,8 +89,8 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
 /// The KiCad layer table the plotter requires. KiCad enforces a fixed set of
 /// layer ids and names (a custom name is rejected at load), so this mirrors
 /// the canonical table from a KiCad board file.
-fn layer_table() -> Sexp {
-    let layers = vec![
+fn layer_table(copper: &[Layer]) -> Sexp {
+    let mut layers = vec![
         Sexp::List(vec![num(0.0), Sexp::String("F.Cu".into()), Sexp::Symbol("signal".into())]),
         Sexp::List(vec![num(2.0), Sexp::String("B.Cu".into()), Sexp::Symbol("signal".into())]),
         Sexp::List(vec![num(9.0), Sexp::String("F.Adhes".into()), Sexp::Symbol("user".into()), Sexp::String("F.Adhesive".into())]),
@@ -112,6 +112,15 @@ fn layer_table() -> Sexp {
         Sexp::List(vec![num(35.0), Sexp::String("F.Fab".into()), Sexp::Symbol("user".into())]),
         Sexp::List(vec![num(33.0), Sexp::String("B.Fab".into()), Sexp::Symbol("user".into())]),
     ];
+    let inner = copper.iter().filter_map(|layer| match layer {
+        Layer::Inner(number) => Some(Sexp::List(vec![
+            num(f64::from(2 * number + 2)),
+            Sexp::String(layer.name().into()),
+            Sexp::Symbol("signal".into()),
+        ])),
+        _ => None,
+    });
+    layers.splice(1..1, inner);
     Sexp::List({
         let mut v = vec![Sexp::Symbol("layers".into())];
         v.extend(layers);
@@ -246,9 +255,11 @@ fn segment_sexp(seg: &Segment) -> Sexp {
 }
 
 fn via_sexp(via: &Via) -> Sexp {
-    let layers = via
-        .layers
-        .iter()
+    // The two ends of it, which is how KiCad says it.
+    let ends = [via.layers.iter().min(), via.layers.iter().max()];
+    let layers = ends
+        .into_iter()
+        .flatten()
         .map(|l| Sexp::String(l.name().into()))
         .collect();
     Sexp::List(vec![
@@ -261,25 +272,36 @@ fn via_sexp(via: &Via) -> Sexp {
     ])
 }
 
-fn zone_sexp(zone: &Zone) -> Sexp {
-    let polygon = zone
-        .polygon
-        .iter()
-        .map(|p| point("", *p))
-        .collect::<Vec<_>>();
-    Sexp::List(vec![
-        Sexp::Symbol("zone".into()),
-        Sexp::List(vec![Sexp::Symbol("net".into()), num(zone.net as f64)]),
-        Sexp::List(vec![
-            Sexp::Symbol("layer".into()),
-            Sexp::String(zone.layer.name().into()),
-        ]),
-        Sexp::List(layer_list("polygon", polygon)),
-        Sexp::List(vec![
-            Sexp::Symbol("min_thickness".into()),
-            num(zone.min_thickness),
-        ]),
-    ])
+fn zone_sexp(zone: &Zone, nets: &[crate::board::Net]) -> Sexp {
+    let symbol = |name: &str| Sexp::Symbol(name.into());
+    let pair = |name: &str, value: f64| Sexp::List(vec![symbol(name), num(value)]);
+    let layer =
+        || Sexp::List(vec![symbol("layer"), Sexp::String(zone.layer.name().into())]);
+    let corners = |polygon: &[[f64; 2]]| {
+        Sexp::List(layer_list("pts", polygon.iter().map(|p| point("xy", *p)).collect()))
+    };
+    let filled = !zone.fill.is_empty();
+    let mut fill = vec![symbol("fill")];
+    if filled {
+        fill.push(symbol("yes"));
+    }
+    fill.push(pair("thermal_gap", crate::plane::RELIEF));
+    fill.push(pair("thermal_bridge_width", crate::plane::SPOKE));
+    let mut zone_fields = vec![
+        symbol("zone"),
+        pair("net", zone.net as f64),
+        Sexp::List(vec![symbol("net_name"), Sexp::String(net_name(nets, zone.net))]),
+        layer(),
+        Sexp::List(vec![symbol("hatch"), symbol("edge"), num(0.5)]),
+        Sexp::List(vec![symbol("connect_pads"), pair("clearance", zone.clearance)]),
+        pair("min_thickness", zone.min_thickness),
+        Sexp::List(fill),
+        Sexp::List(vec![symbol("polygon"), corners(&zone.polygon)]),
+    ];
+    for polygon in &zone.fill {
+        zone_fields.push(Sexp::List(vec![symbol("filled_polygon"), layer(), corners(polygon)]));
+    }
+    Sexp::List(zone_fields)
 }
 
 /// A `(tag x y)` point list, or `(x y)` when `tag` is empty (zone polygons).
@@ -313,8 +335,44 @@ mod tests {
 
     /// A minimal board with every element kind, written then read back.
     #[test]
+    fn layers_vias_and_planes_round_trip() {
+        let square = |size: f64| vec![[0.0, 0.0], [size, 0.0], [size, size], [0.0, size]];
+        let nets = vec![Net { index: 0, name: String::new() }, Net { index: 1, name: "GND".into() }];
+        let board = Board {
+            layers: Layer::stack(4),
+            nets,
+            segments: vec![Segment {
+                start: [0.0, 0.0],
+                end: [1.0, 0.0],
+                width: 0.2,
+                layer: Layer::Inner(2),
+                net: 1,
+            }],
+            vias: vec![Via {
+                at: [1.0, 1.0],
+                size: 0.6,
+                drill: 0.3,
+                layers: vec![Layer::Fcu, Layer::Bcu],
+                net: 1,
+            }],
+            zones: vec![Zone {
+                net: 1,
+                layer: Layer::Inner(1),
+                polygon: square(10.0),
+                min_thickness: 0.2,
+                clearance: 0.25,
+                fill: vec![square(9.0)],
+            }],
+            thickness: 1.6,
+            ..Board::default()
+        };
+        assert_eq!(crate::load(&write_board(&board)).unwrap(), board);
+    }
+
+    #[test]
     fn write_board_round_trips_through_load() {
         let board = Board {
+            layers: Layer::stack(2),
             nets: vec![
                 Net { index: 0, name: String::new() },
                 Net { index: 1, name: "GND".into() },

@@ -24,5 +24,7 @@ edition = "2024"
 # too slow unoptimised, even to work on the rest.
 [profile.dev.package.elec-view3d]
 opt-level = 2
+[profile.dev.package.elec-pcb]
+opt-level = 2
 [profile.dev.package.elec-doc]
 opt-level = 2

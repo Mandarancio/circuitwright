@@ -6,4 +6,5 @@ part ne555 {
     top    8 VCC
     bottom 1 GND
     footprint "Package_DIP:DIP-8_W7.62mm"
+    model "models.lib"
 }

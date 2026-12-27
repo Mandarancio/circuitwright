@@ -97,13 +97,25 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             fit_button(ui, view, state);
         }
         View::Pcb => {
-            for (layer, name) in [(Layer::Fcu, "Top"), (Layer::Bcu, "Bottom")] {
-                if ui.selectable_label(state.layer == layer, name).clicked() {
+            let layers = match &workbench.pcb.board {
+                Some(board) => board.copper(),
+                None => Layer::stack(2),
+            };
+            // The board may have lost the one that was chosen.
+            if !layers.contains(&state.layer) {
+                state.layer = Layer::Fcu;
+            }
+            for layer in layers {
+                if ui.selectable_label(state.layer == layer, pcb::layer_label(layer)).clicked() {
                     state.layer = layer;
                 }
             }
             ui.toggle_value(&mut state.rats, "Ratsnest")
                 .on_hover_text("Show the connections not routed yet");
+            if workbench.routing() {
+                ui.spinner();
+                ui.weak("Routing");
+            }
             heat_toggle(ui, state, workbench);
             fit_button(ui, view, state);
             if let Some(file) = workbench.pcb.file.as_deref().map(file_name) {

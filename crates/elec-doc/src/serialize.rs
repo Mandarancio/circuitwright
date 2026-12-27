@@ -178,11 +178,12 @@ fn part_line(symbol: &SymbolInstance) -> String {
     for property in symbol
         .properties
         .iter()
-        .filter(|p| (!p.hidden || p.name == "Footprint") && !p.value.is_empty())
+        .filter(|p| (!p.hidden || ["Footprint", "Sim.Name"].contains(&p.name.as_str())) && !p.value.is_empty())
     {
         let name = match property.name.as_str() {
             "Reference" | "Value" => continue,
             "Footprint" => "pkg",
+            "Sim.Name" => "model",
             name => name,
         };
         line.push_str(&format!(" {}={}", word(name), quoted(&property.value)));

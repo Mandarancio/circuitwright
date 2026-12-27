@@ -217,6 +217,10 @@ pub fn report(
             .and_then(|p| value_ohms(&p.value));
         let power_w = match explicit_power {
             Some(w) => w,
+            // What flowed into a part with a model of its own is known.
+            None if op.powers.contains_key(&reference_of(symbol)) => {
+                op.powers[&reference_of(symbol)].max(0.0)
+            }
             None => match current != 0.0 {
                 true => part_power_w(spread, current),
                 false => resistance
@@ -458,6 +462,7 @@ v(0) = 0.00000e+00
             ]
             .into(),
             currents: BTreeMap::new(),
+            ..Default::default()
         };
         let report = report(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &op, 25.0);
         let r1 = report
@@ -498,6 +503,7 @@ R2.pin2 -- GND
             ]
             .into(),
             currents: BTreeMap::new(),
+            ..Default::default()
         };
         let report = report(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &op, 25.0);
         let r2 = report

@@ -20,6 +20,7 @@ use elec_lang::span::Span;
 use elec_lang::units::{BaseUnit, Value};
 
 use crate::lower::LowerError;
+use crate::models::{self, Kind, Library, Used};
 use crate::{library, symbol};
 
 /// Instances inside one another, and parameters set to parameters, deeper
@@ -35,7 +36,19 @@ pub(crate) struct Part {
     pub symbol: String,
     pub value: Option<String>,
     pub props: Vec<(String, String)>,
+    pub model: Option<Model>,
     pub span: Span,
+}
+
+/// How a part is simulated.
+#[derive(Debug, Clone)]
+pub(crate) struct Model {
+    /// `SUBCKT`, or a device such as `NPN`.
+    pub device: String,
+    pub name: String,
+    /// The numbers of the part's pins with the model's connections they
+    /// are, in the order SPICE wants them.
+    pub pins: Vec<(String, String)>,
 }
 
 /// A supply or a ground to place.
@@ -78,6 +91,8 @@ struct Scope<'a> {
     params: HashMap<String, (&'a ParamValue, usize)>,
     /// The kinds of part defined here.
     chips: HashMap<String, Chip>,
+    /// The model files imported here: their paths and their numbers.
+    libraries: Vec<(String, usize)>,
     modules: HashMap<String, usize>,
     parts: HashMap<String, usize>,
     instances: HashMap<String, usize>,
@@ -94,6 +109,9 @@ struct Chip {
     /// Its symbol's `lib_id`.
     symbol: String,
     footprint: Option<String>,
+    model: Option<ast::ModelRef>,
+    /// The scope it is defined in, whose models it can use.
+    scope: Option<usize>,
 }
 
 /// What a name or a path stands for.
@@ -135,6 +153,9 @@ pub(crate) struct Elaborator<'a> {
     scopes: Vec<Scope<'a>>,
     /// The symbols of all parts there can be.
     pub library: Vec<LibSymbol>,
+    /// The model files.
+    libraries: Vec<Library>,
+    pub models: Used,
     pub parts: Vec<Part>,
     pub rails: Vec<Rail>,
     /// The supplies by every name they have.
@@ -165,6 +186,8 @@ impl<'a> Elaborator<'a> {
         let mut this = Self {
             scopes: vec![Scope::default()],
             library: library().to_vec(),
+            libraries: Vec::new(),
+            models: Used::default(),
             parts: Vec::new(),
             rails: Vec::new(),
             rail_names: HashMap::new(),
@@ -221,8 +244,25 @@ impl<'a> Elaborator<'a> {
                 }
                 Item::Part(part) => {
                     self.is_new(&part.name, scope)?;
-                    let chip = self.chip(part)?;
+                    let chip = self.chip(part, scope)?;
                     self.scopes[scope].chips.insert(part.name.name.clone(), chip);
+                }
+                Item::Models(file) => {
+                    let library = Library::parse(&file.text);
+                    if library.models.is_empty() {
+                        let message = format!("there is no SPICE model in {}", file.path);
+                        self.warnings.push(Diagnostic::warning(file.span, message));
+                    }
+                    for other in &library.includes {
+                        let message = format!(
+                            "{} includes {other}, which is not read by itself: import it too",
+                            file.path
+                        );
+                        self.warnings.push(Diagnostic::warning(file.span, message));
+                    }
+                    let number = self.libraries.len();
+                    self.libraries.push(library);
+                    self.scopes[scope].libraries.push((file.path.clone(), number));
                 }
                 Item::Param(param) => {
                     self.is_new(&param.name, scope)?;
@@ -254,7 +294,7 @@ impl<'a> Elaborator<'a> {
     }
 
     /// Draws a kind of part.
-    fn chip(&mut self, part: &PartDef) -> Result<Chip> {
+    fn chip(&mut self, part: &PartDef, scope: usize) -> Result<Chip> {
         if part.pins.is_empty() {
             return fail(part.name.span, format!("the part `{}` has no pins", part.name.name));
         }
@@ -293,6 +333,8 @@ impl<'a> Elaborator<'a> {
             name: Some(name.clone()),
             symbol: symbol.lib_id.clone(),
             footprint: part.footprint.clone(),
+            model: part.model.clone(),
+            scope: Some(scope),
         };
         self.with_symbol(symbol);
         Ok(chip)
@@ -585,15 +627,20 @@ impl<'a> Elaborator<'a> {
             }
         }
         let mut fields = Vec::new();
+        let mut given = None;
         for prop in props {
             let value = plain(self.value(&prop.value, scope, prop.span)?);
-            if prop.name.name != "ref" {
+            if prop.name.name == "model" {
+                given = Some(value);
+            } else if prop.name.name != "ref" {
                 fields.push((prop.name.name.clone(), value));
             } else if value != name.name {
                 let message = format!("a part is called by its name, here `{}`", name.name);
                 self.warnings.push(Diagnostic::warning(prop.span, message));
             }
         }
+        let text = value.as_ref().map(PartValue::text);
+        let model = self.model(&chip, text, given.as_deref(), scope, assign.span);
         if let Some(footprint) = chip.footprint
             && !fields.iter().any(|field| field.0 == "pkg")
         {
@@ -612,9 +659,181 @@ impl<'a> Elaborator<'a> {
                 .filter(|text| !text.is_empty())
                 .or(chip.name),
             props: fields,
+            model,
             span: assign.span,
         });
         Ok(())
+    }
+
+    // ------------------------------------------------------------ models
+
+    /// The model files a part can use, the nearest first: those around the
+    /// definition of its kind, those around itself, then the sheet's.
+    fn libraries_for(&self, chip: &Chip, scope: usize) -> Vec<(String, usize)> {
+        let mut found: Vec<(String, usize)> = Vec::new();
+        for start in [chip.scope, Some(scope), Some(SHEET)] {
+            let mut at = start;
+            while let Some(index) = at {
+                for library in &self.scopes[index].libraries {
+                    if !found.contains(library) {
+                        found.push(library.clone());
+                    }
+                }
+                at = self.scopes[index].around;
+            }
+        }
+        found
+    }
+
+    /// The model of a part: the one it is `given`, else the one its value
+    /// names, else the one its kind states or is called like. One that is
+    /// wanted but does not fit is a warning: the rest of the design stands.
+    fn model(
+        &mut self,
+        chip: &Chip,
+        value: Option<&str>,
+        given: Option<&str>,
+        scope: usize,
+        span: Span,
+    ) -> Option<Model> {
+        let libraries = self.libraries_for(chip, scope);
+        let find = |name: &str| {
+            let there = |library: &&(String, usize)| self.libraries[library.1].find(name).is_some();
+            libraries.iter().find(there).map(|library| (library.1, name.to_string()))
+        };
+        let stated = chip.model.as_ref();
+        // A resistor's value is no name.
+        let passive = ["elec-seed:R", "elec-seed:C", "elec-seed:L"].contains(&chip.symbol.as_str());
+        let by_value = value.filter(|_| !passive).and_then(find);
+        let found = if let Some(name) = given {
+            find(name).ok_or_else(|| (span, self.no_model(name, &libraries)))
+        } else if let Some(found) = by_value {
+            Ok(found)
+        } else if let Some(stated) = stated {
+            let own = || {
+                let file = stated.file.as_ref()?;
+                libraries.iter().find(|library| library.0 == *file)
+            };
+            match (&stated.name, own()) {
+                (Some(name), Some(file)) if self.libraries[file.1].find(name).is_some() => {
+                    Ok((file.1, name.clone()))
+                }
+                (Some(name), _) => find(name).ok_or_else(|| self.no_model(name, &libraries)),
+                (None, Some(file)) => {
+                    let library = &self.libraries[file.1];
+                    let named = chip.name.as_deref().and_then(|name| library.find(name));
+                    match (named, library.models.as_slice()) {
+                        (Some(model), _) | (None, [model]) => Ok((file.1, model.name.clone())),
+                        // That there is none has been told.
+                        (None, []) => return None,
+                        (None, several) => {
+                            let names = several.iter().take(8).map(|model| model.name.as_str());
+                            let names = names.collect::<Vec<_>>().join(", ");
+                            Err(format!("say which model of {} it is: {names}", file.0))
+                        }
+                    }
+                }
+                (None, None) => return None,
+            }
+            .map_err(|message| (stated.span, message))
+        } else {
+            Ok(chip.name.as_deref().and_then(find)?)
+        };
+        let fitted = found.and_then(|(library, name)| {
+            let model = self.fit(chip, library, &name);
+            // About the statement in the part's definition, if there is one.
+            let at = stated.map_or(span, |stated| stated.span);
+            model.map(|model| (library, model)).map_err(|message| (at, message))
+        });
+        match fitted {
+            Ok((library, model)) => {
+                for name in self.models.take(&model.name, library, &self.libraries) {
+                    let message = format!("there are two models `{name}`: the first is used for all");
+                    self.warn_once(span, message);
+                }
+                Some(model)
+            }
+            Err((span, message)) => {
+                self.warn_once(span, message);
+                None
+            }
+        }
+    }
+
+    fn warn_once(&mut self, span: Span, message: String) {
+        // Ten parts of one kind have one problem.
+        if self.warnings.iter().all(|warning| warning.message != message) {
+            self.warnings.push(Diagnostic::warning(span, message));
+        }
+    }
+
+    fn no_model(&self, name: &str, libraries: &[(String, usize)]) -> String {
+        let models = libraries.iter().flat_map(|library| &self.libraries[library.1].models);
+        let hint = did_you_mean(name, models.map(|model| model.name.clone()).collect());
+        format!("there is no model `{name}` in the files imported{hint}")
+    }
+
+    /// Puts the pins of a part to the connections of a model.
+    fn fit(&self, chip: &Chip, library: usize, name: &str) -> std::result::Result<Model, String> {
+        let model = self.libraries[library].find(name).expect("it was found there");
+        let name = &model.name;
+        let symbol = self.library.iter().find(|symbol| symbol.lib_id == chip.symbol);
+        let symbol_pins = symbol.iter().flat_map(|symbol| &symbol.pins);
+        let pins: Vec<(String, String)> =
+            symbol_pins.map(|pin| (pin.number.clone(), pin.name.clone())).collect();
+        let (device, mut connections) = match &model.kind {
+            Kind::Circuit(connections) => ("SUBCKT".to_string(), connections.clone()),
+            Kind::Device(device) => match models::device_connections(device) {
+                Some(names) => (device.clone(), names.iter().map(|n| n.to_string()).collect()),
+                None => return Err(format!("the model `{name}` is a {device}, which is no part")),
+            },
+        };
+        let told = chip.model.as_ref().map(|model| model.pins.as_slice()).unwrap_or_default();
+        let count = connections.len();
+        let found = if !told.is_empty() {
+            // The bulk of a transistor may be a pin too.
+            if told.len() == 4 && ["NMOS", "PMOS"].contains(&device.as_str()) {
+                connections.push("B".into());
+            }
+            if told.len() != connections.len() {
+                let names = connections.join(", ");
+                let (given, name) = (told.len(), &model.name);
+                return Err(format!(
+                    "the model `{name}` has {count} connections ({names}), but {given} pins are given"
+                ));
+            }
+            let mut found = Vec::new();
+            for wanted in told {
+                let pin = pins
+                    .iter()
+                    .find(|pin| pin.0.eq_ignore_ascii_case(wanted))
+                    .or_else(|| pins.iter().find(|pin| pin.1.eq_ignore_ascii_case(wanted)));
+                match pin {
+                    Some(pin) => found.push(pin.0.clone()),
+                    None => return Err(format!("the part has no pin `{wanted}` for its model")),
+                }
+            }
+            Some(found)
+        } else {
+            // A diode or a transistor of the language's own is wired as
+            // SPICE does it, whatever the model calls its connections.
+            let usual = match chip.symbol.as_str() {
+                "elec-seed:LED" | "elec-seed:D_Schottky" if count == 2 => Some(["2", "1"].as_slice()),
+                "elec-seed:Q_NPN" if count == 3 => Some(["1", "2", "3"].as_slice()),
+                _ => None,
+            };
+            let usual = || usual.map(|pins| pins.iter().map(|pin| pin.to_string()).collect());
+            models::matched(&connections, &pins).or_else(usual)
+        };
+        let Some(found) = found else {
+            let names = connections.join(", ");
+            return Err(format!(
+                "the model `{name}` has the connections {names}: say which pins they are, \
+                 as in `model {name} (1, 2, …)`"
+            ));
+        };
+        let pins = found.into_iter().zip(connections).collect();
+        Ok(Model { device, name: name.clone(), pins })
     }
 
     fn unknown_kind(&self, kind: &ast::Ident, scope: usize) -> Result<()> {
@@ -1167,7 +1386,7 @@ impl<'a> Elaborator<'a> {
 impl Chip {
     /// A kind of part the language has by itself.
     fn seeded(symbol: String) -> Self {
-        Self { name: None, symbol, footprint: None }
+        Self { name: None, symbol, footprint: None, model: None, scope: None }
     }
 }
 

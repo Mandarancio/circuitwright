@@ -23,6 +23,8 @@ pub enum Item {
     Import(Import),
     /// A file imported by name, in place of its `Import` once resolved.
     Module(Module),
+    /// A file of SPICE models, in place of its `Import` once resolved.
+    Models(ModelFile),
     /// `param pull = 10k`.
     Param(Param),
     /// `simulate { … }` outside a project block.
@@ -67,6 +69,26 @@ pub struct Module {
     pub names: ImportNames,
     pub items: Vec<Item>,
     pub span: Span,
+}
+
+/// `import "parts.lib"`: a file of SPICE models. Parts whose value or kind
+/// is the name of a model in it use that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelFile {
+    /// The path as the code has it.
+    pub path: String,
+    pub text: std::sync::Arc<str>,
+    pub span: Span,
+}
+
+/// Whether an import is of SPICE models, going by the file's name.
+pub fn is_model_file(path: &str) -> bool {
+    const KNOWN: [&str; 16] = [
+        "lib", "mod", "model", "models", "mdl", "sub", "subckt", "cir", "ckt", "sp", "spi",
+        "spice", "inc", "dio", "bjt", "mos",
+    ];
+    let extension = path.rsplit_once('.').map(|(_, extension)| extension.to_lowercase());
+    extension.is_some_and(|extension| KNOWN.contains(&extension.as_str()))
 }
 
 /// `param pull = 10k`: a value by name. In a circuit it is the default,
@@ -195,10 +217,48 @@ pub enum BoardItem {
     Rules(Rules),
     Place(Box<Place>),
     Route(Route),
+    Layers(Layers),
+    Plane(Plane),
+    Pair(Pair),
+    Match(Match),
+}
+
+/// `layers 4`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layers {
+    pub count: Value,
+    pub span: Span,
+}
+
+/// `plane GND on inner1`; without a layer it is where planes usually are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plane {
+    pub nets: Vec<Ident>,
+    pub layer: Option<Ident>,
+    pub span: Span,
+}
+
+/// `pair USB_P, USB_N 0.2mm gap 0.15mm`: two nets side by side.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pair {
+    pub nets: [Ident; 2],
+    pub width: Option<Value>,
+    pub gap: Option<Value>,
+    pub span: Span,
+}
+
+/// `match CLK, D0, D1 within 0.5mm`: nets that are to be equally long.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Match {
+    pub nets: Vec<Ident>,
+    pub within: Option<Value>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stackup {
+    /// How many layers of copper, where it says so.
+    pub count: Option<Value>,
     pub layers: Vec<Layer>,
     pub span: Span,
 }
@@ -285,6 +345,20 @@ pub struct PartDef {
     pub pins: Vec<PartPin>,
     /// KiCad's name of its footprint, `Package_DIP:DIP-8_W7.62mm`.
     pub footprint: Option<String>,
+    pub model: Option<ModelRef>,
+    pub span: Span,
+}
+
+/// `model "lm358.lib" LM358 (3, 2, 8, 4, 1)`: how a part is simulated. All
+/// but the file or the name may be left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelRef {
+    /// The file, which the code around the part imports.
+    pub file: Option<String>,
+    pub name: Option<String>,
+    /// The part's pins, by number or name, in the order of the model's
+    /// connections.
+    pub pins: Vec<String>,
     pub span: Span,
 }
 

@@ -11,7 +11,7 @@
 use elec_core::oppoint::{OpPoint, parse_op};
 use elec_core::schematic::SymbolInstance;
 use elec_netlist::{Netlist, PinRef};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 
 /// The convergence options the original Python simulator used; kept verbatim
@@ -70,6 +70,20 @@ pub struct Emitted {
     /// The diodes: (reference, SPICE name), whose currents an operating
     /// point is asked for by name.
     pub diodes: Vec<(String, String)>,
+    /// The parts that have a model of their own.
+    pub modelled: Vec<Modelled>,
+}
+
+/// A part with a model of its own. Sources of 0 V in its connections
+/// measure what flows into it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Modelled {
+    pub reference: String,
+    /// Whether the current into the first connection is the part's current:
+    /// so for a device, and for a circuit with two connections.
+    pub one_current: bool,
+    /// The node and the measuring source of each connection.
+    pub connections: Vec<(String, String)>,
 }
 
 impl Emitted {
@@ -95,6 +109,31 @@ impl Emitted {
             });
             if let Some(current) = current {
                 point.currents.insert(reference.clone(), current);
+            }
+        }
+        let currents: BTreeMap<&str, f64> = stdout
+            .lines()
+            .filter_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                let source = name.trim().strip_suffix("#branch")?;
+                Some((source, value.trim().parse().ok()?))
+            })
+            .collect();
+        for part in &self.modelled {
+            let current = |source: &str| currents.get(source.to_lowercase().as_str()).copied();
+            let power = part.connections.iter().map(|(node, source)| {
+                let volts = match node.as_str() {
+                    "0" => Some(0.0),
+                    node => printed.voltages.get(node).copied(),
+                };
+                Some(volts? * current(source)?)
+            });
+            if let Some(power) = power.sum::<Option<f64>>() {
+                point.powers.insert(part.reference.clone(), power);
+            }
+            let first = part.connections.first().filter(|_| part.one_current);
+            if let Some(current) = first.and_then(|(_, source)| current(source)) {
+                point.currents.insert(part.reference.clone(), current);
             }
         }
         point
@@ -128,7 +167,14 @@ struct Device {
 /// not errors — a partially-emitted netlist still simulates the part that
 /// did come out.
 pub fn emit(netlist: &Netlist, analyses: &[AnalysisSpec]) -> Emitted {
-    let mut emitted = emit_inner(netlist);
+    emit_with(netlist, "", analyses)
+}
+
+/// Like [`emit`], with the `.subckt` and `.model` blocks that parts name in
+/// their `Sim.Name`. A part whose model is not in `models` is treated as if
+/// it named none.
+pub fn emit_with(netlist: &Netlist, models: &str, analyses: &[AnalysisSpec]) -> Emitted {
+    let mut emitted = emit_inner(netlist, models);
     if !analyses.is_empty() {
         let control = emit_analyses(&emitted.sources, &emitted.diodes, analyses);
         emitted.text.push_str(&control);
@@ -138,7 +184,7 @@ pub fn emit(netlist: &Netlist, analyses: &[AnalysisSpec]) -> Emitted {
 }
 
 /// The circuit itself, without its `.end`.
-fn emit_inner(netlist: &Netlist) -> Emitted {
+fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
     let mut out = String::new();
     out.push_str(&format!(
         "* elecagent\n{}\n",
@@ -176,7 +222,52 @@ fn emit_inner(netlist: &Netlist) -> Emitted {
         }
     }
 
+    let defined = defined(models);
+    let mut modelled = Vec::new();
     for symbol in &netlist.symbols {
+        if let Some(model) = model_of(symbol, &defined) {
+            let reference = symbol_ref(symbol);
+            let mut connections = Vec::new();
+            let mut inner = Vec::new();
+            for (index, (number, _)) in model.pins.iter().enumerate() {
+                let pin = PinRef { symbol: symbol.uuid, number: number.clone() };
+                let net = net_of_pin(&pin, netlist);
+                let tag = plain(&format!("{reference}_{}", index + 1));
+                let node = match net {
+                    Some(net) => node_of(&net, &mut node_counter, &mut nodes),
+                    None => {
+                        // On its own, but not without any way to ground,
+                        // which ngspice cannot solve.
+                        out.push_str(&format!("Rnc_{tag} nc_{tag} 0 1e12\n"));
+                        format!("nc_{tag}")
+                    }
+                };
+                out.push_str(&format!("Vs_{tag} {node} in_{tag} 0\n"));
+                inner.push(format!("in_{tag}"));
+                connections.push((node, format!("Vs_{tag}")));
+            }
+            let (letter, bulk) = match model.device.as_str() {
+                "SUBCKT" => ('X', false),
+                "D" => ('D', false),
+                "NPN" | "PNP" => ('Q', false),
+                "NJF" | "PJF" => ('J', false),
+                "VDMOS" => ('M', false),
+                // Drain, gate, source and bulk.
+                _ => ('M', inner.len() == 3),
+            };
+            if bulk {
+                inner.push(inner[2].clone());
+            }
+            let reference_plain = plain(&reference);
+            let name = match reference_plain.starts_with(letter) && letter != 'X' {
+                true => reference_plain,
+                false => format!("{letter}{reference_plain}"),
+            };
+            out.push_str(&format!("{name} {} {}\n", inner.join(" "), model.name));
+            let one_current = letter != 'X' || connections.len() == 2;
+            modelled.push(Modelled { reference, one_current, connections });
+            continue;
+        }
         let Some(kind) = symbol_kind(symbol) else {
             continue; // passive without a recognised kind: handled below
         };
@@ -319,12 +410,17 @@ fn emit_inner(netlist: &Netlist) -> Emitted {
         out.push_str(".model DSCHOTTKY D (IS=1e-7 RS=0.1)\n");
     }
 
+    out.push_str(models);
+    if !models.is_empty() && !models.ends_with('\n') {
+        out.push('\n');
+    }
+
     let diodes = devices
         .iter()
         .filter(|device| device.model.is_some())
         .map(|device| (device.reference.clone(), format!("{}{}", device.prefix, device.name)))
         .collect();
-    Emitted { text: out, nodes, sources, diodes }
+    Emitted { text: out, nodes, sources, diodes, modelled }
 }
 
 /// A part's value as ngspice reads it: `1M` and `4k7` mean something else
@@ -336,8 +432,44 @@ fn spice_value(text: &str) -> String {
 
 /// The SPICE name of a supply's source: a net name may hold anything.
 fn source_name(net: &str) -> String {
-    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
-    format!("V_{}", net.chars().map(plain).collect::<String>())
+    format!("V_{}", plain(net))
+}
+
+/// A name with nothing in it that means something to ngspice.
+fn plain(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+/// The model a part names in the fields KiCad has for it.
+struct PartModel {
+    /// `SUBCKT`, or a device such as `NPN`.
+    device: String,
+    name: String,
+    /// Pin numbers and the model's connections, in the model's order.
+    pins: Vec<(String, String)>,
+}
+
+fn model_of(symbol: &SymbolInstance, defined: &BTreeSet<String>) -> Option<PartModel> {
+    let field = |name: &str| symbol.properties.iter().find(|p| p.name == name).map(|p| &p.value);
+    let name = field("Sim.Name").filter(|name| defined.contains(&name.to_lowercase()))?;
+    let pins = field("Sim.Pins")?.split_whitespace().filter_map(|pin| pin.split_once('='));
+    Some(PartModel {
+        device: field("Sim.Device")?.clone(),
+        name: name.clone(),
+        pins: pins.map(|(number, name)| (number.to_string(), name.to_string())).collect(),
+    })
+}
+
+/// The names of the models in `text`, in lower case.
+fn defined(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let first = words.next()?.to_lowercase();
+            [".subckt", ".model"].contains(&first.as_str()).then(|| words.next())?
+        })
+        .map(str::to_lowercase)
+        .collect()
 }
 
 /// The `.control` block for the requested analyses. `op` prints its values;
@@ -424,6 +556,10 @@ fn tran_sweep(params: &[(String, Vec<String>)]) -> (String, String) {
 /// `2.5m`, `1e-3`). Returns the value in base units.
 fn spice_num(s: &str) -> Result<f64, String> {
     let s = s.trim();
+    // `3e0` is a number too: its `e` is no unit.
+    if let Ok(number) = s.parse::<f64>() {
+        return Ok(number);
+    }
     let split = s.find(|c: char| c.is_alphabetic()).unwrap_or(s.len());
     let (num, suffix) = (&s[..split], &s[split..]);
     let base: f64 = num.parse().map_err(|e| format!("{e}"))?;
@@ -543,9 +679,16 @@ fn symbol_kind(symbol: &SymbolInstance) -> Option<SymbolInstanceKind> {
 /// The parts of a circuit that have no model, by reference: a simulation
 /// goes on as if they were not there. Connectors have nothing to simulate.
 pub fn not_simulated(netlist: &Netlist) -> Vec<String> {
+    not_simulated_with(netlist, "")
+}
+
+/// Like [`not_simulated`], when there are `models`.
+pub fn not_simulated_with(netlist: &Netlist, models: &str) -> Vec<String> {
+    let defined = defined(models);
     let left_out = |symbol: &&SymbolInstance| {
         let id = symbol.lib_id.rsplit(':').next().unwrap_or_default();
         symbol_kind(symbol).is_none()
+            && model_of(symbol, &defined).is_none()
             && !["GND", "PWR_FLAG"].contains(&id)
             && !id.starts_with("Conn_")
     };
@@ -754,12 +897,25 @@ mod tests {
         assert_eq!((spice_num(&step).is_ok() || step.contains('e'), stop.as_str()), (true, "2m"));
         assert!((step.parse::<f64>().unwrap() - 2e-6).abs() < 1e-12);
         assert_eq!(sweep(&[]).1, "1m");
+        // As the language writes 3 s: a thousand steps, not three million.
+        assert_eq!(sweep(&[("t", &["3e0"])]), ("3e-3".into(), "3e0".into()));
+        assert_eq!(sweep(&[("t", &["2.5e-3"])]).0, "2.5e-6");
     }
 
     #[test]
     fn a_sweep_of_two_frequencies_is_from_one_to_the_other() {
         let params = [("t".to_string(), vec!["10Hz".to_string(), "10kHz".to_string()])];
         assert_eq!(dec_sweep(&params, 10.0, 1.0, 1e6), ("10".into(), "10".into(), "10000".into()));
+    }
+
+    #[test]
+    fn a_sweep_takes_numbers_as_the_language_writes_them() {
+        let params = |values: [&str; 3]| [("t".to_string(), values.map(String::from).to_vec())];
+        let ac = dec_sweep(&params(["2e1", "1e1", "1e4"]), 10.0, 1.0, 1e6);
+        assert_eq!(ac, ("20".into(), "10".into(), "10000".into()));
+        let dc = sweep3(&params(["-1e0", "3.3e0", "1e-1"]), 0.0, 5.0, 0.1);
+        assert_eq!(dc, ("-1".into(), "3.3".into(), "0.1".into()));
+        assert_eq!((spice_num("1meg"), spice_num("10kHz"), spice_num("2E3")), (Ok(1e6), Ok(1e4), Ok(2e3)));
     }
 
     #[test]
@@ -780,6 +936,62 @@ mod tests {
             line.split(' ').next_back().unwrap().to_string()
         };
         assert_eq!((value("R1"), value("R2")), ("1e6".into(), "4.7e3".into()));
+    }
+
+    /// Gives a part the fields that name its model.
+    fn with_model(symbol: &mut SymbolInstance, device: &str, name: &str, pins: &str) {
+        for (field, value) in [("Sim.Device", device), ("Sim.Name", name), ("Sim.Pins", pins)] {
+            symbol.properties.push(elec_core::schematic::Property {
+                name: field.into(),
+                value: value.into(),
+                hidden: true,
+            });
+        }
+    }
+
+    #[test]
+    fn a_part_with_a_model_becomes_what_the_model_is() {
+        let models = ".subckt buf in out sense\nR1 in out 1\n.ends\n.MODEL N1 NMOS(VTO=2)\n";
+        let mut netlist = divider();
+        netlist.symbols[1].lib_id = "elec-part:buf".into();
+        netlist.symbols[1].properties[0].value = "U2".into();
+        with_model(&mut netlist.symbols[1], "SUBCKT", "buf", "2=in 1=out 5=sense");
+        let emitted = emit_with(&netlist, models, &[]);
+        let line = emitted.text.lines().find(|line| line.starts_with('X')).expect("an instance");
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!((words[0], words[4]), ("XU2", "buf"), "{}", emitted.text);
+        // Each connection is reached through a source that measures it.
+        let node = |inner: &str| {
+            let to = |line: &&str| line.starts_with("Vs_") && line.split(' ').nth(2) == Some(inner);
+            emitted.text.lines().find(to).unwrap().split(' ').nth(1).unwrap().to_string()
+        };
+        assert_eq!(node(words[1]), emitted.nodes["n2"]);
+        assert_eq!(node(words[2]), emitted.nodes["n1"]);
+        // A pin that is on no net is alone, not on ground.
+        assert!(![emitted.nodes["n1"].as_str(), "0"].contains(&node(words[3]).as_str()));
+        assert!(emitted.text.contains(models.trim()), "{}", emitted.text);
+        assert_eq!(not_simulated_with(&netlist, models), Vec::<String>::new());
+        assert_eq!(not_simulated(&netlist), ["U2"], "the model has to be there");
+
+        // A MOSFET without a pin for its bulk has it at its source.
+        let mut netlist = divider();
+        with_model(&mut netlist.symbols[1], "NMOS", "N1", "1=D 2=G 2=S");
+        let text = emit_with(&netlist, models, &[]).text;
+        let line = text.lines().find(|line| line.starts_with("MR2 ")).expect("a MOSFET");
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!((words[3], words[5]), (words[4], "N1"), "{line}");
+    }
+
+    #[test]
+    fn a_modelled_parts_power_is_what_flows_into_it() {
+        let mut netlist = divider();
+        with_model(&mut netlist.symbols[1], "SUBCKT", "x", "1=a 2=b");
+        let emitted = emit_with(&netlist, ".subckt x a b\nR1 a b 1k\n.ends\n", &[]);
+        let (n1, n2) = (&emitted.nodes["n1"], &emitted.nodes["n2"]);
+        let said = format!("{n1} = 5.0\n{n2} = 2.0\nvs_r2_1#branch = 3e-3\nvs_r2_2#branch = -3e-3\n");
+        let point = emitted.op_point(&said);
+        assert!((point.powers["R2"] - 9e-3).abs() < 1e-12, "{point:?}");
+        assert!((point.currents["R2"] - 3e-3).abs() < 1e-12);
     }
 
     #[test]

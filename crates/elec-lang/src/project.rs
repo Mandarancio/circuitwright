@@ -9,13 +9,16 @@
 //! files. An import by name (`as filters`, `lowpass from …`) becomes an
 //! [`Item::Module`] with the file's items in a scope of their own.
 //!
+//! A file of SPICE models becomes an [`Item::Models`] with its text.
+//!
 //! Spans tell the file they are in, as an index into
 //! [`ProjectFiles::files`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::ast::{Document, Import, ImportNames, Item, Module};
+use crate::ast::{Document, Import, ImportNames, Item, ModelFile, Module, is_model_file};
 use crate::diagnostic::Diagnostic;
 use crate::parser::parse_file;
 use crate::span::{Span, span_text};
@@ -58,6 +61,7 @@ pub fn resolve_with(
         unsaved,
         project: ProjectFiles::default(),
         parsed: HashMap::new(),
+        models: HashMap::new(),
         stack: Vec::new(),
     };
     let items = match state.read(entry) {
@@ -77,6 +81,8 @@ struct State<'a> {
     project: ProjectFiles,
     /// The files parsed, by canonical path: their number and their items.
     parsed: HashMap<PathBuf, (u32, Vec<Item>)>,
+    /// The texts of the model files read, by canonical path.
+    models: HashMap<PathBuf, Arc<str>>,
     /// The files being resolved, each imported by the one before.
     stack: Vec<u32>,
 }
@@ -106,6 +112,28 @@ impl State<'_> {
         Ok(file)
     }
 
+    /// The text of a file of models, which may be older than Unicode.
+    fn read_models(&mut self, path: &Path) -> Result<Arc<str>, String> {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(text) = self.models.get(&canonical) {
+            return Ok(text.clone());
+        }
+        let decode = |bytes: Vec<u8>| {
+            String::from_utf8(bytes)
+                .unwrap_or_else(|error| error.as_bytes().iter().map(|b| char::from(*b)).collect())
+        };
+        let text = match (self.unsaved)(path) {
+            Some(text) => Ok(text),
+            None => std::fs::read(path).map(decode),
+        };
+        self.project.files.push(path.to_path_buf());
+        self.project.texts.push(text.as_ref().cloned().unwrap_or_default());
+        let text = text.map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let text: Arc<str> = text.into();
+        self.models.insert(canonical, text.clone());
+        Ok(text)
+    }
+
     /// The items of a file with its imports in their places. `seen` are
     /// the files that already are on the same sheet.
     fn sheet(&mut self, file: File, path: &Path, seen: &mut HashSet<u32>) -> Vec<Item> {
@@ -116,6 +144,11 @@ impl State<'_> {
         for item in items {
             match item {
                 Item::Import(import) => sheet.extend(self.import(import, path, seen)),
+                Item::Circuit(mut circuit) => {
+                    let body = self.sheet((number, circuit.body), path, &mut HashSet::new());
+                    circuit.body = body;
+                    sheet.push(Item::Circuit(circuit));
+                }
                 other => sheet.push(other),
             }
         }
@@ -126,6 +159,22 @@ impl State<'_> {
     fn import(&mut self, import: Import, from: &Path, seen: &mut HashSet<u32>) -> Vec<Item> {
         let path = resolve_path(&import.path, from, self.root);
         let quoted = self.quoted(&import);
+        if is_model_file(&import.path) {
+            if import.names != ImportNames::All {
+                let message = "a file of models is imported as it is: its parts are found by name";
+                self.error(import.span, message.into());
+                return Vec::new();
+            }
+            return match self.read_models(&path) {
+                Ok(text) => {
+                    vec![Item::Models(ModelFile { path: import.path, text, span: quoted })]
+                }
+                Err(message) => {
+                    self.error(quoted, message);
+                    Vec::new()
+                }
+            };
+        }
         let file = match self.read(&path) {
             Ok(file) => file,
             Err(message) => {

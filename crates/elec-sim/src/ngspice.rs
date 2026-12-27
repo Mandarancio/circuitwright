@@ -22,8 +22,15 @@ pub struct SimResult {
 /// The netlist is written as `circuit.cir` in `workdir`, where the files
 /// its analyses write land too. The binary is
 /// resolved from `exe` (absolute or on PATH), falling back to the usual
-/// install locations.
-pub fn run(netlist: &str, workdir: &Path, exe: &str, _timeout_secs: u64) -> SimResult {
+/// install locations. `vendor` is for models in the dialects of PSpice and
+/// LTspice, in which most makers publish theirs.
+pub fn run(
+    netlist: &str,
+    workdir: &Path,
+    exe: &str,
+    _timeout_secs: u64,
+    vendor: bool,
+) -> SimResult {
     if let Err(e) = std::fs::create_dir_all(workdir) {
         return failed(&format!("cannot create workdir: {e}"));
     }
@@ -33,7 +40,9 @@ pub fn run(netlist: &str, workdir: &Path, exe: &str, _timeout_secs: u64) -> SimR
     }
 
     let resolved = resolve(exe);
+    let dialect: &[&str] = if vendor { &["-D", "ngbehavior=ltpsa"] } else { &[] };
     let output = Command::new(&resolved)
+        .args(dialect)
         .arg("-b")
         .arg(&net_path)
         .current_dir(workdir)
@@ -126,7 +135,7 @@ mod tests {
     fn missing_exe_reports_failure() {
         let dir = std::env::temp_dir().join("elec-sim-test-missing");
         let _ = std::fs::remove_dir_all(&dir);
-        let result = run("* test\n.end\n", &dir, "definitely-not-ngspice-xyz", 5);
+        let result = run("* test\n.end\n", &dir, "definitely-not-ngspice-xyz", 5, false);
         assert!(!result.ok);
         assert!(result.error.is_some());
         let _ = std::fs::remove_dir_all(&dir);

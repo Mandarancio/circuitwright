@@ -94,23 +94,29 @@ impl SimState {
 fn run_all(lowered: &elec_doc::Lowered, analyses: &[Analysis], ngspice_exe: &str) -> Run {
     let schematic = &lowered.schematic;
     let library = lowered.library.as_slice();
-    let plot = (!analyses.is_empty()).then(|| run(schematic, library, analyses, ngspice_exe));
+    let models = lowered.models.as_str();
+    let mut reason = None;
+    let plot = (!analyses.is_empty()).then(|| run(schematic, library, models, analyses, ngspice_exe));
     // An `op` among the analyses has printed the operating point already.
     let op = plot
         .as_ref()
         .map(|plot| plot.op.clone())
         .filter(|op| !op.voltages.is_empty())
-        .or_else(|| run_op(schematic, library, ngspice_exe).0);
+        .or_else(|| {
+            let (op, result) = run_op(schematic, library, models, ngspice_exe);
+            reason = result.error;
+            op
+        });
     let error = match (&plot, &op) {
         (Some(plot), _) if plot.result.error.is_some() => plot.result.error.clone(),
-        (_, None) => Some(format!("{ngspice_exe} gave no operating point")),
+        (_, None) => reason.or_else(|| Some(format!("{ngspice_exe} gave no operating point"))),
         _ => None,
     };
     Run {
         thermal: op
             .as_ref()
             .map(|op| thermal::report(schematic, library, op, thermal::AMBIENT_C)),
-        skipped: spice::not_simulated(&elec_netlist::resolve(schematic, library)),
+        skipped: spice::not_simulated_with(&elec_netlist::resolve(schematic, library), models),
         outcomes: elec_doc::tests::run(lowered, op.as_ref()),
         plot,
         error,
@@ -202,14 +208,15 @@ fn param_values(param: &AnalysisParam) -> Vec<String> {
 /// ngspice said, and the curves of each analysis.
 fn simulate(
     netlist: &elec_netlist::Netlist,
+    models: &str,
     specs: &[spice::AnalysisSpec],
     ngspice_exe: &str,
 ) -> (spice::Emitted, ngspice::SimResult, Vec<Series>) {
-    let emitted = spice::emit(netlist, specs);
+    let emitted = spice::emit_with(netlist, models, specs);
     // A directory of its own: neither another window's run nor the files of
     // the last one may be taken for this one's.
     let workdir = std::env::temp_dir().join(format!("elecagent-sim-{}", uuid::Uuid::new_v4()));
-    let mut result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30);
+    let mut result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30, !models.is_empty());
     let mut curves = Vec::new();
     for (index, spec) in specs.iter().enumerate() {
         let path = workdir.join(spice::raw_name(index));
@@ -224,12 +231,22 @@ fn simulate(
     let _ = std::fs::remove_dir_all(&workdir);
     // ngspice ends well even when an analysis failed.
     let wanted = specs.iter().any(|spec| spec.kind != "op");
-    if wanted && curves.is_empty() && result.error.is_none() {
+    let nothing = match wanted {
+        true => curves.is_empty(),
+        false => emitted.op_point(&result.stdout).voltages.is_empty(),
+    };
+    // An exit code alone says little.
+    let vague = result.error.is_none() || !result.ok;
+    if nothing && vague {
         let said = result.stderr.lines().chain(result.stdout.lines());
-        let reason = said.into_iter().find(|line| line.to_lowercase().contains("error"));
-        result.error = Some(match reason {
-            Some(reason) => format!("ngspice: {}", reason.trim()),
-            None => "none of the analyses gave a result".into(),
+        let is_error = |line: &str| line.to_lowercase().contains("error");
+        let lines: Vec<&str> = said.map(str::trim).filter(|line| !line.is_empty()).collect();
+        let reason = lines.iter().position(|line| is_error(line));
+        result.error = Some(match (reason, result.error.take()) {
+            // What it is about may be in the lines after it.
+            (Some(at), _) => format!("ngspice: {}", lines[at..lines.len().min(at + 4)].join("\n")),
+            (None, Some(error)) => error,
+            (None, None) => "none of the analyses gave a result".into(),
         });
     }
     (emitted, result, curves)
@@ -256,12 +273,13 @@ fn net_label(netlist: &elec_netlist::Netlist, name: &str) -> String {
 pub fn run(
     schematic: &elec_core::schematic::Schematic,
     library: &[elec_kicad::sch::LibSymbol],
+    models: &str,
     analyses: &[Analysis],
     ngspice_exe: &str,
 ) -> Plot {
     let specs: Vec<spice::AnalysisSpec> = analyses.iter().map(analysis_to_spec).collect();
     let netlist = elec_netlist::resolve(schematic, library);
-    let (emitted, result, curves) = simulate(&netlist, &specs, ngspice_exe);
+    let (emitted, result, curves) = simulate(&netlist, models, &specs, ngspice_exe);
     let op = emitted.op_point(&result.stdout);
 
     let mut series = Vec::new();
@@ -291,17 +309,18 @@ pub fn run(
     Plot { series, op, result, cursor: None }
 }
 
-/// The operating point of `schematic`, and all ngspice said.
+/// The operating point of `schematic`, and the run it is from.
 pub fn run_op(
     schematic: &elec_core::schematic::Schematic,
     library: &[elec_kicad::sch::LibSymbol],
+    models: &str,
     ngspice_exe: &str,
-) -> (Option<OpPoint>, String) {
+) -> (Option<OpPoint>, ngspice::SimResult) {
     let netlist = elec_netlist::resolve(schematic, library);
     let specs = [spice::AnalysisSpec::new("op")];
-    let (emitted, result, _) = simulate(&netlist, &specs, ngspice_exe);
+    let (emitted, result, _) = simulate(&netlist, models, &specs, ngspice_exe);
     let point = emitted.op_point(&result.stdout);
-    ((!point.voltages.is_empty()).then_some(point), result.stdout)
+    ((!point.voltages.is_empty()).then_some(point), result)
 }
 
 /// The curves' colours, in turn.
@@ -653,7 +672,7 @@ mod tests {
         let (doc, diags, _) = elec_lang::parse(text);
         assert!(diags.is_empty(), "fixture must parse: {diags:?}");
         let lowered = elec_doc::lower(&doc).expect("must lower");
-        let plot = run(&lowered.schematic, &lowered.library, &analyses_of(&doc), "ngspice-47");
+        let plot = run(&lowered.schematic, &lowered.library, "", &analyses_of(&doc), "ngspice-47");
         assert!(plot.result.ok, "divider must simulate: {:?}", plot.result.error);
         let mid = plot
             .series

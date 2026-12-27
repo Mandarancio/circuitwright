@@ -19,11 +19,27 @@ const TOP_COPPER: egui::Color32 = egui::Color32::from_rgb(255, 96, 96);
 /// The bottom copper layer's ink.
 const BOTTOM_COPPER: egui::Color32 = egui::Color32::from_rgb(96, 160, 255);
 
-/// The zone fill: the layer's copper at low alpha.
-fn zone_fill(layer: Layer) -> egui::Color32 {
+/// The inks of the layers inside the board, over again after the last.
+const INNER_COPPER: [egui::Color32; 4] = [
+    egui::Color32::from_rgb(112, 204, 128),
+    egui::Color32::from_rgb(226, 148, 74),
+    egui::Color32::from_rgb(88, 206, 206),
+    egui::Color32::from_rgb(222, 116, 190),
+];
+
+/// The copper of a plane: see-through, so that tracks and the layers under
+/// it stay in sight.
+pub fn plane_ink(layer: Layer, on_top: bool) -> egui::Color32 {
+    let [r, g, b, _] = solid(layer).to_array();
+    egui::Color32::from_rgba_unmultiplied(r, g, b, if on_top { 84 } else { 20 })
+}
+
+/// What a layer is called in the window.
+pub fn layer_label(layer: Layer) -> String {
     match layer {
-        Layer::Fcu => egui::Color32::from_rgba_unmultiplied(255, 96, 96, 40),
-        Layer::Bcu => egui::Color32::from_rgba_unmultiplied(96, 160, 255, 40),
+        Layer::Fcu => "Top".into(),
+        Layer::Inner(number) => format!("Inner {number}"),
+        Layer::Bcu => "Bottom".into(),
     }
 }
 
@@ -49,7 +65,7 @@ const LABEL_FLOOR: f32 = 6.0;
 /// What the PCB view shows.
 pub struct Scene<'a> {
     pub board: &'a Board,
-    /// The copper layer on top; the other is dimmed.
+    /// The copper layer on top; the others are dimmed.
     pub layer: Layer,
     /// The connections the copper has not made yet.
     pub rats: &'a [elec_pcb::Rat],
@@ -66,7 +82,10 @@ pub struct Scene<'a> {
 
 /// The board material around the parts of a board without an outline of
 /// its own, in millimetres.
-pub(crate) const BODY_MARGIN: f64 = 2.0;
+const BODY_MARGIN: f64 = 2.0;
+
+/// The board material around tracks and planes.
+const EDGE_MARGIN: f64 = 0.5;
 
 /// The grid of the board, in millimetres.
 const GRID: f64 = 1.0;
@@ -80,14 +99,7 @@ pub fn show(
     nav: &mut Nav,
 ) -> Option<Option<String>> {
     let (board, layer) = (scene.board, scene.layer);
-    let parts = board_bounds(board);
-    let mut bounds = parts;
-    if scene.body && !parts.is_empty() {
-        bounds.min.x.0 -= BODY_MARGIN;
-        bounds.min.y.0 -= BODY_MARGIN;
-        bounds.max.x.0 += BODY_MARGIN;
-        bounds.max.y.0 += BODY_MARGIN;
-    }
+    let bounds = if scene.body { board_body(board) } else { board_bounds(board) };
     let response = nav.interact(ui, rect, bounds);
     let painter = ui.painter().with_clip_rect(rect);
     nav.paint_grid(&painter, rect, GRID);
@@ -116,26 +128,36 @@ pub fn show(
             .map(|f| f.reference.clone())
     });
 
-    // The far side first, then the near one over it.
+    // The farthest first, and the chosen one over all.
     let order = |on: Layer| if on == layer { solid(on) } else { dim(on) };
-    let far = if layer == Layer::Fcu { Layer::Bcu } else { Layer::Fcu };
-    for side in [far, layer] {
-        for zone in &board.zones {
-            let zone_layer = match zone.layer {
-                elec_pcb::ZoneLayer::Fcu => Layer::Fcu,
-                elec_pcb::ZoneLayer::Bcu => Layer::Bcu,
-            };
-            if zone_layer != side || zone.polygon.len() < 3 {
-                continue;
+    let mut layers = board.copper();
+    if layer <= Layer::Fcu {
+        layers.reverse();
+    }
+    layers.retain(|other| *other != layer);
+    layers.push(layer);
+    let fills = fills(ui.ctx(), board);
+    for side in layers {
+        for (number, zone) in board.zones.iter().enumerate().filter(|(_, zone)| zone.layer == side) {
+            let ink = plane_ink(side, side == layer);
+            let mut mesh = egui::Mesh::default();
+            for strip in &fills[number].0 {
+                let first = mesh.vertices.len() as u32;
+                strip.iter().for_each(|corner| mesh.colored_vertex(at(*corner), ink));
+                mesh.add_triangle(first, first + 1, first + 2);
+                mesh.add_triangle(first, first + 2, first + 3);
             }
-            // An outline as well as a tint: egui fills a hollow shape wrong.
-            let points: Vec<egui::Pos2> = zone.polygon.iter().map(|p| at(*p)).collect();
-            painter.add(PathShape {
-                points,
-                closed: true,
-                fill: zone_fill(side).gamma_multiply(if side == layer { 1.0 } else { 0.4 }),
-                stroke: egui::Stroke::new(1.0, order(side)).into(),
-            });
+            painter.add(mesh);
+            let stroke = egui::Stroke::new(1.0, order(side).gamma_multiply(0.6));
+            if zone.fill.is_empty() {
+                // There is no copper yet, but this is where it goes.
+                let points = zone.polygon.iter().map(|corner| at(*corner)).collect();
+                painter.add(PathShape::closed_line(points, stroke));
+            } else if side == layer {
+                for [a, b] in &fills[number].1 {
+                    painter.line_segment([at(*a), at(*b)], stroke);
+                }
+            }
         }
         for segment in board.segments.iter().filter(|segment| segment.layer == side) {
             let width = mm(segment.width).max(LINE_FLOOR);
@@ -164,7 +186,10 @@ pub fn show(
             painter.rect_filled(body, 2.0, fill);
         }
         for pad in &footprint.pads {
-            let ink = if pad.layers.contains(&layer) { solid(layer) } else { dim(far) };
+            let ink = match pad.layers.contains(&layer) {
+                true => solid(layer),
+                false => dim(pad.layers.first().copied().unwrap_or_default()),
+            };
             draw_pad(&painter, at(footprint.pad_centre(pad)), mm, pad, ink);
         }
         let picked = scene.selected == Some(footprint.reference.as_str());
@@ -201,7 +226,7 @@ pub fn show(
         }
     }
     for via in &board.vias {
-        let ink = if via.layers.contains(&layer) { VIA } else { dim(far) };
+        let ink = if via.on(layer) { VIA } else { dim(Layer::Bcu) };
         painter.circle_filled(at(via.at), (mm(via.size) / 2.0).max(LINE_FLOOR), ink);
         if via.drill > 0.0 {
             painter.circle_filled(at(via.at), mm(via.drill) / 2.0, DRILL);
@@ -211,6 +236,35 @@ pub fn show(
         painter.line_segment([at(rat.a), at(rat.b)], egui::Stroke::new(1.0, RATS));
     }
     clicked
+}
+
+/// The copper of each zone in strips, and its rim.
+type Fills = Vec<(Vec<[[f64; 2]; 4]>, Vec<[[f64; 2]; 2]>)>;
+
+/// The fills of the board's zones in pieces to draw, kept from one frame to
+/// the next.
+fn fills(ctx: &egui::Context, board: &Board) -> std::sync::Arc<Fills> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for zone in &board.zones {
+        zone.fill.len().hash(&mut hasher);
+        for corner in zone.fill.iter().flatten() {
+            corner.map(f64::to_bits).hash(&mut hasher);
+        }
+    }
+    let (key, id) = (hasher.finish(), egui::Id::new("fills of the board"));
+    type Kept = (u64, std::sync::Arc<Fills>);
+    if let Some((_, fills)) = ctx.data(|data| data.get_temp::<Kept>(id)).filter(|kept| kept.0 == key) {
+        return fills;
+    }
+    let pieces = |zone: &elec_pcb::Zone| {
+        let strips = zone.fill.iter().flat_map(|polygon| elec_pcb::plane::strips(polygon));
+        let rim = zone.fill.iter().flat_map(|polygon| elec_pcb::plane::rim(polygon));
+        (strips.collect(), rim.collect())
+    };
+    let fills = std::sync::Arc::new(board.zones.iter().map(pieces).collect::<Fills>());
+    ctx.data_mut(|data| data.insert_temp(id, (key, fills.clone())));
+    fills
 }
 
 /// Draws one pad at `centre`, as its shape and turned as it is, with its
@@ -262,6 +316,26 @@ fn footprint_body(footprint: &elec_pcb::Footprint) -> Bounds {
     bounds
 }
 
+/// The board material a board without an outline gets: around its parts, and
+/// a little around copper that goes further. The router stays within the
+/// first, so routing does not change it.
+pub(crate) fn board_body(board: &Board) -> Bounds {
+    let mut body = Bounds::EMPTY;
+    let parts = Board { footprints: board.footprints.clone(), ..Board::default() };
+    for (around, margin) in [(&parts, BODY_MARGIN), (board, EDGE_MARGIN)] {
+        let around = board_bounds(around);
+        if !around.is_empty() {
+            let by = |at: Point, by: f64| Point {
+                x: Millimetres(at.x.0 + by),
+                y: Millimetres(at.y.0 + by),
+            };
+            body.extend(by(around.min, -margin));
+            body.extend(by(around.max, margin));
+        }
+    }
+    body
+}
+
 /// The board's bounding box: every footprint, track, via and zone corner.
 pub(crate) fn board_bounds(board: &Board) -> Bounds {
     let mut bounds = Bounds::EMPTY;
@@ -303,6 +377,9 @@ pub(crate) fn board_bounds(board: &Board) -> Bounds {
 fn solid(layer: Layer) -> egui::Color32 {
     match layer {
         Layer::Fcu => TOP_COPPER,
+        Layer::Inner(number) => {
+            INNER_COPPER[(usize::from(number) + INNER_COPPER.len() - 1) % INNER_COPPER.len()]
+        }
         Layer::Bcu => BOTTOM_COPPER,
     }
 }
@@ -310,8 +387,7 @@ fn solid(layer: Layer) -> egui::Color32 {
 /// The dimmed copper ink of a layer: the same hue, much darker, so the
 /// other layer reads as under it.
 fn dim(layer: Layer) -> egui::Color32 {
-    match layer {
-        Layer::Fcu => egui::Color32::from_rgb(90, 34, 34),
-        Layer::Bcu => egui::Color32::from_rgb(34, 56, 90),
-    }
+    let [r, g, b, _] = solid(layer).to_array();
+    let dark = |value: u8| (f32::from(value) * 0.36) as u8;
+    egui::Color32::from_rgb(dark(r), dark(g), dark(b))
 }

@@ -195,6 +195,9 @@ impl Desk {
         if self.workbench.sim.poll() {
             next = Some(Duration::from_millis(30));
         }
+        if self.workbench.poll_routing() {
+            next = Some(Duration::from_millis(30));
+        }
         if let Some(export) = &self.export {
             match export.try_recv() {
                 Ok(message) => {
@@ -382,6 +385,10 @@ impl Desk {
     }
 
     fn export_gerbers(&mut self) {
+        if self.workbench.routing() {
+            self.workbench.message = Some("The board is still being routed".into());
+            return;
+        }
         let (Some(board), Some(dir)) = (&self.workbench.pcb.board, self.export_path("-gerbers"))
         else {
             self.workbench.message = Some("There is no board to export".into());

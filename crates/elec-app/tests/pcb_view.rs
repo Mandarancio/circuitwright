@@ -98,7 +98,7 @@ fn demo_board_renders_with_ratsnest_and_thermal_overlay() {
     let schematic = elec_doc::lower(&doc).expect("demo lowers").schematic;
     let op = elec_thermal::OpPoint {
         voltages: [("vcc".into(), 5.0), ("n1".into(), 3.33333)].into(),
-        currents: Default::default(),
+        ..Default::default()
     };
     let report = elec_thermal::report(&schematic, &elec_kicad::seed_symbols::prefixed_symbols(), &op, elec_thermal::AMBIENT_C);
     assert!(!report.parts.is_empty());
@@ -166,4 +166,68 @@ fn layer_toggle_draws_the_opposite_layer_dimmed() {
         }
     }
     assert!(count > 0, "back-side render draws");
+}
+
+/// The area drawn in `ink`, in square points.
+fn drawn_in(board: &elec_pcb::Board, layer: elec_pcb::Layer, ink: egui::Color32) -> (f64, f64) {
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.0);
+    let mut nav = elec_app::nav::Nav::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+        ..Default::default()
+    };
+    let mut frame = || {
+        ctx.run(input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                let scene = elec_app::pcb::Scene {
+                    board,
+                    layer,
+                    rats: &[],
+                    thermal: None,
+                    selected: None,
+                    body: true,
+                };
+                elec_app::pcb::show(ui, rect, &scene, &mut nav);
+            });
+        })
+    };
+    frame();
+    let output = frame();
+    let mut area = 0.0;
+    for primitive in ctx.tessellate(output.shapes, output.pixels_per_point) {
+        let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else { continue };
+        for corners in mesh.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| mesh.vertices[corners[i] as usize]);
+            if a.color == ink {
+                let (u, v) = (b.pos - a.pos, c.pos - a.pos);
+                area += f64::from((u.x * v.y - u.y * v.x).abs()) / 2.0;
+            }
+        }
+    }
+    let scale = f64::from(nav.scale());
+    (area, scale * scale)
+}
+
+#[test]
+fn a_plane_is_drawn_with_its_holes_on_the_layer_it_is_on() {
+    use elec_pcb::Layer;
+    let code = "VCC = 5V\nJ1, J2 = connector 2\nVCC -- J1.1\nGND -- J1.2\nVCC -- J2.1\n\
+                GND -- J2.2\nboard {\nlayers 4\nplane GND\nplace J1 at 5, 5\nplace J2 at 25, 9\n}\n";
+    let (document, problems, _) = elec_lang::parse(code);
+    assert!(problems.is_empty(), "{problems:?}");
+    let board = elec_doc::lower(&document).unwrap().board.unwrap();
+    let copper: f64 = board.zones[0]
+        .fill
+        .iter()
+        .flat_map(|polygon| elec_pcb::plane::strips(polygon))
+        .map(|[a, b, c, d]| ((b[0] - a[0]) + (c[0] - d[0])) / 2.0 * (d[1] - a[1]))
+        .sum();
+    assert!(copper > 50.0, "{copper}");
+    let layer = Layer::Inner(1);
+    let (area, scale) = drawn_in(&board, layer, elec_app::pcb::plane_ink(layer, true));
+    assert!((area / scale / copper - 1.0).abs() < 0.01, "{} {copper}", area / scale);
+    let (area, _) = drawn_in(&board, Layer::Fcu, elec_app::pcb::plane_ink(layer, true));
+    assert_eq!(area, 0.0, "only dimmed from the top");
 }

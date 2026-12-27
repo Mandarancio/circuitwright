@@ -52,7 +52,7 @@ pub fn export_gerbers(
     std::fs::write(&board_path, board_text).map_err(GerberError::Io)?;
 
     let output = Command::new("kicad-cli")
-        .args(["pcb", "export", "gerbers", "--layers", "F.Cu,B.Cu", "-o"])
+        .args(["pcb", "export", "gerbers", "--layers", &copper_layers(board_text), "-o"])
         .arg(output_dir)
         .arg(&board_path)
         .output()
@@ -76,7 +76,7 @@ pub fn export_gerbers(
                 matches!(
                     e.to_ascii_lowercase().as_str(),
                     "gbr" | "gtl" | "gbl" | "gtp" | "gbp" | "gta" | "gba" | "gml" | "gm1"
-                )
+                ) || is_inner(e)
             })
     };
     let mut files: Vec<PathBuf> = std::fs::read_dir(output_dir)
@@ -88,9 +88,34 @@ pub fn export_gerbers(
     Ok(files)
 }
 
+/// Whether an extension is that of an inner copper layer: `g1`, `g2`, …
+fn is_inner(extension: &str) -> bool {
+    let number = extension.strip_prefix(['g', 'G']);
+    number.is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// The copper layers in a board's table of layers, as the CLI takes them.
+fn copper_layers(board_text: &str) -> String {
+    let table = board_text.split_once("(layers").map_or("", |(_, rest)| rest);
+    let table = table.split_once("Edge.Cuts").map_or(table, |(table, _)| table);
+    let inner = (1..=30).map(|number| format!("In{number}.Cu"));
+    let inner = inner.filter(|name| table.contains(&format!("\"{name}\"")));
+    let names = std::iter::once("F.Cu".to_string()).chain(inner).chain(["B.Cu".to_string()]);
+    names.collect::<Vec<_>>().join(",")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inner_layers_are_plotted_too() {
+        let board = r#"(kicad_pcb (layers (0 "F.Cu" signal) (4 "In1.Cu" signal)
+            (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)))"#;
+        assert_eq!(copper_layers(board), "F.Cu,In1.Cu,In2.Cu,B.Cu");
+        assert_eq!(copper_layers("(kicad_pcb)"), "F.Cu,B.Cu");
+        assert!(is_inner("g1") && is_inner("g12") && !is_inner("gbr") && !is_inner("g"));
+    }
 
     /// The error text for a missing binary names kicad-cli and the fix.
     #[test]

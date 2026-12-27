@@ -167,21 +167,12 @@ fn export(source: &Source, scratch: &Path) -> Result<Vec<u8>, String> {
         }
         Source::Board(board) => board,
     };
-    let bounds = crate::pcb::board_bounds(board);
-    if bounds.is_empty() {
+    let body = crate::pcb::board_body(board);
+    if body.is_empty() {
         return Err("The board has no parts placed yet.".into());
     }
-    let text = elec_pcb::write_board_outlined(
-        board,
-        [
-            bounds.min.x.0 - crate::pcb::BODY_MARGIN,
-            bounds.min.y.0 - crate::pcb::BODY_MARGIN,
-        ],
-        [
-            bounds.max.x.0 + crate::pcb::BODY_MARGIN,
-            bounds.max.y.0 + crate::pcb::BODY_MARGIN,
-        ],
-    );
+    let (min, max) = ([body.min.x.0, body.min.y.0], [body.max.x.0, body.max.y.0]);
+    let text = elec_pcb::write_board_outlined(board, min, max);
     // A directory of its own: KiCad leaves files next to a board it reads.
     let dir = scratch.join(format!("elecagent-3d-{}", uuid::Uuid::new_v4()));
     let path = dir.join("board.kicad_pcb");

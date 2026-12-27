@@ -15,6 +15,7 @@ pub mod autosave;
 pub mod canvas;
 pub mod desk;
 pub mod drawing;
+mod routing;
 pub mod sim;
 pub mod key;
 pub mod keymap;

@@ -10,7 +10,7 @@
 use elec_kicad::sexpr::{self, Sexp};
 
 use crate::board::{
-    Board, Footprint, Layer, Net, Pad, PadShape, Segment, Via, Zone, ZoneLayer,
+    Board, Footprint, Layer, Net, Pad, PadShape, Segment, Via, Zone,
 };
 
 /// A load failure: the file is not a `.kicad_pcb`, or it cannot be parsed.
@@ -87,9 +87,12 @@ fn parse_board(items: &[Sexp]) -> Board {
                 }
             }
             "zone" => {
-                if let Some(zone) = parse_zone(fields) {
-                    board.zones.push(zone);
-                }
+                board.zones.extend(parse_zones(fields));
+            }
+            "layers" => {
+                let names = fields[1..].iter().filter_map(as_list).filter_map(|l| l.get(1));
+                board.layers = names.filter_map(as_string).filter_map(Layer::from_name).collect();
+                board.layers.sort();
             }
             "general" => {
                 if let Some(thickness) = parse_thickness(fields) {
@@ -336,39 +339,48 @@ fn parse_via(fields: &[Sexp]) -> Option<Via> {
     })
 }
 
-fn parse_zone(fields: &[Sexp]) -> Option<Zone> {
-    let mut net = 0usize;
-    let mut layer = ZoneLayer::Fcu;
-    let mut min_thickness = 0.0;
-    let mut polygon = Vec::new();
+/// A zone, one for each layer it is on.
+fn parse_zones(fields: &[Sexp]) -> Vec<Zone> {
+    let mut zone = Zone::default();
+    let mut layers = Vec::new();
+    let mut fills: Vec<(Layer, Vec<[f64; 2]>)> = Vec::new();
+    let layer_of = |fields: &[Sexp]| fields.get(1).and_then(as_string).and_then(Layer::from_name);
     for item in fields {
         let Some(inner) = as_list(item) else { continue };
-        let Some(name) = head(inner) else { continue };
-        match name {
-            "net" => {
-                net = inner.get(1).and_then(as_number).map(|v| v as usize).unwrap_or(0);
-            }
-            "layer" => {
-                if let Some(value) = inner.get(1).and_then(as_string) {
-                    layer = match value {
-                        "B.Cu" => ZoneLayer::Bcu,
-                        _ => ZoneLayer::Fcu,
-                    };
+        let number = |fields: &[Sexp]| fields.get(1).and_then(as_number).unwrap_or(0.0);
+        match head(inner) {
+            Some("net") => zone.net = number(inner) as usize,
+            Some("layer" | "layers") => {
+                for name in inner[1..].iter().filter_map(as_string) {
+                    match name {
+                        "F&B.Cu" => layers.extend([Layer::Fcu, Layer::Bcu]),
+                        name => layers.extend(Layer::from_name(name)),
+                    }
                 }
             }
-            "min_thickness" => {
-                min_thickness = inner.get(1).and_then(as_number).unwrap_or(0.0);
+            Some("min_thickness") => zone.min_thickness = number(inner),
+            Some("connect_pads") => {
+                let clearance = inner.iter().filter_map(as_list);
+                let clearance = clearance.filter(|field| head(field) == Some("clearance"));
+                zone.clearance = clearance.map(number).next().unwrap_or(0.0);
             }
-            "polygon" => {
-                polygon = parse_polygon(inner);
+            Some("polygon") => zone.polygon = parse_polygon(inner),
+            Some("filled_polygon") => {
+                let layer = inner.iter().filter_map(as_list);
+                let layer = layer.filter(|field| head(field) == Some("layer")).find_map(layer_of);
+                fills.extend(layer.map(|layer| (layer, parse_polygon(inner))));
             }
             _ => {}
         }
     }
-    if polygon.is_empty() {
-        return None;
+    if zone.polygon.is_empty() {
+        return Vec::new();
     }
-    Some(Zone { net, layer, polygon, min_thickness })
+    let on = |layer: Layer| {
+        let fill = fills.iter().filter(|fill| fill.0 == layer).map(|fill| fill.1.clone());
+        Zone { layer, fill: fill.collect(), ..zone.clone() }
+    };
+    layers.into_iter().map(on).collect()
 }
 
 /// `(polygon (pts (xy x y) ...))` — the corners of a zone.

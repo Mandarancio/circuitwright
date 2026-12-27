@@ -10,11 +10,12 @@
 mod arrange;
 mod elaborate;
 pub mod lower;
+mod models;
 pub mod serialize;
 mod symbol;
 pub mod tests;
 
-pub use lower::{LowerError, Lowered, lower};
+pub use lower::{LowerError, Lowered, Routing, lower, lower_unrouted};
 pub use serialize::serialize;
 pub use tests::{Outcome, TestResult, all_passed};
 

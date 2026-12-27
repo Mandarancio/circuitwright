@@ -1,18 +1,33 @@
 //! The board data model: what a `.kicad_pcb` is made of, in millimetres.
 
-/// A copper layer of the board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+/// A copper layer of the board, in the order they lie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub enum Layer {
     #[default]
     Fcu,
+    /// A layer inside the board, counted from 1 at the top.
+    Inner(u8),
     Bcu,
 }
+
+/// The most layers inside a board that KiCad has.
+pub const MOST_INNER: u8 = 30;
 
 impl Layer {
     /// The KiCad name of the layer, as it appears in a `.kicad_pcb`.
     pub fn name(self) -> &'static str {
         match self {
             Layer::Fcu => "F.Cu",
+            Layer::Inner(number) => {
+                const NAMES: [&str; MOST_INNER as usize] = [
+                    "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "In5.Cu", "In6.Cu", "In7.Cu",
+                    "In8.Cu", "In9.Cu", "In10.Cu", "In11.Cu", "In12.Cu", "In13.Cu", "In14.Cu",
+                    "In15.Cu", "In16.Cu", "In17.Cu", "In18.Cu", "In19.Cu", "In20.Cu", "In21.Cu",
+                    "In22.Cu", "In23.Cu", "In24.Cu", "In25.Cu", "In26.Cu", "In27.Cu", "In28.Cu",
+                    "In29.Cu", "In30.Cu",
+                ];
+                NAMES[usize::from(number.clamp(1, MOST_INNER)) - 1]
+            }
             Layer::Bcu => "B.Cu",
         }
     }
@@ -22,8 +37,17 @@ impl Layer {
         match name {
             "F.Cu" => Some(Layer::Fcu),
             "B.Cu" => Some(Layer::Bcu),
-            _ => None,
+            _ => {
+                let number = name.strip_prefix("In")?.strip_suffix(".Cu")?.parse().ok()?;
+                (1..=MOST_INNER).contains(&number).then_some(Layer::Inner(number))
+            }
         }
+    }
+
+    /// The copper of a board with `count` layers, from the top.
+    pub fn stack(count: usize) -> Vec<Layer> {
+        let inner = (1..=count.saturating_sub(2) as u8).map(Layer::Inner);
+        std::iter::once(Layer::Fcu).chain(inner).chain([Layer::Bcu]).collect()
     }
 
     /// True when this is the top copper layer.
@@ -129,7 +153,7 @@ impl Pad {
 
 /// `point` turned by `degrees` as KiCad turns things: counter-clockwise as
 /// seen, with y pointing down.
-fn rotated(point: [f64; 2], degrees: f64) -> [f64; 2] {
+pub(crate) fn rotated(point: [f64; 2], degrees: f64) -> [f64; 2] {
     let (sin, cos) = degrees.to_radians().sin_cos();
     [
         point[0] * cos + point[1] * sin,
@@ -166,32 +190,30 @@ pub struct Via {
     pub net: usize,
 }
 
-/// Where a zone's copper sits. Zones are always on a copper layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ZoneLayer {
-    Fcu,
-    Bcu,
-}
-
-impl ZoneLayer {
-    pub fn name(self) -> &'static str {
-        match self {
-            ZoneLayer::Fcu => "F.Cu",
-            ZoneLayer::Bcu => "B.Cu",
-        }
+impl Via {
+    /// Whether the via has copper on `layer`: on the two it names, and on
+    /// all in between.
+    pub fn on(&self, layer: Layer) -> bool {
+        let ends = (self.layers.iter().min(), self.layers.iter().max());
+        matches!(ends, (Some(top), Some(bottom)) if (*top..=*bottom).contains(&layer))
     }
 }
 
 /// A copper zone: a polygon of fill on one layer, on one net.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Zone {
     /// The net index the zone fills.
     pub net: usize,
-    pub layer: ZoneLayer,
+    pub layer: Layer,
     /// The polygon corners, mm, board coordinates, in order.
     pub polygon: Vec<[f64; 2]>,
     /// The minimum track/pad width the zone respects, mm, as filled.
     pub min_thickness: f64,
+    /// What the fill keeps from copper of other nets, mm.
+    pub clearance: f64,
+    /// The copper itself, as polygons without holes. Empty when it is not
+    /// filled.
+    pub fill: Vec<Vec<[f64; 2]>>,
 }
 
 /// A net of the board: a name and the pads/tracks/vias/zones that carry it.
@@ -206,6 +228,8 @@ pub struct Net {
 /// The whole board.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
+    /// The copper layers from the top; empty for the usual two.
+    pub layers: Vec<Layer>,
     /// The net table, indexed by net index.
     pub nets: Vec<Net>,
     /// The footprints, in file order.
@@ -221,6 +245,11 @@ pub struct Board {
 }
 
 impl Board {
+    /// The copper layers from the top.
+    pub fn copper(&self) -> Vec<Layer> {
+        if self.layers.is_empty() { Layer::stack(2) } else { self.layers.clone() }
+    }
+
     /// The name of net `index`; empty when the index is out of range.
     pub fn net_name(&self, index: usize) -> &str {
         self.nets.get(index).map(|net| net.name.as_str()).unwrap_or("")
@@ -250,6 +279,10 @@ mod tests {
         assert_eq!(Layer::from_name("F.Cu"), Some(Layer::Fcu));
         assert_eq!(Layer::from_name("B.Cu"), Some(Layer::Bcu));
         assert_eq!(Layer::from_name("F.SilkS"), None);
+        for layer in Layer::stack(6) {
+            assert_eq!(Layer::from_name(layer.name()), Some(layer));
+        }
+        assert!(Layer::stack(4).is_sorted());
     }
 
     #[test]

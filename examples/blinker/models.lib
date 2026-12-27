@@ -1,0 +1,20 @@
+* How the parts of the blinker behave in a simulation.
+
+* A 555 timer. The state is on Cq: set by TRIG, cleared by THRES or RESET.
+* It starts cleared, as after switching on.
+.subckt ne555 TRIG THRES CONT RESET OUT DISCH VCC GND
+Ra VCC CONT 5k
+Rb CONT half 5k
+Rc half GND 5k
+Bset set GND V = time <= 0 ? 0 : (V(RESET,GND) < 0.7 ? 0 :
++ (V(TRIG,GND) < V(half,GND) ? 1 : (V(THRES,GND) > V(CONT,GND) ? 0 :
++ (V(q,GND) > 0.5 ? 1 : 0))))
+Rq set q 1k
+Cq q GND 100n
+* The output, a volt or so below the supply, and the discharge transistor.
+Bout high GND V = 0.1 + (V(VCC,GND) - 1.3) * (0.5 + 0.5*tanh(20*(V(q,GND) - 0.5)))
+Rout high OUT 10
+Bdis DISCH GND I = V(DISCH,GND) * (1e-8 + 0.1*(0.5 - 0.5*tanh(20*(V(q,GND) - 0.5))))
+.ends
+
+.model red D(IS=4.6e-18 N=2 RS=2)

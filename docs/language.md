@@ -59,8 +59,46 @@ the board shows simple pads. A single part may have another, as in
 `U1 = ne555 pkg="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"`, and so may the built-in
 kinds: `R1 = 10k pkg="Resistor_SMD:R_0603_1608Metric"`.
 
-Your own parts have no simulation model yet. A simulation leaves them out and
-says so.
+## Simulation models
+
+A SPICE file from the maker of a part tells how it behaves. Import it, and parts
+use the models in it by their name:
+
+```ecl
+import "models/diodes.lib"
+
+D1 = diode 1N4148
+Q1 = npn BC547
+```
+
+A part takes the model that its value names, or else the one that is called like
+its kind: `part ne555 { … }` uses a model `ne555`. To say it yourself, name the
+model for one part, `U1 = amp model=LM358`, or in the part's definition:
+
+```ecl
+part amp {
+    left   3 "IN+", 2 "IN-"
+    right  1 OUT
+    top    8 VCC
+    bottom 4 VEE
+    model "models/lm358.lib" LM358 (3, 2, 8, 4, 1)
+}
+```
+
+The file needs no import then. The name may be left out when the file has only
+one model or one called like the part, and the file when it is imported. The
+brackets give the part's pins, by number or name, in the order of the model's
+connections. They may be left out when the names or the numbers are the same on
+both sides; if that does not tell, you get a warning with the model's
+connections to put in order.
+
+Model files end in `.lib`, `.mod`, `.sub`, `.cir` or the like. `.subckt` and
+`.model` blocks for diodes, bipolar transistors, MOSFETs and JFETs work, also as
+written for PSpice and LTspice. Encrypted models do not. A file that includes
+another needs that imported too.
+
+Without a model, resistors, capacitors, inductors, diodes and LEDs are simulated
+in a simple form. Other parts are left out, and the results name them.
 
 ## Supplies
 
@@ -169,10 +207,71 @@ board {
 }
 ```
 
-Positions are in millimetres, angles in degrees. What finds no way clear of the
-other nets is left as a ratsnest line.
+Positions are in millimetres, angles in degrees.
 
-`rules` and `stackup` blocks are read, but have no effect yet.
+`route` lays tracks on all layers of the board, with vias where they change
+sides. The nets are routed together: one makes room for another. For a net named
+twice the first width counts, so `all` can come last for the rest. A wide track
+gets narrower where it enters a small pad. A connection that has no way is a
+warning, and is left as a ratsnest line: give the parts around it more room.
+
+What the copper has to keep to is in `rules`. These are the values without it:
+
+```ecl
+board {
+    rules {
+        clearance   0.2mm
+        track_width 0.2mm         # for a route without a width
+        via         0.6mm 0.3mm   # its size and its drill
+    }
+}
+```
+
+### Layers and planes
+
+```ecl
+board {
+    layers 4
+    plane GND
+    plane VCC on inner2
+}
+```
+
+A board has two layers unless `layers` says more, always an even number. They
+are called `top`, `inner1`, `inner2`, … and `bottom`; KiCad's `F.Cu`, `In1.Cu`
+and `B.Cu` work too. Vias go through all of them.
+
+`plane` fills a layer with the copper of a net, around everything else there.
+Without `on` it is on the first free layer inside the board, or else on the
+bottom. A layer has one plane. The net needs no `route`: its pads go down to
+the plane by a via, and those that go through the board join it by four spokes,
+so that they can be soldered. No tracks of other nets are put on an inner layer
+with a plane. On an outer one they are, though as few as can be; where they cut
+the plane in pieces, these are joined by tracks.
+
+### Pairs and equal lengths
+
+```ecl
+board {
+    pair USB_P, USB_N 0.2mm gap 0.15mm
+    route CLK, D0, D1 0.2mm
+    match CLK, D0, D1 within 0.3mm
+}
+```
+
+`pair` runs two nets side by side: the width of each track, then what is between
+them. Without these the `rules` count. The two change layers together, and the
+shorter one is lengthened, to within 0.1 mm. Put the pads of the two next to
+each other at both ends; where they are not, a warning says that the pair is not
+side by side all the way. The width and gap are yours to choose: the impedance
+they give is not worked out. KiCad applies its own clearance of 0.2 mm to an
+exported board, so its check complains about a smaller gap until the project's
+rules allow it.
+
+`match` makes nets as long as the longest of them, with meanders where there is
+room; without `within` they may differ by 0.5 mm. What counts is all the track
+of a net, without the height of its vias. Both nets of a pair can be in it: the
+pair is lengthened as one. A net that stays too short is a warning.
 
 ## Older forms
 

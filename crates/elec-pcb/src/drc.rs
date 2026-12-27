@@ -5,7 +5,8 @@
 //! the board's minimum. They are pure functions over the model, so the CLI,
 //! the app and the tests all see the same verdicts.
 
-use crate::board::{Board, Layer, Pad};
+use crate::board::{Board, Footprint, Layer, Pad, Via};
+use crate::geometry::{between_lines, inside, line_to_pad};
 
 /// One kind of violation the checker can report.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,10 +108,9 @@ fn nets_check(board: &Board) -> DrcCheck {
     for (index, track) in board.segments.iter().enumerate() {
         for footprint in &board.footprints {
             for pad in &footprint.pads {
-                let (centre, size) = (footprint.pad_centre(pad), pad.extent());
                 if pad.net != track.net
                     && pad_on(pad, track.layer)
-                    && track_over_rect(track.start, track.end, track.width, centre, size)
+                    && track_on_pad((track.start, track.end, track.width), footprint, pad)
                 {
                     violations.push(Violation::NetShort {
                         first: name(track),
@@ -136,18 +136,35 @@ fn nets_check(board: &Board) -> DrcCheck {
             }
         }
     }
-    for via in &board.vias {
-        for pad in &pads {
-            if pad.2 == via.net {
-                continue;
+    // Vias as tracks without length, over pads, tracks and other vias.
+    for (index, via) in board.vias.iter().enumerate() {
+        let spot = (via.at, via.at, via.size);
+        let place = |via: &crate::board::Via| format!("via at ({}, {})", via.at[0], via.at[1]);
+        let mut short = |second: String, net: usize| {
+            violations.push(Violation::NetShort {
+                first: place(via),
+                second,
+                net_a: via.net,
+                net_b: net,
+            });
+        };
+        for (footprint, pad) in board.pads() {
+            let shared = [Layer::Fcu, Layer::Bcu].iter().any(|layer| via.on(*layer) && pad_on(pad, *layer));
+            if pad.net != via.net && shared && track_on_pad(spot, footprint, pad) {
+                short(format!("{}-{}", footprint.reference, pad.number), pad.net);
             }
-            if point_in_rect(via.at, pad.3, pad.4) {
-                violations.push(Violation::NetShort {
-                    first: format!("via at {}", via.at[0]),
-                    second: format!("{}-{}", pad.0, pad.1),
-                    net_a: via.net,
-                    net_b: pad.2,
-                });
+        }
+        for track in &board.segments {
+            if track.net != via.net
+                && via.on(track.layer)
+                && tracks_touch(spot, (track.start, track.end, track.width))
+            {
+                short(name(track), track.net);
+            }
+        }
+        for other in &board.vias[index + 1..] {
+            if other.net != via.net && tracks_touch(spot, (other.at, other.at, other.size)) {
+                short(place(other), other.net);
             }
         }
     }
@@ -192,26 +209,66 @@ pub(crate) fn tracks_touch(
     a: ([f64; 2], [f64; 2], f64),
     b: ([f64; 2], [f64; 2], f64),
 ) -> bool {
-    let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
-        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-    };
-    if side(a.0, a.1, b.0) * side(a.0, a.1, b.1) < 0.0
-        && side(b.0, b.1, a.0) * side(b.0, b.1, a.1) < 0.0
-    {
-        return true;
+    between_lines((a.0, a.1), (b.0, b.1)) < (a.2 + b.2) / 2.0 - 1e-9
+}
+
+/// Whether a track touches a pad.
+pub(crate) fn track_on_pad(
+    track: ([f64; 2], [f64; 2], f64),
+    footprint: &Footprint,
+    pad: &Pad,
+) -> bool {
+    line_to_pad(track.0, track.1, pad, footprint.pad_centre(pad)) < track.2 / 2.0 - 1e-9
+}
+
+/// The least distance between copper of different nets where a track, a via
+/// or a plane is one of the two; `None` when there is no such pair.
+pub fn least_gap(board: &Board) -> Option<f64> {
+    type Line = ([f64; 2], [f64; 2]);
+    let layers = board.copper();
+    let tracks = board.segments.iter().map(|t| ((t.start, t.end), t.width, vec![t.layer], t.net));
+    let through =
+        |via: &Via| layers.iter().copied().filter(|layer| via.on(*layer)).collect::<Vec<Layer>>();
+    let vias = board.vias.iter().map(|v| ((v.at, v.at), v.size, through(v), v.net));
+    let copper: Vec<(Line, f64, Vec<Layer>, usize)> = tracks.chain(vias).collect();
+    let mut least: Option<f64> = None;
+    let mut near = |gap: f64| least = Some(least.map_or(gap, |least| least.min(gap)));
+    for (i, (line, width, layers, net)) in copper.iter().enumerate() {
+        for (other, other_width, other_layers, other_net) in &copper[i + 1..] {
+            if net != other_net && layers.iter().any(|layer| other_layers.contains(layer)) {
+                near((between_lines(*line, *other) - (width + other_width) / 2.0).max(0.0));
+            }
+        }
+        for (footprint, pad) in board.pads() {
+            if *net != pad.net && layers.iter().any(|layer| pad_on(pad, *layer)) {
+                let centre = footprint.pad_centre(pad);
+                near((line_to_pad(line.0, line.1, pad, centre) - width / 2.0).max(0.0));
+            }
+        }
     }
-    // Apart, they are nearest at an end of one of them.
-    let gap = |p: [f64; 2], from: [f64; 2], to: [f64; 2]| {
-        let run = [to[0] - from[0], to[1] - from[1]];
-        let length = run[0] * run[0] + run[1] * run[1];
-        let along = (p[0] - from[0]) * run[0] + (p[1] - from[1]) * run[1];
-        let t = if length > 0.0 { (along / length).clamp(0.0, 1.0) } else { 0.0 };
-        (p[0] - from[0] - t * run[0]).hypot(p[1] - from[1] - t * run[1])
-    };
-    let nearest = [gap(a.0, b.0, b.1), gap(a.1, b.0, b.1), gap(b.0, a.0, a.1), gap(b.1, a.0, a.1)]
-        .into_iter()
-        .fold(f64::INFINITY, f64::min);
-    nearest < (a.2 + b.2) / 2.0 - 1e-9
+    for zone in &board.zones {
+        for polygon in &zone.fill {
+            let sides = || (0..polygon.len()).map(|i| (polygon[i], polygon[(i + 1) % polygon.len()]));
+            for (line, width, layers, net) in &copper {
+                if *net == zone.net || !layers.contains(&zone.layer) {
+                    continue;
+                }
+                let within = inside(line.0, polygon) || inside(line.1, polygon);
+                let off = sides().map(|side| between_lines(side, *line)).fold(f64::INFINITY, f64::min);
+                near(if within { 0.0 } else { (off - width / 2.0).max(0.0) });
+            }
+            for (footprint, pad) in board.pads() {
+                if pad.net == zone.net || !pad_on(pad, zone.layer) {
+                    continue;
+                }
+                let centre = footprint.pad_centre(pad);
+                let off = sides().map(|side| line_to_pad(side.0, side.1, pad, centre));
+                let off = off.fold(f64::INFINITY, f64::min);
+                near(if inside(centre, polygon) { 0.0 } else { off });
+            }
+        }
+    }
+    least
 }
 
 /// Tracks narrower than the minimum.
@@ -254,12 +311,6 @@ fn pad_size_check(board: &Board, min_pad: f64) -> DrcCheck {
 fn rects_overlap(a_centre: [f64; 2], a_size: [f64; 2], b_centre: [f64; 2], b_size: [f64; 2]) -> bool {
     (a_centre[0] - b_centre[0]).abs() * 2.0 < a_size[0] + b_size[0]
         && (a_centre[1] - b_centre[1]).abs() * 2.0 < a_size[1] + b_size[1]
-}
-
-/// Whether `point` lies inside the rectangle centred on `centre` with
-/// `size`.
-fn point_in_rect(point: [f64; 2], centre: [f64; 2], size: [f64; 2]) -> bool {
-    (point[0] - centre[0]).abs() <= size[0] / 2.0 && (point[1] - centre[1]).abs() <= size[1] / 2.0
 }
 
 #[cfg(test)]

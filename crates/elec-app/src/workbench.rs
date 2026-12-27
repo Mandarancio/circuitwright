@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use elec_core::schematic::{Item, Schematic, SymbolInstance};
 use elec_lang::{self as lang, diagnostic::Diagnostic};
@@ -20,6 +20,9 @@ use crate::drawing::Drawing;
 
 /// The narrowest track and the smallest pad a common board house makes, in
 /// millimetres.
+/// How long an edit waits for the board's tracks. Most are there by then,
+/// and nothing flickers.
+const AT_ONCE: Duration = Duration::from_millis(30);
 const MIN_TRACK: f64 = 0.1;
 const MIN_PAD: f64 = 0.15;
 
@@ -90,6 +93,7 @@ pub struct Workbench {
     pub view3d: crate::view3d::View3d,
     /// The last thing worth telling the user.
     pub message: Option<String>,
+    routing: crate::routing::Router,
     /// The files the views come from and when each last changed.
     watched: Vec<(PathBuf, Option<SystemTime>)>,
 }
@@ -116,6 +120,7 @@ impl Workbench {
             pcb: Default::default(),
             view3d: Default::default(),
             message: None,
+            routing: crate::routing::Router::default(),
             watched: Vec::new(),
         }
     }
@@ -223,10 +228,10 @@ impl Workbench {
             }
         };
         if diagnostics.is_empty() {
-            match elec_doc::lower(&document) {
+            match elec_doc::lower_unrouted(&document) {
                 Ok(mut lowered) => {
                     diagnostics.append(&mut lowered.warnings);
-                    self.show(lowered);
+                    diagnostics.extend(self.show(lowered));
                 }
                 Err(error) => diagnostics.push(Diagnostic::error(error.span, error.message)),
             }
@@ -236,18 +241,51 @@ impl Workbench {
         self.watch(files);
     }
 
-    /// Puts a sound document in the views.
-    fn show(&mut self, lowered: elec_doc::Lowered) {
+    /// Puts a sound document in the views. Returns what there is to tell
+    /// about its board, if that is routed by then.
+    fn show(&mut self, lowered: elec_doc::Lowered) -> Vec<Diagnostic> {
         self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &lowered.library)));
         self.schematic = Some(lowered.schematic);
         self.sim.outdated = true;
         match lowered.board {
-            Some(board) => self.set_board(Some(board), None),
+            Some(board) => {
+                self.routing.start(board, lowered.routing);
+                if let Some((board, warnings)) = self.routing.wait(AT_ONCE) {
+                    self.set_board(Some(board), None);
+                    return warnings;
+                }
+                // Until the tracks are there, the connections to make.
+                let board = self.routing.unrouted().cloned();
+                self.set_board(board, None);
+            }
             // A `.kicad_pcb` opened by hand stays; a board whose block was
             // deleted goes.
             None if self.pcb.file.is_none() => self.set_board(None, None),
             None => {}
         }
+        Vec::new()
+    }
+
+    /// Takes in the tracks of the board once they are found. Returns
+    /// whether the router is still at it.
+    pub fn poll_routing(&mut self) -> bool {
+        if !self.routing.running() {
+            return false;
+        }
+        let Some((board, warnings)) = self.routing.wait(Duration::ZERO) else {
+            return self.routing.running();
+        };
+        // A `.kicad_pcb` may have been opened in the meantime.
+        if self.pcb.file.is_none() && self.pcb.board.is_some() {
+            self.set_board(Some(board), None);
+            self.diagnostics.extend(warnings);
+        }
+        false
+    }
+
+    /// Whether the board's tracks are still being looked for.
+    pub fn routing(&self) -> bool {
+        self.routing.running() && self.pcb.file.is_none()
     }
 
     fn set_board(&mut self, board: Option<elec_pcb::Board>, file: Option<PathBuf>) {
@@ -587,7 +625,7 @@ impl Workbench {
     /// Runs the document's analyses and tests in the background.
     pub fn simulate(&mut self, ngspice: String) {
         let lowered = match &self.document {
-            Some(document) if !self.outdated() => elec_doc::lower(document).ok(),
+            Some(document) if !self.outdated() => elec_doc::lower_unrouted(document).ok(),
             _ => None,
         };
         let (Some(lowered), Some(document)) = (lowered, &self.document) else {
@@ -627,7 +665,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Whether two boards are the same but for the UUIDs, which lowering makes
 /// up anew every time.
-fn same_board(a: &elec_pcb::Board, b: &elec_pcb::Board) -> bool {
+pub(crate) fn same_board(a: &elec_pcb::Board, b: &elec_pcb::Board) -> bool {
     let plain = |board: &elec_pcb::Board| {
         let mut board = board.clone();
         for footprint in &mut board.footprints {
@@ -752,6 +790,49 @@ board "demo" {
         workbench.set_buffer("R1 = = =\n".into());
         assert!(workbench.outdated());
         assert!(workbench.schematic.is_none());
+    }
+
+    /// `BOARD` with so many parts that routing them takes a while.
+    fn large() -> String {
+        let mut code = String::from("VCC = 5V\n");
+        let mut board = String::from("board {\n");
+        for i in 1..60 {
+            code += &format!("R{i} = 1k\nn{} -- R{i} -- n{}\n", i * 7 % 23, i * 5 % 19);
+            board += &format!("place R{i} at {}, {}\n", i % 10 * 6, i / 10 * 14);
+        }
+        code + &board + "route all 0.25mm\n}\n"
+    }
+
+    fn settle(workbench: &mut Workbench) {
+        while workbench.poll_routing() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_large_board_is_routed_while_the_user_goes_on() {
+        let mut workbench = scratch();
+        let begun = std::time::Instant::now();
+        workbench.set_buffer(large());
+        assert!(!workbench.outdated(), "{:?}", workbench.diagnostics);
+        assert!(workbench.routing(), "it was done in {:?}", begun.elapsed());
+        assert!(!workbench.pcb.rats.is_empty() && workbench.pcb.violations.is_empty());
+        settle(&mut workbench);
+        let tracks = |w: &Workbench| w.pcb.board.as_ref().unwrap().segments.clone();
+        let routed = tracks(&workbench);
+        assert!(!routed.is_empty());
+
+        // An edit that leaves the board as it is leaves its tracks too.
+        workbench.set_buffer(large() + "# a word\n");
+        assert!(!workbench.routing());
+        assert_eq!(tracks(&workbench), routed);
+
+        // One that does not gets new ones, not those of the last board.
+        workbench.set_buffer(large());
+        workbench.set_buffer(large().replace("place R1 at 6, 0", "place R1 at 7, -8"));
+        workbench.set_buffer(BOARD.into());
+        settle(&mut workbench);
+        assert_eq!(workbench.pcb.board.as_ref().unwrap().footprints.len(), 2);
     }
 
     #[test]

@@ -14,6 +14,8 @@ pub struct OpPoint {
     pub voltages: BTreeMap<String, f64>,
     /// Current per device instance (`v_<rail>` sources, `R1`, …).
     pub currents: BTreeMap<String, f64>,
+    /// Power taken by each part that has a model of its own, by reference.
+    pub powers: BTreeMap<String, f64>,
 }
 
 /// Parse ngspice's `print all` op output into an op point. Node voltages

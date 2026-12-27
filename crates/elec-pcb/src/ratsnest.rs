@@ -6,8 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::board::{Board, Layer, Pad, Segment, Via, Zone, ZoneLayer};
+use crate::board::{Board, Layer, Pad, Segment, Via, Zone};
 use crate::drc::{pad_on, track_over_rect, tracks_touch};
+use crate::geometry::{between_lines, inside, line_to_pad};
 
 /// One ratsnest edge: the two pads it connects, in board coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,12 +24,26 @@ enum Copper<'a> {
     Pad(&'a Pad, [f64; 2]),
     Track(&'a Segment),
     Via(&'a Via),
-    Zone(&'a Zone),
+    /// A piece of a zone that hangs together: of its fill, or all of it
+    /// when it is not filled.
+    Zone(&'a Zone, &'a [[f64; 2]]),
 }
 
-/// The ratsnest of `board`: for every net, the lines that would join those
-/// of its pads that no copper joins.
-pub fn ratsnest(board: &Board) -> Vec<Rat> {
+/// The copper of one net, and for each piece the group of those it touches.
+fn connected<'a>(copper: Vec<Copper<'a>>) -> (Vec<Copper<'a>>, Vec<usize>) {
+    let mut groups: Vec<usize> = (0..copper.len()).collect();
+    for i in 0..copper.len() {
+        for j in 0..i {
+            if touch(copper[i], copper[j]) {
+                join(&mut groups, i, j);
+            }
+        }
+    }
+    (copper, groups)
+}
+
+/// The copper of every net.
+fn by_net(board: &Board) -> BTreeMap<usize, Vec<Copper<'_>>> {
     // Net 0 is no net; KiCad does not ratsnest it.
     let mut nets: BTreeMap<usize, Vec<Copper>> = BTreeMap::new();
     let mut add = |net: usize, copper| {
@@ -36,25 +51,37 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
             nets.entry(net).or_default().push(copper);
         }
     };
-    for footprint in &board.footprints {
-        for pad in &footprint.pads {
-            add(pad.net, Copper::Pad(pad, footprint.pad_centre(pad)));
-        }
+    for (footprint, pad) in board.pads() {
+        add(pad.net, Copper::Pad(pad, footprint.pad_centre(pad)));
     }
     board.segments.iter().for_each(|track| add(track.net, Copper::Track(track)));
     board.vias.iter().for_each(|via| add(via.net, Copper::Via(via)));
-    board.zones.iter().for_each(|zone| add(zone.net, Copper::Zone(zone)));
-
-    let mut rats = Vec::new();
-    for (net, copper) in nets {
-        let mut groups: Vec<usize> = (0..copper.len()).collect();
-        for i in 0..copper.len() {
-            for j in 0..i {
-                if touch(copper[i], copper[j]) {
-                    join(&mut groups, i, j);
-                }
-            }
+    for zone in &board.zones {
+        match zone.fill.is_empty() {
+            true => add(zone.net, Copper::Zone(zone, &zone.polygon)),
+            false => zone.fill.iter().for_each(|part| add(zone.net, Copper::Zone(zone, part))),
         }
+    }
+    nets
+}
+
+/// The pads of a net with their centres, and for each the group of those
+/// that copper joins already.
+pub(crate) fn pad_groups(board: &Board, net: usize) -> Vec<(&Pad, [f64; 2], usize)> {
+    let (copper, groups) = connected(by_net(board).remove(&net).unwrap_or_default());
+    let pads = copper.iter().enumerate().filter_map(|(index, copper)| match copper {
+        Copper::Pad(pad, at) => Some((*pad, *at, group(&groups, index))),
+        _ => None,
+    });
+    pads.collect()
+}
+
+/// The ratsnest of `board`: for every net, the lines that would join those
+/// of its pads that no copper joins.
+pub fn ratsnest(board: &Board) -> Vec<Rat> {
+    let mut rats = Vec::new();
+    for (net, copper) in by_net(board) {
+        let (copper, mut groups) = connected(copper);
         let pads: Vec<(usize, [f64; 2])> = copper
             .iter()
             .enumerate()
@@ -97,28 +124,45 @@ fn join(groups: &mut [usize], a: usize, b: usize) {
 
 /// Whether two pieces of copper of one net are joined where they are.
 fn touch(a: Copper, b: Copper) -> bool {
-    use Copper::{Pad, Track, Via, Zone};
-    [Layer::Fcu, Layer::Bcu].into_iter().any(|layer| {
-        if !on(a, layer) || !on(b, layer) {
-            return false;
-        }
-        match (a, b) {
-            (Zone(zone), other) | (other, Zone(zone)) => match other {
-                Pad(_, at) => inside(at, &zone.polygon),
-                Via(via) => inside(via.at, &zone.polygon),
-                Track(t) => inside(t.start, &zone.polygon) || inside(t.end, &zone.polygon),
-                Zone(_) => false,
-            },
-            (Pad(pad, at), Pad(other, there)) => {
-                track_over_rect(there, there, 0.0, at, sum(pad.extent(), other.extent()))
+    use Copper::{Pad, Zone};
+    if !share_a_layer(a, b) {
+        return false;
+    }
+    match (a, b) {
+        // The pieces of a fill are apart, or they were one.
+        (Zone(..), Zone(..)) => false,
+        (Zone(_, polygon), other) | (other, Zone(_, polygon)) => {
+            let (start, end, width) = line(other);
+            if inside(start, polygon) || inside(end, polygon) {
+                return true;
             }
-            (Pad(pad, at), other) | (other, Pad(pad, at)) => {
-                let (start, end, width) = line(other);
-                track_over_rect(start, end, width, at, pad.extent())
-            }
-            _ => tracks_touch(line(a), line(b)),
+            (0..polygon.len()).any(|i| {
+                let (from, to) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+                match other {
+                    Pad(pad, at) => line_to_pad(from, to, pad, at) <= 0.0,
+                    _ => between_lines((from, to), (start, end)) < width / 2.0 - 1e-9,
+                }
+            })
         }
-    })
+        (Pad(pad, at), Pad(other, there)) => {
+            track_over_rect(there, there, 0.0, at, sum(pad.extent(), other.extent()))
+        }
+        (Pad(pad, at), other) | (other, Pad(pad, at)) => {
+            let (start, end, width) = line(other);
+            line_to_pad(start, end, pad, at) < width / 2.0 - 1e-9
+        }
+        _ => tracks_touch(line(a), line(b)),
+    }
+}
+
+/// Whether two pieces have copper on one layer.
+fn share_a_layer(a: Copper, b: Copper) -> bool {
+    match (a, b) {
+        (Copper::Track(track), other) | (other, Copper::Track(track)) => on(other, track.layer),
+        (Copper::Zone(zone, _), other) | (other, Copper::Zone(zone, _)) => on(other, zone.layer),
+        // Pads and vias are on an outer layer, or go through all.
+        _ => [Layer::Fcu, Layer::Bcu].into_iter().any(|layer| on(a, layer) && on(b, layer)),
+    }
 }
 
 fn sum(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
@@ -129,8 +173,8 @@ fn on(copper: Copper, layer: Layer) -> bool {
     match copper {
         Copper::Pad(pad, _) => pad_on(pad, layer),
         Copper::Track(track) => track.layer == layer,
-        Copper::Via(via) => via.layers.contains(&layer),
-        Copper::Zone(zone) => (zone.layer == ZoneLayer::Fcu) == layer.is_top(),
+        Copper::Via(via) => via.on(layer),
+        Copper::Zone(zone, _) => zone.layer == layer,
     }
 }
 
@@ -140,24 +184,8 @@ fn line(copper: Copper) -> ([f64; 2], [f64; 2], f64) {
         Copper::Track(track) => (track.start, track.end, track.width),
         Copper::Via(via) => (via.at, via.at, via.size),
         Copper::Pad(_, at) => (at, at, 0.0),
-        Copper::Zone(_) => unreachable!("a zone is no line"),
+        Copper::Zone(..) => unreachable!("a zone is no line"),
     }
-}
-
-/// Whether a polygon has `at` in it.
-fn inside(at: [f64; 2], polygon: &[[f64; 2]]) -> bool {
-    let mut inside = false;
-    let mut before = polygon.last().copied().unwrap_or_default();
-    for &corner in polygon {
-        if (corner[1] > at[1]) != (before[1] > at[1])
-            && at[0]
-                < (before[0] - corner[0]) * (at[1] - corner[1]) / (before[1] - corner[1]) + corner[0]
-        {
-            inside = !inside;
-        }
-        before = corner;
-    }
-    inside
 }
 
 #[cfg(test)]
@@ -272,9 +300,10 @@ mod tests {
         let mut board = board(vec![(1, [0.0, 0.0]), (1, [10.0, 0.0]), (1, [30.0, 0.0])]);
         board.zones.push(crate::Zone {
             net: 1,
-            layer: ZoneLayer::Fcu,
+            layer: Layer::Fcu,
             polygon: vec![[-5.0, -5.0], [15.0, -5.0], [15.0, 5.0], [-5.0, 5.0]],
             min_thickness: 0.25,
+            ..Default::default()
         });
         assert_eq!(ratsnest(&board).len(), 1);
     }

@@ -8,17 +8,20 @@
 
 pub mod board;
 pub mod drc;
+mod geometry;
 pub mod library;
 pub mod load;
+pub mod plane;
 pub mod ratsnest;
-mod route;
+pub mod route;
 pub mod write;
 
 pub use board::{
-    Board, Footprint, Layer, Net, Pad, PadShape, Segment, Via, Zone, ZoneLayer,
+    Board, Footprint, Layer, MOST_INNER, Net, Pad, PadShape, Segment, Via, Zone,
 };
-pub use drc::{DrcCheck, Violation, run_drc};
+pub use drc::{DrcCheck, Violation, least_gap, run_drc};
 pub use load::load;
+pub use plane::{pour, pour_all};
 pub use ratsnest::{Rat, ratsnest};
-pub use route::route;
+pub use route::{Match, Order, Pair, Plan, Routed, Rules, autoroute, extent, route};
 pub use write::{PCB_VERSION, write_board, write_board_outlined};

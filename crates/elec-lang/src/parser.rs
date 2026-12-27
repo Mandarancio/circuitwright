@@ -271,7 +271,7 @@ impl Parser {
             "project" => self.parse_project().map(Item::Project),
             "board" => self.parse_board().map(Item::Board),
             "circuit" => self.parse_circuit().map(Item::Circuit),
-            "part" => self.parse_part().map(Item::Part),
+            "part" => return self.parse_part(items),
             "net" => self.parse_net_decl().map(Item::NetDecl),
             "test" => self.parse_test().map(Item::Test),
             "param" => self.parse_param().map(Item::Param),
@@ -577,8 +577,12 @@ impl Parser {
                 Some("rules") => parser.parse_rules().map(BoardItem::Rules),
                 Some("place") => parser.parse_place().map(|place| BoardItem::Place(Box::new(place))),
                 Some("route") => parser.parse_route().map(BoardItem::Route),
+                Some("layers") => parser.parse_layers().map(BoardItem::Layers),
+                Some("plane") => parser.parse_plane().map(BoardItem::Plane),
+                Some("pair") => parser.parse_pair().map(BoardItem::Pair),
+                Some("match") => parser.parse_match().map(BoardItem::Match),
                 _ => {
-                    parser.expected("`place`, `route`, `rules`, `stackup` or `}` in board");
+                    parser.expected("`place`, `route`, `plane`, `pair`, `match`, `layers`, `rules` or `}` in board");
                     None
                 }
             };
@@ -589,13 +593,84 @@ impl Parser {
         done.then(|| BoardBlock { name, name_span, items, span: self.since(start) })
     }
 
+    /// `layers 4`
+    fn parse_layers(&mut self) -> Option<Layers> {
+        let start = self.peek().span()?;
+        self.advance(); // 'layers'
+        self.eat(&Token::Eq);
+        let count = self.expect_number("how many layers of copper, as in `layers 4`")?;
+        Some(Layers { count, span: self.since(start) })
+    }
+
+    /// Names with commas between them.
+    fn parse_nets(&mut self) -> Option<Vec<Ident>> {
+        let mut nets = vec![self.expect_path()?];
+        while self.eat(&Token::Comma) {
+            self.skip_newlines();
+            nets.push(self.expect_path()?);
+        }
+        Some(nets)
+    }
+
+    /// `plane GND`, `plane GND on inner1`
+    fn parse_plane(&mut self) -> Option<Plane> {
+        let start = self.peek().span()?;
+        self.advance(); // 'plane'
+        let nets = self.parse_nets()?;
+        let layer = match self.eat_word("on") {
+            true => Some(self.expect_path()?),
+            false => None,
+        };
+        Some(Plane { nets, layer, span: self.since(start) })
+    }
+
+    /// `pair USB_P, USB_N 0.2mm gap 0.15mm`
+    fn parse_pair(&mut self) -> Option<Pair> {
+        let start = self.peek().span()?;
+        self.advance(); // 'pair'
+        let first = self.expect_path()?;
+        if !self.eat(&Token::Comma) {
+            self.expected(&format!("`,` and the other net, as in `pair {}, other`", first.name));
+            return None;
+        }
+        self.skip_newlines();
+        let nets = [first, self.expect_path()?];
+        let width = match self.eat_word("width") || matches!(self.peek(), Token::Number { .. }) {
+            true => {
+                self.eat(&Token::Eq);
+                Some(self.expect_number("the width of each track, as `0.2mm`")?)
+            }
+            false => None,
+        };
+        let gap = match self.eat_word("gap") {
+            true => {
+                self.eat(&Token::Eq);
+                Some(self.expect_number("what is between the tracks, as `0.15mm`")?)
+            }
+            false => None,
+        };
+        Some(Pair { nets, width, gap, span: self.since(start) })
+    }
+
+    /// `match CLK, D0, D1 within 0.5mm`
+    fn parse_match(&mut self) -> Option<Match> {
+        let start = self.peek().span()?;
+        self.advance(); // 'match'
+        let nets = self.parse_nets()?;
+        let within = match self.eat_word("within") {
+            true => Some(self.expect_number("how much they may differ, as `0.5mm`")?),
+            false => None,
+        };
+        Some(Match { nets, within, span: self.since(start) })
+    }
+
     fn parse_stackup(&mut self) -> Option<Stackup> {
         let start = self.peek().span()?;
         self.advance(); // 'stackup'
-        // An optional layer count.
-        if matches!(self.peek(), Token::Number { .. }) {
-            self.advance();
-        }
+        let count = match self.peek() {
+            Token::Number { .. } => Some(self.expect_number("how many layers")?),
+            _ => None,
+        };
         let mut layers = Vec::new();
         let done = self.block("stackup", |parser| {
             // `layer F.Cu { … }`, or only `F.Cu { … }`.
@@ -613,7 +688,7 @@ impl Parser {
             layers.push(Layer { name: name.name, name_span: name.span, props, span });
             done
         });
-        done.then(|| Stackup { layers, span: self.since(start) })
+        done.then(|| Stackup { count, layers, span: self.since(start) })
     }
 
     fn parse_rules(&mut self) -> Option<Rules> {
@@ -746,11 +821,13 @@ impl Parser {
     }
 
     /// `part ne555 { left 2 TRIG, 6 THRES  … }`.
-    fn parse_part(&mut self) -> Option<PartDef> {
-        let start = self.peek().span()?;
+    /// A model file named in it becomes an import before it.
+    fn parse_part(&mut self, items: &mut Vec<Item>) -> bool {
+        let Some(start) = self.peek().span() else { return false };
         self.advance(); // 'part'
-        let name = self.expect_ident()?;
+        let Some(name) = self.expect_ident() else { return false };
         let mut pins = Vec::new();
+        let mut model = None;
         let mut footprint = None;
         let done = self.block("part", |parser| {
             let side = match parser.peek_word().as_deref() {
@@ -765,8 +842,13 @@ impl Parser {
                     footprint = name.map(|name| name.0);
                     return footprint.is_some();
                 }
+                Some("model") => {
+                    model = parser.parse_model(items);
+                    return model.is_some();
+                }
                 _ => {
-                    parser.expected("`left`, `right`, `top`, `bottom`, `pins` or `footprint`");
+                    let known = "`left`, `right`, `top`, `bottom`, `pins`, `footprint` or `model`";
+                    parser.expected(known);
                     return false;
                 }
             };
@@ -780,7 +862,61 @@ impl Parser {
                 parser.skip_newlines();
             }
         });
-        done.then(|| PartDef { name, pins, footprint, span: self.since(start) })
+        if done {
+            let span = self.since(start);
+            items.push(Item::Part(PartDef { name, pins, footprint, model, span }));
+        }
+        done
+    }
+
+    /// `model "lm358.lib" LM358 (3, 2, 8, 4, 1)`.
+    fn parse_model(&mut self, items: &mut Vec<Item>) -> Option<ModelRef> {
+        let start = self.peek().span()?;
+        self.advance(); // 'model'
+        let mut file = None;
+        if let Token::Str { value, span } = self.peek()
+            && is_model_file(&value)
+        {
+            self.advance();
+            items.push(Item::Import(Import { path: value.clone(), names: ImportNames::All, span }));
+            file = Some(value);
+        }
+        let name = self.eat_name();
+        if file.is_none() && name.is_none() {
+            self.expected("the model's file or name, as in `model \"lm358.lib\"`");
+            return None;
+        }
+        let mut pins = Vec::new();
+        if self.eat(&Token::LParen) {
+            loop {
+                self.skip_newlines();
+                match self.eat_name() {
+                    Some(pin) => pins.push(pin),
+                    None => {
+                        self.expected("the pins in the order of the model's connections");
+                        return None;
+                    }
+                }
+                self.eat(&Token::Comma);
+                self.skip_newlines();
+                if self.eat(&Token::RParen) {
+                    break;
+                }
+            }
+        }
+        Some(ModelRef { file, name, pins, span: self.since(start) })
+    }
+
+    /// A name that may begin with a digit or be in quotes: `2N3904`.
+    fn eat_name(&mut self) -> Option<String> {
+        let name = match self.peek() {
+            Token::Ident { name, .. } => name,
+            Token::Str { value, .. } => value,
+            Token::Number { span } => span_text(&self.src, span).to_string(),
+            _ => return None,
+        };
+        self.advance();
+        Some(name)
     }
 
     /// A pin's number, `8` or `A1`, and its name, if it has one.
@@ -935,7 +1071,11 @@ impl Parser {
         let mut props = Vec::new();
         while let Some(name) = self.eat_ident() {
             self.eat(&Token::Eq);
-            let value = self.parse_param_value()?;
+            // The name of a model may begin with a digit: `model=1N4148`.
+            let value = match self.peek() {
+                Token::Number { .. } if name.name == "model" => ParamValue::Str(self.eat_name()?),
+                _ => self.parse_param_value()?,
+            };
             props.push(Prop { span: self.since(name.span), name, value });
         }
         Some(props)

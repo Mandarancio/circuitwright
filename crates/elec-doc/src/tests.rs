@@ -196,6 +196,7 @@ mod tests {
         let op = elec_core::oppoint::OpPoint {
             voltages: [("v(Vout)".to_string(), 2.45)].into(),
             currents: Default::default(),
+            ..Default::default()
         };
         let out = run(&l, Some(&op));
         assert!(matches!(out[0].result, TestResult::Pass(_)));
@@ -207,6 +208,7 @@ mod tests {
         let op = elec_core::oppoint::OpPoint {
             voltages: [("v(Vout)".to_string(), 2.6)].into(),
             currents: Default::default(),
+            ..Default::default()
         };
         let out = run(&l, Some(&op));
         assert!(matches!(out[0].result, TestResult::Fail { .. }));
@@ -218,6 +220,7 @@ mod tests {
         let op = elec_core::oppoint::OpPoint {
             voltages: Default::default(),
             currents: [("R1".to_string(), 0.001)].into(),
+            ..Default::default()
         };
         let out = run(&l, Some(&op));
         assert!(matches!(out[0].result, TestResult::Pass(_)));
@@ -234,6 +237,7 @@ mod tests {
         let op = OpPoint {
             voltages: [("v(probe)".to_string(), 2.51), ("v(VCC)".to_string(), 5.0)].into(),
             currents: [("U1_R1".to_string(), 0.0025)].into(),
+            ..Default::default()
         };
         let outcomes = run(&lowered, Some(&op));
         let results: Vec<_> = outcomes.iter().map(|outcome| outcome.result.clone()).collect();
