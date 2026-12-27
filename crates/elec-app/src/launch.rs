@@ -189,26 +189,58 @@ fn open_in(dir: &Path) -> Result<Launched, LoadError> {
 }
 
 /// The starter project written into an empty directory.
-pub const STARTER_ECL: &str = "# New elecagent project: one line per part.\n\
-R1 = res \"10k\" ref=R1\n\
-R2 = res \"20k\" ref=R2\n\
-\n\
-# Wire R1 to R2, then add parts, simulate blocks, or a board block.\n\
-R1.pin1 -- R2.pin1\n";
+pub const STARTER_ECL: &str = "\
+# A voltage divider. Change a line, and every view follows.
 
-/// Finds the first `.ecl` file in `dir`, recursively.
-fn find_ecl(dir: &Path) -> Option<PathBuf> {
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
-        let entries = std::fs::read_dir(&current).ok()?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "ecl") {
-                return Some(path);
-            }
+VCC = 5V
+R1 = 10k
+R2 = 20k
+C1 = 100nF
+
+VCC -- R1 -- out -- (R2, C1) -- GND
+
+simulate {
+    op
+    ac 1Hz to 1MHz
+}
+
+test \"divider\" {
+    voltage out = 3.33V +- 1%
+}
+
+board {
+    place R1 at 10, 10
+    place R2 at 20, 10
+    place C1 at 30, 10
+    route all 0.3mm
+}
+";
+
+/// The `.ecl` file a project in `dir` begins with: its `main.ecl`, or else
+/// the first by name, those outside of folders before those in them.
+pub(crate) fn find_ecl(dir: &Path) -> Option<PathBuf> {
+    let main = dir.join("main.ecl");
+    if main.is_file() {
+        return Some(main);
+    }
+    let mut level = vec![dir.to_path_buf()];
+    while !level.is_empty() {
+        let mut paths: Vec<PathBuf> = level
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+            .collect();
+        paths.sort();
+        let ecl = |path: &&PathBuf| path.is_file() && path.extension().is_some_and(|e| e == "ecl");
+        if let Some(found) = paths.iter().find(ecl) {
+            return Some(found.clone());
         }
+        // Not what tools keep for themselves: `.git`, `.elec`.
+        let hidden = |path: &Path| {
+            path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        };
+        paths.retain(|path| path.is_dir() && !hidden(path));
+        level = paths;
     }
     None
 }
@@ -217,6 +249,29 @@ fn find_ecl(dir: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::scene::Scene;
+
+    #[test]
+    fn a_project_begins_with_its_main_file() {
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        for name in ["a/a.ecl", "z.ecl", "b.ecl"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert_eq!(find_ecl(&dir), Some(dir.join("b.ecl")));
+        std::fs::write(dir.join("main.ecl"), "").unwrap();
+        assert_eq!(find_ecl(&dir), Some(dir.join("main.ecl")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_starter_is_a_circuit_without_problems() {
+        let (document, problems, _) = elec_lang::parse(STARTER_ECL);
+        assert!(problems.is_empty(), "{problems:?}");
+        let lowered = elec_doc::lower(&document).expect("lowers");
+        assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
+        let board = lowered.board.expect("a board");
+        assert!(elec_pcb::run_drc(&board, 0.1, 0.15).iter().all(|c| c.violations.is_empty()));
+    }
 
     fn scratch() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("elec-app-{}", uuid::Uuid::new_v4()));
@@ -309,8 +364,7 @@ mod tests {
         assert!(launched.project.is_none(), "a starter is pure .ecl");
         assert_eq!(launched.root, dir.join("main.ecl"));
         let text = std::fs::read_to_string(&launched.root).unwrap();
-        assert!(text.contains("R1 = res"));
-        assert!(text.contains("R1.pin1 -- R2.pin1"));
+        assert_eq!(text, STARTER_ECL);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

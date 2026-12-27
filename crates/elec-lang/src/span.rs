@@ -1,15 +1,28 @@
 //! Byte spans and line/column mapping for diagnostics.
 
-/// A half-open byte range `[start, end)` into the source text.
+/// A half-open byte range `[start, end)` into the text of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
+    /// Which of the project's files, as an index into
+    /// [`crate::project::ProjectFiles::files`]; 0 for a text on its own.
+    pub file: u32,
 }
 
 impl Span {
     pub fn new(start: usize, end: usize) -> Self {
-        Self { start, end }
+        Self { start, end, file: 0 }
+    }
+
+    /// The same range in another file.
+    pub fn in_file(self, file: u32) -> Self {
+        Self { file, ..self }
+    }
+
+    /// From the start of this span to `end`.
+    pub fn to(self, end: usize) -> Self {
+        Self { end: end.max(self.end), ..self }
     }
 
     pub fn len(&self) -> usize {

@@ -120,7 +120,11 @@ pub fn junction_temp_c(power_w: f64, theta_ja: f64, ambient_c: f64) -> f64 {
 /// The resistance of a part's `Value` property, in ohms: "10k" is 10_000,
 /// "1meg" is 1e6. `None` when the text is not a resistance.
 pub fn value_ohms(text: &str) -> Option<f64> {
-    prefixed_value(text)
+    use elec_lang::units::{BaseUnit, parse_value};
+    prefixed_value(text).or_else(|| {
+        let value = parse_value(text.trim(), elec_lang::Span::new(0, 0))?;
+        matches!(value.base, None | Some(BaseUnit::Ohm)).then(|| value.scaled())
+    })
 }
 
 /// The θJA of a part: its `ThetaJA` property (a bare number, °C/W) when
@@ -518,6 +522,7 @@ R2.pin2 -- GND
 
     #[test]
     fn value_ohms_reads_resistance_units() {
+        assert_eq!(value_ohms("4k7"), Some(4700.0));
         assert_eq!(value_ohms("10k"), Some(10e3));
         assert_eq!(value_ohms("20kOhm"), Some(20e3));
         assert_eq!(value_ohms("1M"), Some(1e6));

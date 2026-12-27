@@ -2,152 +2,241 @@
 //!
 //! Consumes tokens from [`crate::lexer`] and produces [`crate::ast::Document`]
 //! plus diagnostics with spans. Never panics on bad input: errors are
-//! collected and parsing continues where possible (best-effort recovery).
+//! collected and parsing goes on in the next line.
+//!
+//! The words of the language are reserved only where they begin a
+//! statement: `param = 10k` and `test -- R1` are about things so named.
 
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
-use crate::lexer::{Token, lex};
-use crate::span::{LineMap, Span};
+use crate::lexer::{Token, lex_file};
+use crate::span::{LineMap, Span, span_text};
 use crate::units::{self, Value};
 
 #[derive(Debug, Default)]
-pub struct Parser {
-    pub tokens: Vec<Token>,
-    pub pos: usize,
-    pub diagnostics: Vec<Diagnostic>,
-    pub src: String,
+struct Parser {
+    tokens: Vec<Token>,
+    pos: usize,
+    diagnostics: Vec<Diagnostic>,
+    src: String,
+    file: u32,
 }
 
 /// Parse `src` into a Document. Diagnostics are returned alongside the AST.
 pub fn parse(src: &str) -> (Document, Vec<Diagnostic>, LineMap) {
-    let (tokens, lex_errors) = lex(src);
-    let lm = LineMap::new(src);
-    let diags: Vec<Diagnostic> = lex_errors
-        .into_iter()
-        .map(|e| Diagnostic::error(e.span, e.message))
-        .collect();
-    let mut p = Parser {
-        tokens,
-        pos: 0,
-        diagnostics: diags,
-        src: src.to_string(),
-    };
-    let doc = p.parse_document();
-    (doc, p.diagnostics, lm)
+    parse_file(src, 0)
+}
+
+/// [`parse`], with the spans in the project's file number `file`.
+pub fn parse_file(src: &str, file: u32) -> (Document, Vec<Diagnostic>, LineMap) {
+    let (tokens, lex_errors) = lex_file(src, file);
+    let diagnostics =
+        lex_errors.into_iter().map(|e| Diagnostic::error(e.span, e.message)).collect();
+    let mut parser = Parser { tokens, pos: 0, diagnostics, src: src.to_string(), file };
+    let document = parser.parse_document();
+    (document, parser.diagnostics, LineMap::new(src))
 }
 
 impl Parser {
     // ---------------------------------------------------------- helpers
 
     fn peek(&self) -> Token {
-        self.tokens.get(self.pos).cloned().unwrap_or(Token::Eof)
-    }
-
-    /// The identifier at the cursor without consuming it, else `None`.
-    fn peek_ident_name(&self) -> Option<String> {
-        match self.peek() {
-            Token::Ident { name, .. } => Some(name),
-            _ => None,
-        }
+        self.peek_at(0)
     }
 
     fn peek_at(&self, n: usize) -> Token {
         self.tokens.get(self.pos + n).cloned().unwrap_or(Token::Eof)
     }
 
-    fn advance(&mut self) -> Token {
-        let t = self.peek().clone();
-        if self.pos < self.tokens.len() {
-            self.pos += 1;
+    /// The identifier at the cursor without consuming it, else `None`.
+    fn peek_word(&self) -> Option<String> {
+        match self.peek() {
+            Token::Ident { name, .. } => Some(name),
+            _ => None,
         }
-        t
     }
 
-    fn at_eof(&self) -> bool {
-        matches!(self.peek(), Token::Eof)
+    fn advance(&mut self) {
+        self.pos = (self.pos + 1).min(self.tokens.len());
     }
 
-    /// Skip Newline tokens.
-    fn skip_newlines(&mut self) {
-        while matches!(self.peek(), Token::Newline) {
+    fn at(&self, token: &Token) -> bool {
+        std::mem::discriminant(&self.peek()) == std::mem::discriminant(token)
+    }
+
+    /// Consumes `token` if it is next.
+    fn eat(&mut self, token: &Token) -> bool {
+        let there = self.at(token);
+        if there {
             self.advance();
         }
+        there
+    }
+
+    /// Consumes the word `word` if it is next.
+    fn eat_word(&mut self, word: &str) -> bool {
+        let there = self.peek_word().as_deref() == Some(word);
+        if there {
+            self.advance();
+        }
+        there
+    }
+
+    fn skip_newlines(&mut self) {
+        while self.eat(&Token::Newline) {}
     }
 
     /// Consume a specific token if present, else record an error.
-    fn expect(&mut self, t: &Token) -> bool {
-        if std::mem::discriminant(&self.peek()) == std::mem::discriminant(t) {
-            self.advance();
-            true
-        } else {
-            let found = self.peek().describe();
-            let want = t.describe();
-            self.error_here(format!("expected {want}, found {found}"));
+    fn expect(&mut self, token: &Token) -> bool {
+        self.eat(token) || {
+            self.expected(&token.describe());
             false
         }
     }
 
-    /// Record an error at the current token's span (or a synthesized span).
-    fn error_here(&mut self, msg: String) {
-        let span = self.peek().span().unwrap_or(Span::new(0, 0));
-        self.diagnostics.push(Diagnostic::error(span, msg));
+    /// Records that `what` should have been here.
+    fn expected(&mut self, what: &str) {
+        let found = self.peek().describe();
+        self.error_here(format!("expected {what}, found {found}"));
     }
 
-    fn error_span(&mut self, span: Span, msg: String) {
-        self.diagnostics.push(Diagnostic::error(span, msg));
+    /// Record an error at the current token, or, for one that has no place
+    /// of its own, at what is before it.
+    fn error_here(&mut self, message: String) {
+        let span = self.peek().span().unwrap_or_else(|| self.last_span());
+        self.error(span, message);
     }
 
-    #[allow(dead_code)] // used by later milestones (warnings, string idents)
-    fn warning_here(&mut self, msg: String) {
-        let span = self.peek().span().unwrap_or(Span::new(0, 0));
-        self.diagnostics.push(Diagnostic::warning(span, msg));
+    fn error(&mut self, span: Span, message: String) {
+        self.diagnostics.push(Diagnostic::error(span, message));
+    }
+
+    /// The last consumed token that has a span.
+    fn last_span(&self) -> Span {
+        let before = &self.tokens[..self.pos.min(self.tokens.len())];
+        let last = before.iter().rev().find_map(Token::span);
+        last.unwrap_or_else(|| Span::new(0, 0).in_file(self.file))
+    }
+
+    /// From `start` to the end of the last consumed token.
+    fn since(&self, start: Span) -> Span {
+        start.to(self.last_span().end)
     }
 
     fn eat_ident(&mut self) -> Option<Ident> {
-        if let Token::Ident { name, span } = self.peek().clone() {
-            self.advance();
-            Some(Ident { name, span })
-        } else {
-            None
-        }
+        let Token::Ident { name, span } = self.peek() else { return None };
+        self.advance();
+        Some(Ident { name, span })
     }
 
     fn expect_ident(&mut self) -> Option<Ident> {
-        if let Some(id) = self.eat_ident() {
-            Some(id)
-        } else {
-            let found = self.peek().describe();
-            self.error_here(format!("expected identifier, found {found}"));
-            None
+        let id = self.eat_ident();
+        if id.is_none() {
+            self.expected("a name");
         }
+        id
     }
 
-    #[allow(dead_code)] // used by later milestones
-    fn eat_str(&mut self) -> Option<String> {
-        if let Token::Str { value, .. } = self.peek().clone() {
+    /// A name or a path, `U1.R2`; its last step may be a pin's number.
+    fn expect_path(&mut self) -> Option<Ident> {
+        let mut path = self.expect_ident()?;
+        while self.at(&Token::Dot) {
             self.advance();
-            Some(value)
-        } else {
-            None
+            match self.peek() {
+                Token::Ident { name, span } => {
+                    path.name = format!("{}.{name}", path.name);
+                    path.span = path.span.to(span.end);
+                }
+                Token::Number { span } => {
+                    path.name = format!("{}.{}", path.name, span_text(&self.src, span));
+                    path.span = path.span.to(span.end);
+                }
+                _ => {
+                    self.expected(&format!("a pin or a part after `{}.`", path.name));
+                    return None;
+                }
+            }
+            self.advance();
+        }
+        Some(path)
+    }
+
+    /// Names with commas between them.
+    fn expect_names(&mut self) -> Option<Vec<Ident>> {
+        let mut names = vec![self.expect_ident()?];
+        while self.eat(&Token::Comma) {
+            self.skip_newlines();
+            names.push(self.expect_ident()?);
+        }
+        Some(names)
+    }
+
+    fn expect_str(&mut self, what: &str) -> Option<(String, Span)> {
+        if let Token::Str { value, span } = self.peek() {
+            self.advance();
+            return Some((value, span));
+        }
+        self.expected(what);
+        None
+    }
+
+    /// The name of a block, which it may do without.
+    fn optional_name(&mut self) -> (String, Span) {
+        match self.peek() {
+            Token::Str { value, span } => {
+                self.advance();
+                (value, span)
+            }
+            _ => (String::new(), self.last_span()),
         }
     }
 
     /// Parse a numeric literal (with units) or record an error.
-    fn expect_number(&mut self) -> Option<Value> {
-        if let Token::Number { span } = self.peek().clone() {
-            let text = crate::span::span_text(&self.src, span).to_string();
+    fn expect_number(&mut self, what: &str) -> Option<Value> {
+        let Token::Number { span } = self.peek() else {
+            self.expected(what);
+            return None;
+        };
+        self.advance();
+        let text = span_text(&self.src, span).to_string();
+        let value = units::parse_value(&text, span);
+        if value.is_none() {
+            self.error(span, format!("invalid number or unit `{text}`"));
+        }
+        value
+    }
+
+    /// Goes to the end of a line that made no sense, or of its block.
+    fn skip_line(&mut self) {
+        while !matches!(self.peek(), Token::Newline | Token::RBrace | Token::Eof) {
             self.advance();
-            match units::parse_value(&text, span) {
-                Some(v) => Some(v),
-                None => {
-                    self.error_span(span, format!("invalid number or unit `{text}`"));
-                    None
-                }
+        }
+    }
+
+    /// The items of a block, `{` to `}`. `item` parses one, and returns
+    /// whether it could.
+    fn block(&mut self, what: &str, mut item: impl FnMut(&mut Self) -> bool) -> bool {
+        self.skip_newlines();
+        let open = self.last_span();
+        if !self.expect(&Token::LBrace) {
+            return false;
+        }
+        loop {
+            self.skip_newlines();
+            if self.eat(&Token::RBrace) {
+                return true;
             }
-        } else {
-            let found = self.peek().describe();
-            self.error_here(format!("expected number, found {found}"));
-            None
+            if self.at(&Token::Eof) {
+                self.error(open, format!("this {what} is not closed: `}}` is missing"));
+                return true;
+            }
+            let before = self.pos;
+            if !item(self) {
+                self.skip_line();
+            }
+            if self.pos == before {
+                self.advance();
+            }
         }
     }
 
@@ -157,43 +246,40 @@ impl Parser {
         let mut items = Vec::new();
         loop {
             self.skip_newlines();
-            if self.at_eof() {
-                break;
+            if self.at(&Token::Eof) {
+                return Document { items };
             }
-            match self.parse_item() {
-                Some(item) => items.push(item),
-                None => {
-                    // recovery: skip to next newline
-                    while !matches!(self.peek(), Token::Newline | Token::Eof) {
-                        self.advance();
-                    }
+            let before = self.pos;
+            if !self.parse_item(&mut items) {
+                self.skip_line();
+                if self.pos == before {
+                    self.advance();
                 }
             }
         }
-        Document { items }
     }
 
-    fn parse_item(&mut self) -> Option<Item> {
-        match self.peek() {
-            Token::Ident { name, .. } => match name.as_str() {
-                "project" => self.parse_project().map(Item::Project),
-                "board" => self.parse_board().map(Item::Board),
-                "circuit" => self.parse_circuit().map(Item::Circuit),
-                "net" => self.parse_net_decl().map(Item::NetDecl),
-                "import" => self.parse_import().map(Item::Import),
-                "test" => self.parse_test().map(Item::Test),
-                _ => self.parse_assign_or_connect().map(|a| match a {
-                    Stmt::Assign(a) => Item::Assign(a),
-                    Stmt::Connect(c) => Item::Connect(c),
-                }),
-            },
-            Token::Eof => None,
-            other => {
-                let found = other.describe();
-                self.error_here(format!("expected top-level item, found {found}"));
-                None
-            }
-        }
+    /// One statement, which may be several items: `R1, R2 = 10k`.
+    fn parse_item(&mut self, items: &mut Vec<Item>) -> bool {
+        // A name is what `=`, `--`, `.` or `,` follow, whatever word it is.
+        let named =
+            matches!(self.peek_at(1), Token::Eq | Token::DashDash | Token::Dot | Token::Comma);
+        let word = self.peek_word().unwrap_or_default();
+        let item = match word.as_str() {
+            _ if named => return self.parse_assign_or_connect(items).is_some(),
+            "import" => self.parse_import().map(Item::Import),
+            "project" => self.parse_project().map(Item::Project),
+            "board" => self.parse_board().map(Item::Board),
+            "circuit" => self.parse_circuit().map(Item::Circuit),
+            "net" => self.parse_net_decl().map(Item::NetDecl),
+            "test" => self.parse_test().map(Item::Test),
+            "param" => self.parse_param().map(Item::Param),
+            "simulate" => self.parse_sim().map(Item::Simulate),
+            _ => return self.parse_assign_or_connect(items).is_some(),
+        };
+        let parsed = item.is_some();
+        items.extend(item);
+        parsed
     }
 
     // ---------------------------------------------------------- project
@@ -201,339 +287,280 @@ impl Parser {
     fn parse_project(&mut self) -> Option<ProjectBlock> {
         let start = self.peek().span()?;
         self.advance(); // 'project'
-        let name = match self.peek().clone() {
-            Token::Str { value, span } => {
-                self.advance();
-                (value, span)
-            }
-            other => {
-                let found = other.describe();
-                self.error_here(format!("expected project name string, found {found}"));
-                return None;
-            }
-        };
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
+        let (name, name_span) = self.expect_str("the project's name, in quotes")?;
         let mut body = Vec::new();
-        loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { name, .. } if name == "simulate" => {
-                    if let Some(sim) = self.parse_sim() {
-                        body.push(ProjectItem::Sim(sim));
-                    }
-                }
-                Token::RBrace => {
-                    self.advance();
-                    break;
-                }
-                Token::Eof => {
-                    self.error_here("expected `}` to close project block".to_string());
-                    break;
-                }
-                other => {
-                    let found = other.describe();
-                    self.error_here(format!(
-                        "expected `simulate` or `}}` in project, found {found}"
-                    ));
-                    self.advance();
-                }
+        let done = self.block("project", |parser| {
+            if parser.peek_word().as_deref() == Some("simulate") {
+                let sim = parser.parse_sim();
+                let parsed = sim.is_some();
+                body.extend(sim.map(ProjectItem::Sim));
+                return parsed;
             }
-        }
-        Some(ProjectBlock {
-            name: name.0,
-            name_span: name.1,
-            body,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+            parser.expected("`simulate` or `}` in project");
+            false
+        });
+        done.then(|| ProjectBlock { name, name_span, body, span: self.since(start) })
     }
 
-    // ---------------------------------------------------------------- import
+    // ---------------------------------------------------------- import
 
-    /// `import "blocks.ecl"` — pull another file's items into this one.
+    /// `import "power.ecl"`, `import "filters.ecl" as filters` or
+    /// `import lowpass, highpass from "filters.ecl"`.
     fn parse_import(&mut self) -> Option<Import> {
         let start = self.peek().span()?;
         self.advance(); // 'import'
-        let path = match self.peek().clone() {
-            Token::Str { value, span } => {
-                self.advance();
-                (value, span)
-            }
-            other => {
-                let found = other.describe();
-                self.error_here(format!("expected import path string, found {found}"));
+        if self.peek_word().is_some() {
+            let names = self.expect_names()?;
+            if !self.eat_word("from") {
+                self.expected("`from` and the file");
                 return None;
             }
+            let (path, span) = self.expect_str("the file to import, in quotes")?;
+            return Some(Import { path, names: ImportNames::Only(names), span: start.to(span.end) });
+        }
+        let (path, _) = self.expect_str("the file to import, in quotes")?;
+        let names = match self.eat_word("as") {
+            true => ImportNames::As(self.expect_ident()?),
+            false => ImportNames::All,
         };
-        Some(Import {
-            path: path.0,
-            span: Span::new(start.start, path.1.end),
-        })
+        Some(Import { path, names, span: self.since(start) })
     }
 
-    // ------------------------------------------------------------------- test
+    // ---------------------------------------------------------- param
 
-    /// `test "name" { <check> }` where the check is one of:
-    ///
-    /// - `node <name> = <value> [tolerance = <frac>]`
-    /// - `value <part> = <value>`
-    /// - `current <part> = <value>`
-    fn parse_test(&mut self) -> Option<TestBlock> {
+    fn parse_param(&mut self) -> Option<Param> {
         let start = self.peek().span()?;
-        self.advance(); // 'test'
-        let name = match self.peek().clone() {
-            Token::Str { value, span } => {
-                self.advance();
-                (value, span)
-            }
-            other => {
-                let found = other.describe();
-                self.error_here(format!("expected test name string, found {found}"));
-                return None;
-            }
-        };
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
-        self.skip_newlines();
-        let kind = match self.eat_ident() {
-            Some(id) if id.name == "node" => TestKind::Node,
-            Some(id) if id.name == "value" => TestKind::Value,
-            Some(id) if id.name == "current" => TestKind::Current,
-            Some(id) => {
-                self.error_span(id.span, format!("unknown test kind `{}`", id.name));
-                return None;
-            }
-            None => {
-                let found = self.peek().describe();
-                self.error_here(format!("expected `node`, `value` or `current`, found {found}"));
-                return None;
-            }
-        };
-        // The target: a node name or a part reference.
-        let target = match self.eat_ident() {
-            Some(id) => id.name,
-            None => {
-                let found = self.peek().describe();
-                self.error_here(format!("expected test target, found {found}"));
-                return None;
-            }
-        };
+        self.advance(); // 'param'
+        let name = self.expect_ident()?;
         if !self.expect(&Token::Eq) {
             return None;
         }
-        let expected = self.expect_number()?;
-        // An optional relative tolerance: `tolerance = 0.1`.
+        let value = self.parse_param_value()?;
+        Some(Param { name, value, span: self.since(start) })
+    }
+
+    // ---------------------------------------------------------- test
+
+    /// `test "name" { … }`, with one check a line; see [`Check`].
+    fn parse_test(&mut self) -> Option<TestBlock> {
+        let start = self.peek().span()?;
+        self.advance(); // 'test'
+        let (name, _) = self.expect_str("the test's name, in quotes")?;
+        let mut checks = Vec::new();
+        let done = self.block("test", |parser| {
+            let check = parser.parse_check();
+            let parsed = check.is_some();
+            checks.extend(check);
+            parsed
+        });
+        done.then(|| TestBlock { name, checks, span: self.since(start) })
+    }
+
+    fn parse_check(&mut self) -> Option<Check> {
+        let Some(id) = self.eat_ident() else {
+            self.expected("`voltage`, `current` or `value`");
+            return None;
+        };
+        let kind = match id.name.as_str() {
+            "voltage" | "node" => TestKind::Node,
+            "current" => TestKind::Current,
+            "value" => TestKind::Value,
+            other => {
+                let message = "write `voltage`, `current` or `value`";
+                self.error(id.span, format!("unknown test kind `{other}`: {message}"));
+                return None;
+            }
+        };
+        let target = self.expect_path()?.name;
+        let comparison = match self.peek() {
+            Token::Eq => Comparison::Equal,
+            Token::Less => Comparison::Below,
+            Token::Greater => Comparison::Above,
+            _ => {
+                self.expected("`=`, `<` or `>`");
+                return None;
+            }
+        };
+        self.advance();
+        let expected = self.expect_number("a number")?;
         let mut tolerance = None;
+        // On a line of its own, in older code.
+        let line_end = self.pos;
         self.skip_newlines();
-        if self.peek_ident_name().as_deref() == Some("tolerance") {
-            self.advance(); // 'tolerance'
+        let relative = |value: Value| Tolerance::Relative(value.scaled());
+        if self.eat(&Token::PlusMinus) {
+            let value = self.expect_number("a tolerance, as `5%` or `10mV`")?;
+            tolerance = Some(match value.prefix {
+                Some(units::SiPrefix::Percent) => relative(value),
+                _ => Tolerance::Absolute(value.scaled()),
+            });
+        } else if self.eat_word("tolerance") {
             if !self.expect(&Token::Eq) {
                 return None;
             }
-            let t = self.expect_number()?;
-            tolerance = Some(t.scaled());
+            tolerance = Some(relative(self.expect_number("a tolerance, as `5%`")?));
+        } else {
+            self.pos = line_end;
         }
-        self.skip_newlines();
-        if !self.expect(&Token::RBrace) {
-            return None;
-        }
-        Some(TestBlock {
-            name: name.0,
-            kind,
-            target,
-            expected,
-            tolerance,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+        let span = self.since(id.span);
+        Some(Check { kind, target, comparison, expected, tolerance, span })
     }
 
-    fn last_span_end(&self) -> usize {
-        // approximate: end of last consumed token
-        self.tokens
-            .get(self.pos.saturating_sub(1))
-            .and_then(|t| t.span())
-            .map(|s| s.end)
-            .unwrap_or(0)
-    }
+    // ---------------------------------------------------------- simulate
 
     fn parse_sim(&mut self) -> Option<SimBlock> {
         let start = self.peek().span()?;
         self.advance(); // 'simulate'
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
         let mut analyses = Vec::new();
-        loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { name, span } if name == "analysis" => {
-                    // `analysis <kind> [params]`
-                    self.advance();
-                    self.skip_newlines();
-                    if let Token::Ident { name: kname, span: kspan } = self.peek() {
-                        if !is_analysis_kind(&kname) {
-                            let found = self.peek().describe();
-                            self.error_here(format!(
-                                "expected analysis name (op/dc/ac/tran/noise/sp/temp), found {found}"
-                            ));
-                            self.advance();
-                            continue;
-                        }
-                        let kind = Ident { name: kname, span: kspan };
-                        self.advance();
-                        let params = self.parse_analysis_params();
-                        let end = self.last_span_end();
-                        analyses.push(Analysis {
-                            kind,
-                            params,
-                            span: Span::new(start.start, end),
-                        });
-                    } else {
-                        let found = self.peek().describe();
-                        self.error_here(format!(
-                            "expected analysis name after `analysis`, found {found}"
-                        ));
-                    }
-                }
-                Token::Ident { name, span } if is_analysis_kind(&name) => {
-                    let kind = Ident {
-                        name: name.clone(),
-                        span,
-                    };
-                    self.advance();
-                    let params = self.parse_analysis_params();
-                    let end = self.last_span_end();
-                    analyses.push(Analysis {
-                        kind,
-                        params,
-                        span: Span::new(start.start, end),
-                    });
-                }
-                Token::RBrace => {
-                    self.advance();
-                    break;
-                }
-                Token::Eof => {
-                    self.error_here("expected `}` to close simulate block".to_string());
-                    break;
-                }
-                other => {
-                    let found = other.describe();
-                    self.error_here(format!(
-                        "expected analysis name (op/dc/ac/tran/noise/sp/temp), found {found}"
-                    ));
-                    self.advance();
-                }
-            }
-        }
-        Some(SimBlock {
-            analyses,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+        let done = self.block("simulate", |parser| {
+            parser.eat_word("analysis");
+            let analysis = parser.parse_analysis();
+            let parsed = analysis.is_some();
+            analyses.extend(analysis);
+            parsed
+        });
+        done.then(|| SimBlock { analyses, span: self.since(start) })
     }
 
-    /// Params inside an analysis: `key [= value...]` lines, or positional.
-    /// Each param line consumes one key (ident) + following values.
-    fn parse_analysis_params(&mut self) -> Vec<AnalysisParam> {
+    fn parse_analysis(&mut self) -> Option<Analysis> {
+        let kind = self.eat_ident().and_then(|mut kind| {
+            if kind.name == "transient" {
+                kind.name = "tran".into();
+            }
+            let known = ["op", "dc", "ac", "tran", "noise", "sp", "temp"];
+            if known.contains(&kind.name.as_str()) {
+                return Some(kind);
+            }
+            self.pos -= 1;
+            None
+        });
+        let Some(kind) = kind else {
+            self.expected("an analysis (op, dc, ac, tran)");
+            return None;
+        };
         let mut params = Vec::new();
-        // An analysis may carry a brace-delimited param block: `tran { t0 = 0 }`.
-        // If we see `{` first, consume it and require the matching `}` at the end.
-        let mut braced = false;
-        if matches!(self.peek(), Token::LBrace) {
-            self.advance();
-            braced = true;
-        }
-        loop {
-            if !braced {
-                // Bare analysis (no brace block): params end at a newline.
-                if matches!(self.peek(), Token::Newline | Token::Eof | Token::RBrace) {
-                    break;
+        if self.at(&Token::LBrace) {
+            self.block("analysis", |parser| {
+                let param = parser.parse_analysis_param();
+                let parsed = param.is_some();
+                params.extend(param);
+                parsed
+            });
+        } else {
+            while !matches!(self.peek(), Token::Newline | Token::RBrace | Token::Eof) {
+                match self.parse_analysis_param() {
+                    Some(param) => params.push(param),
+                    None => self.skip_line(),
                 }
             }
-            self.skip_newlines();
-            match self.peek() {
-                // Positional values (a bare number, like `tran 1u 1m`):
-                // one param with a generated key, values gathered here.
-                Token::Number { .. } | Token::Str { .. } => {
-                    let key_span = self.peek().span().unwrap_or_else(|| Span::new(0, 0));
-                    let key = Ident {
-                        name: String::new(),
-                        span: key_span,
-                    };
-                    let mut values = Vec::new();
-                    self.gather_param_values(&mut values);
-                    params.push(AnalysisParam {
-                        key,
-                        values,
-                        span: key_span,
-                    });
-                }
-                Token::Ident { name, span } => {
-                    let key = Ident {
-                        name: name.clone(),
-                        span,
-                    };
-                    let key_span = span;
-                    self.advance();
-                    let mut values = Vec::new();
-                    // optional '='
-                    if matches!(self.peek(), Token::Eq) {
-                        self.advance();
-                    }
-                    self.gather_param_values(&mut values);
-                    params.push(AnalysisParam {
-                        key,
-                        values,
-                        span: key_span,
-                    });
-                }
-                Token::RBrace if braced => {
-                    self.advance();
-                    break;
-                }
-                Token::RBrace | Token::Eof => break,
-                _ => {
-                    // unexpected token inside params; skip
-                    self.advance();
-                }
-            }
+            params = self.spoken_analysis(&kind, params);
         }
-        params
+        let span = self.since(kind.span);
+        Some(Analysis { kind, params, span })
     }
 
-    /// Gather param values until a newline, `}`, or EOF: numbers (with
-    /// units), strings, and idents.
-    fn gather_param_values(&mut self, values: &mut Vec<ParamValue>) {
-        loop {
-            match self.peek() {
-                Token::Number { span } => {
-                    let sp = span;
-                    let text = crate::span::span_text(&self.src, sp).to_string();
-                    if let Some(v) = units::parse_value(&text, sp) {
-                        values.push(ParamValue::Num(v));
-                    } else {
-                        self.error_span(sp, format!("invalid number or unit `{text}`"));
-                    }
-                    self.advance();
-                }
-                Token::Str { value, .. } => {
-                    let value = value.clone();
-                    self.advance();
-                    values.push(ParamValue::Str(value));
-                }
-                Token::Ident { .. } => {
-                    if let Some(id) = self.eat_ident() {
-                        values.push(ParamValue::Word(id.name));
-                    }
-                }
-                _ => break,
+    /// `key = value…`, `key value…` or only values, which get an empty key.
+    fn parse_analysis_param(&mut self) -> Option<AnalysisParam> {
+        let start = self.peek().span();
+        let key = self.eat_ident();
+        if key.is_some() {
+            self.eat(&Token::Eq);
+        }
+        let mut values = Vec::new();
+        while matches!(self.peek(), Token::Number { .. } | Token::Str { .. } | Token::Ident { .. })
+        {
+            // `from = 0  to = 3`: the next key.
+            if matches!(self.peek_at(1), Token::Eq) {
+                break;
+            }
+            values.push(self.parse_param_value()?);
+        }
+        let (Some(span), false) = (start, key.is_none() && values.is_empty()) else {
+            self.expected("a value");
+            return None;
+        };
+        let key = key.unwrap_or(Ident { name: String::new(), span });
+        Some(AnalysisParam { key, values, span })
+    }
+
+    /// An analysis in words, `ac 1Hz to 1MHz points 20`, `tran 10ms` or
+    /// `dc VCC 0V to 5V step 100mV`, in the order its positional form has.
+    fn spoken_analysis(&mut self, kind: &Ident, params: Vec<AnalysisParam>) -> Vec<AnalysisParam> {
+        let mut words = Vec::new();
+        for param in &params {
+            if !param.key.name.is_empty() {
+                words.push(ParamValue::Word(param.key.name.clone()));
+            }
+            words.extend(param.values.iter().cloned());
+        }
+        let role = |word: &str| ["from", "to", "for", "step", "points"].contains(&word);
+        let spoken = words.iter().any(|w| matches!(w, ParamValue::Word(w) if role(w)));
+        let named = matches!(words.first(), Some(ParamValue::Word(w)) if w != "src" && !role(w));
+        if !(spoken || kind.name == "dc" && named) {
+            return params;
+        }
+        let mut roles: Vec<(String, Value)> = Vec::new();
+        let mut source = None;
+        let mut current = "from".to_string();
+        for word in words {
+            match word {
+                ParamValue::Word(word) if role(&word) => current = word,
+                ParamValue::Word(word) | ParamValue::Str(word) => source = Some(word),
+                ParamValue::Num(value) => roles.push((current.clone(), value)),
             }
         }
+        if !spoken {
+            // `dc VCC 0 5 0.1`: only the source is told by a word.
+            let key = |name: &str| Ident { name: name.into(), span: kind.span };
+            let source = source.map(ParamValue::Word).into_iter().collect();
+            let values = roles.into_iter().map(|(_, value)| ParamValue::Num(value)).collect();
+            return vec![
+                AnalysisParam { key: key("src"), values: source, span: kind.span },
+                AnalysisParam { key: key(""), values, span: kind.span },
+            ];
+        }
+        let find = |name: &str| roles.iter().find(|role| role.0 == name).map(|role| role.1.clone());
+        let plain = |number: f64| Value {
+            magnitude: number,
+            prefix: None,
+            base: None,
+            text: format!("{number:e}"),
+            span: kind.span,
+        };
+        let (from, to, step) = (find("from"), find("to"), find("step"));
+        let values = match kind.name.as_str() {
+            "ac" => {
+                let (Some(from), Some(to)) = (from, to) else {
+                    self.error(kind.span, "say from where to where: `ac 1Hz to 1MHz`".into());
+                    return params;
+                };
+                vec![find("points").unwrap_or_else(|| plain(20.0)), from, to]
+            }
+            "tran" => {
+                let Some(stop) = to.or_else(|| find("for")).or(from) else {
+                    self.error(kind.span, "say for how long: `tran 10ms`".into());
+                    return params;
+                };
+                step.into_iter().chain([stop]).collect()
+            }
+            _ => {
+                let (Some(from), Some(to)) = (from, to) else {
+                    let example = format!("`{} VCC 0V to 5V step 100mV`", kind.name);
+                    self.error(kind.span, format!("say from where to where: {example}"));
+                    return params;
+                };
+                let step = step.unwrap_or_else(|| plain((to.scaled() - from.scaled()) / 100.0));
+                vec![from, to, step]
+            }
+        };
+        let param = |name: &str, values: Vec<ParamValue>| AnalysisParam {
+            key: Ident { name: name.into(), span: kind.span },
+            values,
+            span: kind.span,
+        };
+        let source = source.map(|source| param("src", vec![ParamValue::Word(source)]));
+        let values = param("", values.into_iter().map(ParamValue::Num).collect());
+        source.into_iter().chain([values]).collect()
     }
 
     // ---------------------------------------------------------- board
@@ -541,376 +568,154 @@ impl Parser {
     fn parse_board(&mut self) -> Option<BoardBlock> {
         let start = self.peek().span()?;
         self.advance(); // 'board'
-        let name = match self.peek().clone() {
-            Token::Str { value, span } => {
-                self.advance();
-                (value, span)
-            }
-            other => {
-                let found = other.describe();
-                self.error_here(format!("expected board name string, found {found}"));
-                return None;
-            }
-        };
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
+        let (name, name_span) = self.optional_name();
         let mut items = Vec::new();
-        loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { name, .. } => match name.as_str() {
-                    "stackup" => {
-                        if let Some(s) = self.parse_stackup() {
-                            items.push(BoardItem::Stackup(s));
-                        }
-                    }
-                    "rules" => {
-                        if let Some(r) = self.parse_rules() {
-                            items.push(BoardItem::Rules(r));
-                        }
-                    }
-                    "place" => {
-                        if let Some(p) = self.parse_place() {
-                            items.push(BoardItem::Place(p));
-                        }
-                    }
-                    "route" => {
-                        if let Some(r) = self.parse_route() {
-                            items.push(BoardItem::Route(r));
-                        }
-                    }
-                    "}" => {
-                        self.advance();
-                        break;
-                    }
-                    _ => {
-                        let found = self.peek().describe();
-                        self.error_here(format!(
-                            "expected stackup/rules/place/route/`}}` in board, found {found}"
-                        ));
-                        self.advance();
-                    }
-                },
-                Token::RBrace => {
-                    self.advance();
-                    break;
+        let done = self.block("board", |parser| {
+            let item = match parser.peek_word().as_deref() {
+                Some("stackup") => parser.parse_stackup().map(BoardItem::Stackup),
+                Some("rules") => parser.parse_rules().map(BoardItem::Rules),
+                Some("place") => parser.parse_place().map(|place| BoardItem::Place(Box::new(place))),
+                Some("route") => parser.parse_route().map(BoardItem::Route),
+                _ => {
+                    parser.expected("`place`, `route`, `rules`, `stackup` or `}` in board");
+                    None
                 }
-                Token::Eof => {
-                    self.error_here("expected `}` to close board block".to_string());
-                    break;
-                }
-                other => {
-                    let found = other.describe();
-                    self.error_here(format!("expected board item, found {found}"));
-                    self.advance();
-                }
-            }
-        }
-        Some(BoardBlock {
-            name: name.0,
-            name_span: name.1,
-            items,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+            };
+            let parsed = item.is_some();
+            items.extend(item);
+            parsed
+        });
+        done.then(|| BoardBlock { name, name_span, items, span: self.since(start) })
     }
 
     fn parse_stackup(&mut self) -> Option<Stackup> {
         let start = self.peek().span()?;
         self.advance(); // 'stackup'
-        // optional layer count
-        if let Token::Number { .. } = self.peek() {
+        // An optional layer count.
+        if matches!(self.peek(), Token::Number { .. }) {
             self.advance();
         }
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
         let mut layers = Vec::new();
-        loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { name, span } if name.starts_with(|c: char| c.is_ascii_uppercase()) || name == "layer" => {
-                    // `layer F.Cu { ... }` keyword form, or bare `F.Cu { ... }`.
-                    // The lexer splits on '.', so join ident '.' ident into one name.
-                    let mut name = name.clone();
-                    let mut span = span;
-                    if name == "layer" {
-                        self.advance(); // consume 'layer' keyword
-                        span = self.peek().span().unwrap_or(span);
-                        name = match self.peek().clone() {
-                            Token::Ident { name, .. } => name,
-                            other => {
-                                let found = other.describe();
-                                self.error_here(format!("expected layer name after `layer`, found {found}"));
-                                String::new()
-                            }
-                        };
-                    }
-                    let lname = if matches!(self.peek_at(1), Token::Dot) {
-                        let mut s = name;
-                        self.advance(); // ident
-                        self.advance(); // '.'
-                        if let Token::Ident { name: n2, .. } = self.peek().clone() {
-                            s.push('.');
-                            s.push_str(&n2);
-                            self.advance();
-                        }
-                        s
-                    } else {
-                        name
-                    };
-                    let lspan = span;
-                    self.skip_newlines();
-                    if !self.expect(&Token::LBrace) {
-                        break;
-                    }
-                    let mut props = Vec::new();
-                    loop {
-                        self.skip_newlines();
-                        match self.peek() {
-                            Token::Ident { .. } => {
-                                if let Some(k) = self.eat_ident() {
-                                    let kspan = k.span;
-                                    if matches!(self.peek(), Token::Eq) {
-                                        self.advance();
-                                    }
-                                    let v = self.parse_param_value();
-                                    props.push(LayerProp {
-                                        key: k,
-                                        value: v,
-                                        span: kspan,
-                                    });
-                                }
-                            }
-                            Token::RBrace => {
-                                self.advance();
-                                break;
-                            }
-                            Token::Eof => break,
-                            _ => {
-                                self.advance();
-                            }
-                        }
-                    }
-                    layers.push(Layer {
-                        name: lname,
-                        name_span: lspan,
-                        props,
-                        span: Span::new(lspan.start, self.last_span_end()),
-                    });
-                }
-                Token::RBrace => {
-                    self.advance();
-                    break;
-                }
-                Token::Eof => {
-                    self.error_here("expected `}` to close stackup block".to_string());
-                    break;
-                }
-                other => {
-                    let found = other.describe();
-                    self.error_here(format!("expected layer or `}}` in stackup, found {found}"));
-                    self.advance();
-                }
-            }
-        }
-        Some(Stackup {
-            layers,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+        let done = self.block("stackup", |parser| {
+            // `layer F.Cu { … }`, or only `F.Cu { … }`.
+            parser.eat_word("layer");
+            let Some(name) = parser.expect_path() else { return false };
+            let mut props = Vec::new();
+            let done = parser.block("layer", |parser| {
+                let Some(key) = parser.expect_ident() else { return false };
+                parser.eat(&Token::Eq);
+                let Some(value) = parser.parse_param_value() else { return false };
+                props.push(LayerProp { span: key.span, key, value });
+                true
+            });
+            let span = parser.since(name.span);
+            layers.push(Layer { name: name.name, name_span: name.span, props, span });
+            done
+        });
+        done.then(|| Stackup { layers, span: self.since(start) })
     }
 
     fn parse_rules(&mut self) -> Option<Rules> {
         let start = self.peek().span()?;
         self.advance(); // 'rules'
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
         let mut rules = Vec::new();
-        loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { name, span } => {
-                    let id = Ident {
-                        name: name.clone(),
-                        span,
-                    };
-                    self.advance();
-                    let mut values = Vec::new();
-                    if matches!(self.peek(), Token::Eq) {
-                        self.advance();
-                    }
-                    // min = 150um default = 250um
-                    loop {
-                        match self.peek() {
-                            Token::Number { span } => {
-                                let text = crate::span::span_text(&self.src, span).to_string();
-                                if let Some(v) = units::parse_value(&text, span) {
-                                    values.push(ParamValue::Num(v));
-                                } else {
-                                    self.error_span(span, format!("invalid number `{text}`"));
-                                }
-                                self.advance();
-                            }
-                            Token::Ident { .. } => {
-                                if let Some(id2) = self.eat_ident() {
-                                    values.push(ParamValue::Word(id2.name));
-                                    if matches!(self.peek(), Token::Eq) {
-                                        self.advance();
-                                    }
-                                }
-                            }
-                            _ => break,
-                        }
-                    }
-                    rules.push(Rule {
-                        name: id,
-                        values,
-                        span,
-                    });
-                }
-                Token::RBrace => {
-                    self.advance();
-                    break;
-                }
-                Token::Eof => {
-                    self.error_here("expected `}` to close rules block".to_string());
-                    break;
-                }
-                other => {
-                    let found = other.describe();
-                    self.error_here(format!("expected rule or `}}` in rules, found {found}"));
-                    self.advance();
-                }
+        let done = self.block("rules", |parser| {
+            let Some(name) = parser.expect_ident() else { return false };
+            parser.eat(&Token::Eq);
+            // `min = 150um default = 250um`
+            let mut values = Vec::new();
+            while matches!(parser.peek(), Token::Number { .. } | Token::Ident { .. }) {
+                let Some(value) = parser.parse_param_value() else { return false };
+                values.push(value);
+                parser.eat(&Token::Eq);
             }
-        }
-        Some(Rules {
-            rules,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+            rules.push(Rule { span: name.span, name, values });
+            true
+        });
+        done.then(|| Rules { rules, span: self.since(start) })
     }
 
+    /// `place R1 at 10, 5 on bottom rotated 90`; also `at (10, 5) on B.Cu
+    /// rot = 90`.
     fn parse_place(&mut self) -> Option<Place> {
         let start = self.peek().span()?;
         self.advance(); // 'place'
-        let part = self.expect_ident()?;
+        let part = self.expect_path()?;
         self.skip_newlines();
-        // at
-        match self.peek() {
-            Token::Ident { name, .. } if name == "at" => {
-                self.advance();
-            }
-            _ => {
-                self.error_here("expected `at` in place statement".to_string());
-                return None;
-            }
-        }
-        self.skip_newlines();
-        if !self.expect(&Token::LParen) {
+        if !self.eat_word("at") {
+            self.expected(&format!("`at` and a position, as in `place {} at 10, 5`", part.name));
             return None;
         }
-        let x = self.expect_number()?;
+        self.skip_newlines();
+        let bracket = self.eat(&Token::LParen);
+        let x = self.expect_number("the x position in millimetres")?;
         if !self.expect(&Token::Comma) {
             return None;
         }
-        let y = self.expect_number()?;
-        if !self.expect(&Token::RParen) {
+        let y = self.expect_number("the y position in millimetres")?;
+        if bracket && !self.expect(&Token::RParen) {
             return None;
         }
         let mut layer = None;
         let mut rot = None;
         loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { name, span } if name == "on" => {
-                    self.advance();
-                    // layer name may be dotted (F.Cu); join ident '.' ident
-                    if let Some(id) = self.eat_ident() {
-                        let mut lname = id.name;
-                        if matches!(self.peek(), Token::Dot) {
-                            self.advance();
-                            if let Token::Ident { name: n2, .. } = self.peek().clone() {
-                                lname.push('.');
-                                lname.push_str(&n2);
-                                self.advance();
-                            }
-                        }
-                        layer = Some(lname);
-                    }
+            // The rest may be in the next line.
+            let mut next = 0;
+            while matches!(self.peek_at(next), Token::Newline) {
+                next += 1;
+            }
+            match self.peek_at(next) {
+                Token::Ident { name, .. } if name == "on" => {
+                    self.pos += next + 1;
+                    layer = Some(self.expect_path()?.name);
                 }
-                Token::Ident { name, span } if name == "rot" => {
-                    self.advance();
-                    if matches!(self.peek(), Token::Eq) {
-                        self.advance();
-                    }
-                    rot = self.expect_number();
+                Token::Ident { name, .. } if name == "rot" || name == "rotated" => {
+                    self.pos += next + 1;
+                    self.eat(&Token::Eq);
+                    rot = Some(self.expect_number("an angle in degrees")?);
                 }
                 _ => break,
             }
         }
-        Some(Place {
-            part,
-            x,
-            y,
-            layer,
-            rot,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+        Some(Place { part, x, y, layer, rot, span: self.since(start) })
     }
 
+    /// `route out, VCC 0.3mm`, or a block of such lines.
     fn parse_route(&mut self) -> Option<Route> {
         let start = self.peek().span()?;
         self.advance(); // 'route'
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
         let mut entries = Vec::new();
+        let done = if self.peek_word().is_some() {
+            self.parse_route_entry(&mut entries)
+        } else {
+            self.block("route", |parser| parser.parse_route_entry(&mut entries))
+        };
+        done.then(|| Route { entries, span: self.since(start) })
+    }
+
+    fn parse_route_entry(&mut self, entries: &mut Vec<RouteEntry>) -> bool {
+        let mut nets = Vec::new();
         loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { name, span } => {
-                    let net = Ident {
-                        name: name.clone(),
-                        span,
-                    };
-                    self.advance();
-                    let mut width = None;
-                    if matches!(self.peek(), Token::Ident { name, .. } if name == "width") {
-                        self.advance();
-                        if matches!(self.peek(), Token::Eq) {
-                            self.advance();
-                        }
-                        width = self.expect_number();
-                    }
-                    entries.push(RouteEntry {
-                        net,
-                        width,
-                        span,
-                    });
-                }
-                Token::RBrace => {
-                    self.advance();
-                    break;
-                }
-                Token::Eof => {
-                    self.error_here("expected `}` to close route block".to_string());
-                    break;
-                }
-                other => {
-                    let found = other.describe();
-                    self.error_here(format!("expected net name or `}}` in route, found {found}"));
-                    self.advance();
-                }
+            let Some(net) = self.expect_path() else { return false };
+            nets.push(net);
+            if !self.eat(&Token::Comma) {
+                break;
             }
+            self.skip_newlines();
         }
-        Some(Route {
-            entries,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+        let mut width = None;
+        if self.eat_word("width") {
+            self.eat(&Token::Eq);
+            width = self.expect_number("the width, as `0.3mm`");
+            if width.is_none() {
+                return false;
+            }
+        } else if matches!(self.peek(), Token::Number { .. }) {
+            width = self.expect_number("the width, as `0.3mm`");
+        }
+        let entry = |net: Ident| RouteEntry { span: net.span, net, width: width.clone() };
+        entries.extend(nets.into_iter().map(entry));
+        true
     }
 
     // ---------------------------------------------------------- circuit / net
@@ -919,359 +724,255 @@ impl Parser {
         let start = self.peek().span()?;
         self.advance(); // 'circuit'
         let name = self.expect_ident()?;
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
         let mut pins = Vec::new();
         let mut body = Vec::new();
-        loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { name, span } if name == "input" || name == "output" || name == "bidir" => {
-                    let dir = if name == "input" {
-                        PinDirection::Input
-                    } else if name == "output" {
-                        PinDirection::Output
-                    } else {
-                        PinDirection::Bidir
-                    };
-                    self.advance();
-                    if let Some(pid) = self.expect_ident() {
-                        pins.push(PinDecl {
-                            direction: dir,
-                            name: pid,
-                            span,
-                        });
-                    }
-                }
-                Token::RBrace => {
-                    self.advance();
-                    break;
-                }
-                Token::Eof => {
-                    self.error_here("expected `}` to close circuit block".to_string());
-                    break;
-                }
-                _ => {
-                    if let Some(item) = self.parse_item() {
-                        body.push(item);
-                    } else {
-                        self.advance();
-                    }
-                }
+        let done = self.block("circuit", |parser| {
+            let direction = match parser.peek_word().as_deref() {
+                Some("input") => PinDirection::Input,
+                Some("output") => PinDirection::Output,
+                Some("bidir") => PinDirection::Bidir,
+                _ => return parser.parse_item(&mut body),
+            };
+            if !matches!(parser.peek_at(1), Token::Ident { .. }) {
+                return parser.parse_item(&mut body);
             }
-        }
-        Some(CircuitDef {
-            name,
-            pins,
-            body,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+            parser.advance();
+            let Some(names) = parser.expect_names() else { return false };
+            pins.extend(names.into_iter().map(|name| PinDecl { direction, span: name.span, name }));
+            true
+        });
+        done.then(|| CircuitDef { name, pins, body, span: self.since(start) })
     }
 
     fn parse_net_decl(&mut self) -> Option<NetDecl> {
         let start = self.peek().span()?;
         self.advance(); // 'net'
         let name = self.expect_ident()?;
-        self.skip_newlines();
-        if !self.expect(&Token::LBrace) {
-            return None;
-        }
         let mut terms = Vec::new();
-        loop {
-            self.skip_newlines();
-            match self.peek() {
-                Token::Ident { .. } => {
-                    if let Some(t) = self.parse_term() {
-                        terms.push(t);
-                    }
-                }
-                Token::RBrace => {
-                    self.advance();
-                    break;
-                }
-                Token::Eof => {
-                    self.error_here("expected `}` to close net block".to_string());
-                    break;
-                }
-                other => {
-                    let found = other.describe();
-                    self.error_here(format!("expected net term or `}}`, found {found}"));
-                    self.advance();
-                }
-            }
-        }
-        Some(NetDecl {
-            name,
-            terms,
-            span: Span::new(start.start, self.last_span_end()),
-        })
+        let done = self.block("net", |parser| {
+            let term = parser.parse_term();
+            let parsed = term.is_some();
+            terms.extend(term);
+            parser.eat(&Token::Comma);
+            parsed
+        });
+        done.then(|| NetDecl { name, terms, span: self.since(start) })
     }
 
     // ---------------------------------------------------------- assign / connect
 
-    fn parse_assign_or_connect(&mut self) -> Option<Stmt> {
-        // Statement forms:
-        //   IDENT '=' value        → assign
-        //   TERM ('--' TERM)+      → connect chain
-        // where TERM = IDENT | IDENT '.' IDENT
-        let first = self.peek().clone();
-        let Token::Ident { name: fname, .. } = first else {
-            self.error_here("expected identifier to start statement".to_string());
+    /// `R1 = 10k`, `R1, R2 = 10k` or `VCC -- R1 -- GND`.
+    fn parse_assign_or_connect(&mut self, items: &mut Vec<Item>) -> Option<()> {
+        if !matches!(self.peek(), Token::Ident { .. } | Token::LParen) {
+            self.expected("a part, a connection or a block");
             return None;
-        };
-        // Look ahead past an optional `.pin` suffix for `=` or `--`.
-        let mut ahead = 1;
-        if matches!(self.peek_at(1), Token::Dot) {
-            ahead = 3; // IDENT . IDENT
         }
-        if matches!(self.peek_at(ahead), Token::DashDash) {
-            return self.parse_connect().map(Stmt::Connect);
+        let first = self.parse_term()?;
+        match (&first, self.peek()) {
+            (Term::Net(name), Token::Eq | Token::Comma) => {
+                let mut names = vec![name.clone()];
+                while self.eat(&Token::Comma) {
+                    self.skip_newlines();
+                    names.push(self.expect_ident()?);
+                }
+                if !self.expect(&Token::Eq) {
+                    return None;
+                }
+                let value = self.parse_value_expr()?;
+                if let Token::Number { span } | Token::Str { span, .. } = self.peek() {
+                    let text = span_text(&self.src, span).to_string();
+                    let message = format!("`{text}` needs a name, as in `voltage={text}`");
+                    self.error(span, message);
+                    return None;
+                }
+                items.extend(names.into_iter().map(|name| {
+                    let span = name.span.to(value.span().end);
+                    Item::Assign(Assign { name, value: value.clone(), span })
+                }));
+                Some(())
+            }
+            (_, Token::Eq) => {
+                let name = span_text(&self.src, first.span());
+                let message = format!("`{name}` cannot be assigned to; `--` connects");
+                self.error(first.span(), message);
+                None
+            }
+            _ => {
+                let chain = self.parse_chain(first)?;
+                if let [only] = chain.as_slice() {
+                    let name = span_text(&self.src, only.span()).to_string();
+                    self.expected(&format!("`=` or `--` after `{name}`"));
+                    return None;
+                }
+                let span = self.since(chain[0].span());
+                items.push(Item::Connect(Connect { chain, span }));
+                Some(())
+            }
         }
-        if matches!(self.peek_at(ahead), Token::Eq) {
-            return self.parse_assign().map(Stmt::Assign);
-        }
-        let found = self.peek_at(ahead).describe();
-        self.error_here(format!(
-            "expected `=` or `--` after `{fname}`, found {found}"
-        ));
-        None
     }
 
-    fn parse_assign(&mut self) -> Option<Assign> {
-        let id = self.expect_ident()?;
-        if !self.expect(&Token::Eq) {
+    fn parse_value_expr(&mut self) -> Option<ValueExpr> {
+        let start = self.peek().span();
+        if let (Token::Number { .. } | Token::Str { .. }, Some(start)) = (self.peek(), start) {
+            let value = self.parse_part_value()?;
+            let props = self.parse_props()?;
+            return Some(ValueExpr::Value { value, props, span: self.since(start) });
+        }
+        if start.is_none() {
+            self.expected("a value or a part, as `10k` or `led red`");
             return None;
         }
-        let value = self.parse_value_expr()?;
-        let span = Span::new(id.span.start, value.span().end);
-        Some(Assign {
-            name: id,
-            value,
+        let id = self.expect_path()?;
+        let start = id.span;
+        match self.peek() {
+            Token::LParen => {
+                let args = self.parse_call_args()?;
+                Some(ValueExpr::Call { name: id, args, span: self.since(start) })
+            }
+            Token::LBrace => {
+                let mut args = Vec::new();
+                let done = self.block("instance", |parser| {
+                    let Some(name) = parser.expect_ident() else { return false };
+                    if !parser.expect(&Token::Eq) {
+                        return false;
+                    }
+                    let Some(value) = parser.parse_param_value() else { return false };
+                    args.push(Prop { span: parser.since(name.span), name, value });
+                    parser.eat(&Token::Comma);
+                    true
+                });
+                done.then(|| ValueExpr::Instance { circuit: id, args, span: self.since(start) })
+            }
+            // `led pkg=0805` has properties and no value.
+            Token::Ident { .. } if matches!(self.peek_at(1), Token::Eq) => {
+                let props = self.parse_props()?;
+                let span = self.since(start);
+                Some(ValueExpr::Part { kind: id, value: None, label: None, props, span })
+            }
+            Token::Number { .. } | Token::Str { .. } | Token::Ident { .. } => {
+                let (value, label) = match self.parse_part_value()? {
+                    ParamValue::Num(value) => (Some(value), None),
+                    label => (None, Some(label)),
+                };
+                let props = self.parse_props()?;
+                Some(ValueExpr::Part { kind: id, value, label, props, span: self.since(start) })
+            }
+            _ => Some(ValueExpr::Ref { name: id, span: start }),
+        }
+    }
+
+    /// A part's value: a number, in quotes or not, or a name such as
+    /// `red` or `1N4148`.
+    fn parse_part_value(&mut self) -> Option<ParamValue> {
+        let (text, span) = match self.peek() {
+            Token::Number { span } => (span_text(&self.src, span).to_string(), span),
+            Token::Str { value, span } => (value, span),
+            _ => return Some(ParamValue::Word(self.expect_path()?.name)),
+        };
+        self.advance();
+        Some(units::parse_value(&text, span).map_or(ParamValue::Str(text), ParamValue::Num))
+    }
+
+    /// `key = value` or `key value` pairs until the end of the line.
+    fn parse_props(&mut self) -> Option<Vec<Prop>> {
+        let mut props = Vec::new();
+        while let Some(name) = self.eat_ident() {
+            self.eat(&Token::Eq);
+            let value = self.parse_param_value()?;
+            props.push(Prop { span: self.since(name.span), name, value });
+        }
+        Some(props)
+    }
+
+    fn parse_param_value(&mut self) -> Option<ParamValue> {
+        match self.peek() {
+            Token::Number { .. } => self.expect_number("a value").map(ParamValue::Num),
+            Token::Str { value, .. } => {
+                self.advance();
+                Some(ParamValue::Str(value))
+            }
+            Token::Ident { .. } => self.expect_path().map(|path| ParamValue::Word(path.name)),
+            _ => {
+                self.expected("a value");
+                None
+            }
+        }
+    }
+
+    /// The rest of a chain that begins with `first`. It may go on in the
+    /// next line, before or after a `--`.
+    fn parse_chain(&mut self, first: Term) -> Option<Vec<Term>> {
+        let mut chain = vec![first];
+        loop {
+            let mut next = 0;
+            while matches!(self.peek_at(next), Token::Newline) {
+                next += 1;
+            }
+            if !matches!(self.peek_at(next), Token::DashDash) {
+                return Some(chain);
+            }
+            self.pos += next + 1;
+            self.skip_newlines();
+            chain.push(self.parse_term()?);
+        }
+    }
+
+    fn parse_term(&mut self) -> Option<Term> {
+        if self.at(&Token::LParen) {
+            // A bracket has no span: the group is told by what is in it.
+            self.advance();
+            let mut branches = Vec::new();
+            loop {
+                self.skip_newlines();
+                let first = self.parse_term()?;
+                branches.push(self.parse_chain(first)?);
+                self.skip_newlines();
+                if !self.eat(&Token::Comma) {
+                    break;
+                }
+            }
+            let start = branches[0][0].span();
+            if !self.expect(&Token::RParen) {
+                return None;
+            }
+            return Some(Term::Group { branches, span: self.since(start) });
+        }
+        let path = self.expect_path()?;
+        if self.at(&Token::LParen) {
+            let args = self.parse_call_args()?;
+            let span = self.since(path.span);
+            return Some(Term::Call { name: path, args, span });
+        }
+        let Some((owner, pin)) = path.name.rsplit_once('.') else { return Some(Term::Net(path)) };
+        let (start, end) = (path.span.start, path.span.end);
+        let span = path.span;
+        Some(Term::Pin {
+            owner: Ident {
+                name: owner.to_string(),
+                span: Span { end: end - pin.len() - 1, start, ..span },
+            },
+            pin: Ident { name: pin.to_string(), span: Span { start: end - pin.len(), ..span } },
             span,
         })
     }
 
-    fn parse_value_expr(&mut self) -> Option<ValueExpr> {
-        // Ident followed by Str → Part: res "10k" ref=R1 ...
-        // Ident followed by '(' → Call: rail("VCC", 5V)
-        // Ident followed by '{' → Instance: divider_stage { in = VCC }
-        // Ident alone → Ref: X = Y
-        let id = self.expect_ident()?;
-        let id_span = id.span;
-        match self.peek() {
-            Token::Str { .. } => {
-                // part instantiation: kind "value" [props...]
-                let value = if let Token::Str { value, span } = self.peek() {
-                    self.advance();
-                    // try parse as unit value
-                    units::parse_value(&value, span)
-                } else {
-                    None
-                };
-                let props = self.parse_props();
-                Some(ValueExpr::Part {
-                    kind: id,
-                    value,
-                    props,
-                    span: Span::new(id_span.start, self.last_span_end()),
-                })
-            }
-            Token::LParen => {
-                // call
-                let args = self.parse_call_args();
-                Some(ValueExpr::Call {
-                    name: id,
-                    args,
-                    span: Span::new(id_span.start, self.last_span_end()),
-                })
-            }
-            Token::LBrace => {
-                // instance: circuit_name { prop = value, ... }
-                // Brace-delimited: newlines inside are allowed.
-                self.advance(); // '{'
-                let mut args = Vec::new();
-                loop {
-                    self.skip_newlines();
-                    match self.peek() {
-                        Token::RBrace => {
-                            self.advance();
-                            break;
-                        }
-                        Token::Eof => {
-                            self.error_here("expected `}` to close instance".to_string());
-                            break;
-                        }
-                        Token::Ident { .. } => {
-                            if let Some(key) = self.eat_ident() {
-                                let kspan = key.span;
-                                if matches!(self.peek(), Token::Eq) {
-                                    self.advance();
-                                }
-                                let v = self.parse_param_value();
-                                args.push(Prop {
-                                    name: key,
-                                    value: v,
-                                    span: kspan,
-                                });
-                            }
-                        }
-                        _ => {
-                            self.advance();
-                        }
-                    }
-                }
-                Some(ValueExpr::Instance {
-                    circuit: id,
-                    args,
-                    span: Span::new(id_span.start, self.last_span_end()),
-                })
-            }
-            _ => {
-                // reference
-                Some(ValueExpr::Ref {
-                    name: id,
-                    span: id_span,
-                })
-            }
-        }
-    }
-
-    /// Parse `key = value` or `key value` pairs until `}` or end of line.
-    fn parse_props(&mut self) -> Vec<Prop> {
-        let mut props = Vec::new();
-        loop {
-            match self.peek() {
-                Token::Ident { name, span } => {
-                    let key = Ident {
-                        name: name.clone(),
-                        span,
-                    };
-                    self.advance();
-                    if matches!(self.peek(), Token::Eq) {
-                        self.advance();
-                    }
-                    let v = self.parse_param_value();
-                    props.push(Prop {
-                        name: key,
-                        value: v,
-                        span,
-                    });
-                }
-                Token::RBrace | Token::Newline | Token::Eof => break,
-                _ => break,
-            }
-        }
-        props
-    }
-
-    fn parse_param_value(&mut self) -> ParamValue {
-        match self.peek().clone() {
-            Token::Number { span } => {
-                let text = crate::span::span_text(&self.src, span).to_string();
-                self.advance();
-                match units::parse_value(&text, span) {
-                    Some(v) => ParamValue::Num(v),
-                    None => {
-                        self.error_span(span, format!("invalid number or unit `{text}`"));
-                        ParamValue::Word(text)
-                    }
-                }
-            }
-            Token::Str { value, .. } => {
-                self.advance();
-                ParamValue::Str(value)
-            }
-            Token::Ident { .. } => {
-                if let Some(id) = self.eat_ident() {
-                    ParamValue::Word(id.name)
-                } else {
-                    ParamValue::Word(String::new())
-                }
-            }
-            _ => {
-                self.error_here(format!(
-                    "expected value, found {}",
-                    self.peek().describe()
-                ));
-                ParamValue::Word(String::new())
-            }
-        }
-    }
-
-    fn parse_connect(&mut self) -> Option<Connect> {
-        let start = self.peek().span()?;
-        let mut chain = Vec::new();
-        // first term
-        chain.push(self.parse_term()?);
-        while matches!(self.peek(), Token::DashDash) {
-            self.advance();
-            self.skip_newlines();
-            chain.push(self.parse_term()?);
-        }
-        Some(Connect {
-            chain,
-            span: Span::new(start.start, self.last_span_end()),
-        })
-    }
-
-    fn parse_term(&mut self) -> Option<Term> {
-        let id = self.expect_ident()?;
-        match self.peek() {
-            Token::Dot => {
-                self.advance();
-                let pin = self.expect_ident()?;
-                let span = Span::new(id.span.start, pin.span.end);
-                Some(Term::Pin { owner: id, pin, span })
-            }
-            Token::LParen => {
-                // call term: gnd(), rail("VCC", 5V)
-                let args = self.parse_call_args();
-                let span = Span::new(id.span.start, self.last_span_end());
-                Some(Term::Call { name: id, args, span })
-            }
-            _ => Some(Term::Net(id)),
-        }
-    }
-
-    /// Parse a parenthesised argument list: `(` [param (`,` param)*] `)`.
-    /// Assumes the caller has already seen `(`.
-    fn parse_call_args(&mut self) -> Vec<ParamValue> {
+    /// `(` [param (`,` param)*] `)`.
+    fn parse_call_args(&mut self) -> Option<Vec<ParamValue>> {
         self.advance(); // '('
         let mut args = Vec::new();
         loop {
             self.skip_newlines();
-            match self.peek() {
-                Token::RParen => {
-                    self.advance();
-                    break;
-                }
-                Token::Eof => {
-                    self.error_here("expected `)` to close call".to_string());
-                    break;
-                }
-                Token::Comma => {
-                    self.advance();
-                }
-                _ => {
-                    let v = self.parse_param_value();
-                    args.push(v);
-                }
+            if self.eat(&Token::RParen) {
+                return Some(args);
+            }
+            args.push(self.parse_param_value()?);
+            self.skip_newlines();
+            if !self.eat(&Token::Comma) && !self.at(&Token::RParen) {
+                self.expected("`,` or `)`");
+                return None;
             }
         }
-        args
     }
-}
-
-/// Statements before item dispatch (for error messages).
-enum Stmt {
-    Assign(Assign),
-    Connect(Connect),
-}
-
-fn is_analysis_kind(name: &str) -> bool {
-    matches!(name, "op" | "dc" | "ac" | "tran" | "noise" | "sp" | "temp")
 }
 
 #[cfg(test)]
@@ -1410,10 +1111,11 @@ mod tests {
         match &doc.items[0] {
             Item::Test(t) => {
                 assert_eq!(t.name, "divider output");
-                assert_eq!(t.kind, TestKind::Node);
-                assert_eq!(t.target, "Vout");
-                assert!((t.expected.scaled() - 2.5).abs() < 1e-12);
-                assert_eq!(t.tolerance, Some(0.1));
+                let [check] = t.checks.as_slice() else { panic!("{:?}", t.checks) };
+                assert_eq!(check.kind, TestKind::Node);
+                assert_eq!(check.target, "Vout");
+                assert!((check.expected.scaled() - 2.5).abs() < 1e-12);
+                assert_eq!(check.tolerance, Some(Tolerance::Relative(0.1)));
             }
             _ => panic!(),
         }
@@ -1426,17 +1128,17 @@ mod tests {
         assert!(diags.is_empty(), "{diags:?}");
         match &doc.items[0] {
             Item::Test(t) => {
-                assert_eq!(t.kind, TestKind::Value);
-                assert_eq!(t.target, "R1");
-                assert!((t.expected.scaled() - 1e4).abs() < 1e-6);
-                assert_eq!(t.tolerance, None);
+                assert_eq!(t.checks[0].kind, TestKind::Value);
+                assert_eq!(t.checks[0].target, "R1");
+                assert!((t.checks[0].expected.scaled() - 1e4).abs() < 1e-6);
+                assert_eq!(t.checks[0].tolerance, None);
             }
             _ => panic!(),
         }
         match &doc.items[1] {
             Item::Test(t) => {
-                assert_eq!(t.kind, TestKind::Current);
-                assert!((t.expected.scaled() + 0.005).abs() < 1e-12);
+                assert_eq!(t.checks[0].kind, TestKind::Current);
+                assert!((t.checks[0].expected.scaled() + 0.005).abs() < 1e-12);
             }
             _ => panic!(),
         }
@@ -1448,5 +1150,88 @@ mod tests {
         assert!(!diags.is_empty(), "{diags:?}");
         assert!(diags[0].message.contains("unknown test kind"), "{:?}", diags[0]);
         let _ = doc;
+    }
+
+    fn clean(src: &str) -> Vec<Item> {
+        let (doc, diags, _) = parse(src);
+        assert!(diags.is_empty(), "{diags:?}");
+        doc.items
+    }
+
+    /// The place and the message of the only problem of `src`.
+    fn problem(src: &str) -> (&str, String) {
+        let (_, diags, _) = parse(src);
+        let [problem] = diags.as_slice() else { panic!("{diags:?}") };
+        (&src[problem.span.start..problem.span.end], problem.message.clone())
+    }
+
+    #[test]
+    fn a_test_reads_like_a_data_sheet() {
+        let items = clean(
+            "test \"supply\" {\n  voltage U1.out = 3.3V +- 5%\n  voltage out = 1V ± 10mV\n  current D1 < 20mA\n  voltage out > 0\n}\n",
+        );
+        let Item::Test(test) = &items[0] else { panic!() };
+        let [a, b, c, d] = test.checks.as_slice() else { panic!("{:?}", test.checks) };
+        assert_eq!((a.target.as_str(), a.tolerance), ("U1.out", Some(Tolerance::Relative(0.05))));
+        assert_eq!(b.tolerance, Some(Tolerance::Absolute(0.01)));
+        assert_eq!((c.kind, c.comparison), (TestKind::Current, Comparison::Below));
+        assert_eq!((d.comparison, d.tolerance), (Comparison::Above, None));
+    }
+
+    #[test]
+    fn an_analysis_may_be_told_in_words() {
+        let items = clean(
+            "simulate {\n op\n ac 1Hz to 1MHz points 5\n transient 10ms step 1us\n dc VCC 0V to 5V step 1V\n dc VCC 0 5 1\n}\n",
+        );
+        let Item::Simulate(sim) = &items[0] else { panic!() };
+        let said: Vec<String> = sim
+            .analyses
+            .iter()
+            .map(|analysis| {
+                let mut said = analysis.kind.name.clone();
+                for param in &analysis.params {
+                    said += &format!(" {}:", param.key.name);
+                    for value in &param.values {
+                        said += &match value {
+                            ParamValue::Num(value) => format!(" {}", value.text),
+                            ParamValue::Str(text) | ParamValue::Word(text) => format!(" {text}"),
+                        };
+                    }
+                }
+                said
+            })
+            .collect();
+        assert_eq!(
+            said,
+            ["op", "ac : 5 1Hz 1MHz", "tran : 1us 10ms", "dc src: VCC : 0V 5V 1V", "dc src: VCC : 0 5 1"]
+        );
+    }
+
+    #[test]
+    fn a_word_of_the_language_is_a_name_where_it_is_used_as_one() {
+        let items = clean("test = 10k\nparam -- R1.1\nnet.1 -- board\nimport = 5V\n");
+        assert_eq!(items.len(), 4);
+        assert!(matches!(&items[0], Item::Assign(a) if a.name.name == "test"));
+        assert!(matches!(&items[2], Item::Connect(_)));
+    }
+
+    #[test]
+    fn mistakes_are_marked_where_they_are() {
+        assert_eq!(problem("R1 = 1k\nR2 = \nR3 = 1k\n").0, "R2");
+        assert_eq!(problem("R1 = 10k 1%\n"), ("1%", "`1%` needs a name, as in `voltage=1%`".into()));
+        assert_eq!(problem("R1.1 = 5\n").0, "R1.1");
+        assert_eq!(problem("R1\n").0, "R1");
+        let (at, message) = problem("circuit a {\n R1 = 1k\n");
+        assert_eq!(at, "a", "{message}");
+        assert!(message.contains("not closed"));
+    }
+
+    #[test]
+    fn a_mistake_costs_only_its_line() {
+        let (doc, diags, _) = parse("R1 = = 1k\nR2 = 1k\ncircuit c {\n R3 = (\n R4 = 1k\n}\n");
+        assert_eq!(diags.len(), 2, "{diags:?}");
+        let [Item::Assign(r2), Item::Circuit(c)] = doc.items.as_slice() else { panic!("{doc:?}") };
+        assert_eq!(r2.name.name, "R2");
+        assert_eq!(c.body.len(), 1);
     }
 }

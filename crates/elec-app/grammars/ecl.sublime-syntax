@@ -17,23 +17,21 @@ contexts:
       scope: comment.line.ecl
     - match: '#.*$'
       scope: comment.line.ecl
-    - match: '/\*'
-      push: comment_block
     - match: '"[^"\n]*"?'
       scope: string.quoted.double.ecl
     - match: '--'
       scope: keyword.operator.ecl
     # A keyword is one only where it is not a name or a pin: `net = …`.
-    - match: '(?<![.\w])(?:project|simulate|analysis|sweep|board|circuit|net|test|import|stackup|rules|place|route|layer)\b(?!\s*=)'
+    - match: '(?<![.\w])(?:project|simulate|analysis|board|circuit|net|test|param|import|from|as|stackup|rules|place|route|layer|input|output|bidir)\b(?!\s*(?:=|--|\.))'
       scope: keyword.control.ecl
-    - match: '(?<![.\w])(?:at|on|node|current|value|tolerance|width|rot|op|dc|ac|tran|noise|sp|temp)\b'
+    - match: '(?<![.\w])(?:at|on|node|voltage|current|value|tolerance|width|rot|rotated|all|to|step|points|op|dc|ac|tran|transient|noise|sp|temp)\b(?!\s*--)'
       scope: support.function.ecl
-    # What a part, a rail or an instance is made of: `R1 = res "10k"`.
-    - match: '(=)\s*([A-Za-z_][A-Za-z0-9_]*)(?=\s*["({])'
+    # What a part or an instance is made of: `R1 = resistor 10k`.
+    - match: '(=)\s+([A-Za-z_][A-Za-z0-9_.]*)(?=\s*["({]|\s+\w|\s*$)'
       captures:
         2: entity.name.function.ecl
     # A number with its prefix and unit: `10k`, `250um`, `5V`.
-    - match: '(?<![\w.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?:%|[A-Za-zµΩ]+)?'
+    - match: '(?<![\w.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?:%|[A-Za-zµμΩ]+\d*)?'
       scope: constant.numeric.ecl
     # A pin of a part: `R1.pin1`.
     - match: '({{identifier}})(\.\w+)'
@@ -41,7 +39,3 @@ contexts:
         2: comment.pin.ecl
     - match: '{{identifier}}'
 
-  comment_block:
-    - meta_scope: comment.block.ecl
-    - match: '\*/'
-      pop: true

@@ -216,3 +216,45 @@ board \"b\" {
     let n1 = board.nets.iter().find(|net| net.name == "n1").unwrap().index;
     assert!(elec_pcb::ratsnest(&board).iter().all(|rat| rat.net != n1), "n1 is complete");
 }
+
+/// Wires that are slanted or run through the middle of a part: what is drawn
+/// when no way was found.
+fn forced(sheet: &Schematic) -> Vec<(Point, Point)> {
+    let within = |v: f64, a: f64, b: f64| v >= a.min(b) - 1e-6 && v <= a.max(b) + 1e-6;
+    let parts: Vec<Point> = sheet
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Symbol(symbol) if !symbol.lib_id.contains("power:") => Some(symbol.at.position),
+            _ => None,
+        })
+        .collect();
+    let wires = wires(sheet);
+    let legs = wires.iter().flat_map(|wire| wire.points.windows(2));
+    legs.map(|leg| (leg[0], leg[1]))
+        .filter(|(a, b)| {
+            let slanted = (a.x.0 - b.x.0).abs() > 1e-6 && (a.y.0 - b.y.0).abs() > 1e-6;
+            let through = |at: &Point| within(at.x.0, a.x.0, b.x.0) && within(at.y.0, a.y.0, b.y.0);
+            slanted || parts.iter().any(through)
+        })
+        .collect()
+}
+
+#[test]
+fn a_wire_reaches_both_pins_of_a_connector() {
+    let sheet = lowered("J1 = connector\nR1 = 1k\nJ1.1 -- a -- R1 -- GND\nJ1.2 -- GND\n").schematic;
+    assert_eq!(forced(&sheet), []);
+}
+
+#[test]
+fn a_wire_reaches_the_pins_of_every_kind_of_part() {
+    let kinds = [("res", 2), ("cap", 2), ("ind", 2), ("led", 2), ("diode", 2), ("npn", 3), ("connector", 2)];
+    for (kind, count) in kinds {
+        let mut code = format!("VCC = 5V\nX1 = {kind}\n");
+        for pin in 1..=count {
+            let from = if pin == 1 { "GND" } else { "VCC" };
+            code += &format!("R{pin} = 1k\n{from} -- R{pin} -- X1.{pin}\n");
+        }
+        assert_eq!(forced(&lowered(&code).schematic), [], "{kind}");
+    }
+}

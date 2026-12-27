@@ -8,6 +8,7 @@
 //! two never drift apart once saved.
 
 mod arrange;
+mod elaborate;
 pub mod lower;
 pub mod serialize;
 pub mod tests;

@@ -119,8 +119,7 @@ pub fn show(ui: &mut egui::Ui, workbench: &mut Workbench, highlighter: &Highligh
         }
 
         for problem in &workbench.diagnostics {
-            // A problem without a place of its own, as in another file.
-            if problem.span.is_empty() {
+            if problem.span.is_empty() || !workbench.is_here(problem.span) {
                 continue;
             }
             let colour = match problem.severity {

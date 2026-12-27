@@ -7,6 +7,7 @@ elecagent is an open-source EDA workbench: a Rust/egui desktop app with circuit 
 ## Which docs to trust
 
 - `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `elec-lsp`, `elec-plot` and `elec fmt` are not built, `elec-ai` is an empty stub, and the crate renames/merges in its reuse map were not done.
+- `docs/language.md` is the guide to the `.ecl` language, and `examples/sensor` a project of several files. `elec-doc/tests/guide.rs` checks both; change them with the language.
 - `docs/features.md`, `tasks/retarget-opensource-eda.md` and `tasks/prd*` predate the rebuild. Their statements that Emacs or Python is the delivery target are superseded.
 
 ## Commands
@@ -48,15 +49,16 @@ Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
 - `elec_core::schematic::Schematic` is the hub: the DSL and KiCad files both become one, and every tool reads it.
 - **Connectivity is geometric.** `Schematic` stores wires, labels and pins at coordinates, not nets. `elec-netlist` derives nets from coincident points and labels. The DSL has no coordinates, so `elec-doc/src/arrange.rs` places the parts and routes the wires. A wire that touches a foreign pin, or runs along a foreign wire, shorts two nets for every tool downstream; `arrange` therefore compares the drawn nets with those the code states. Take pin positions from `elec_netlist::pin_at`, never from hard-coded offsets.
 - `elec_doc::serialize` writes a `Schematic` back to `.ecl`. It preserves connectivity, not layout.
-- Symbols available to the DSL come from `elec_kicad::seed_symbols`, so a new part kind needs a symbol there.
-- `elec_lang::project::resolve` merges `import`ed files into one `Document`. Spans stay relative to the file they came from, so spans from different files can collide.
+- `elec-doc/src/elaborate.rs` gives the code its meaning before anything is drawn: it unfolds circuits (`F1.R1` becomes the part `F1_R1`), decides what each name is and collects the nets. `lower.rs` draws the result. A new part kind needs an entry in its `KINDS` and a symbol in `elec_kicad::seed_symbols`.
+- `elec_lang::project::resolve` reads a file and its imports into one `Document`. A plain `import` merges the file; `import … as` and `import … from` make an `Item::Module`, which gives only circuits and params. `Span::file` is an index into `ProjectFiles::files`; never use a span's offsets on a text without checking its file.
+- Write quantities for ngspice with `units::Value::spice`: ngspice reads `1M` as milli and does not know `4k7`.
 - The 3D view builds a `.glb` with `kicad-cli` on a background thread (`elec-app/src/view3d.rs`) after each change to the board. `elec-view3d` draws it with a software depth-buffer rasteriser, because egui has no depth test. `Board` holds no outline, so a DSL board gets a rectangle around its parts in the PCB and 3D views, but not in Gerbers.
 - ngspice knows nodes as `n1`, `n2`, …; only `elec_sim::spice::Emitted` can map them back to nets. Read an operating point with `Emitted::op_point`, not `parse_op`.
 - DSL `test` blocks are evaluated by `elec-doc/src/tests.rs`. That is product code, not the crate's unit tests.
 
 ### elec-app: state and window
 
-- `Workbench` (`workbench.rs`) is all the state of a code project: buffer, unsaved drafts, diagnostics, and the schematic, board, 3D and simulation state. Every edit calls `refresh`, which brings the views up to date; on errors they keep the last sound version. Files changed on disk are picked up by `check_disk`.
+- `Workbench` (`workbench.rs`) is all the state of a code project: buffer, unsaved drafts, diagnostics, and the schematic, board, 3D and simulation state. Every edit calls `refresh`, which brings the views up to date; on errors they keep the last sound version, while warnings do not hold them back. The document is that of the *entry* file: while a file that the entry imports is open, the views show the whole project (`Workbench::resolve`). Files changed on disk are picked up by `check_disk`.
 - `Layout` (`layout/`) is the Blender-like tree of areas in workspaces, without egui. It is stored in the project's `.elec/layout.toml`, starting from the user's default in `~/.config/elecagent/layout.toml`, or else from `Layout::factory`.
 - `Desk` (`desk/`) is the window: it draws the layout and turns the mouse, keys and menus into calls on the two above. A new view is a `View` variant plus its arms in `desk/views.rs`; a new action is a `Command`. `desk/tests.rs` drives it with synthetic events and no display. `app.rs` only hosts it in eframe.
 - `Shell` (`shell.rs`, drawn by `view.rs`) is the older modal, keyboard-driven KiCad schematic editor, shown in the `Sheet` view. It exists only when the project has a `.kicad_pro`. It takes plain `key::Key` values and knows nothing about egui (`tests/shell.rs`); `render.rs` draws it off-screen to PNG.

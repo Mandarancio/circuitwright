@@ -2,71 +2,120 @@
 //! against the design and, when an op point is available, against the
 //! simulation result.
 //!
-//! A `node` test compares a net's voltage (or a part's branch current)
-//! against the simulation; a `value` test is a static constraint on a
-//! part's `Value` property. `run` needs no simulator: without an op point
+//! A `voltage` check compares a net, and a `current` check a part, with the
+//! simulation; a `value` check is a static constraint on a part's `Value`
+//! property. `run` needs no simulator: without an op point
 //! the simulation-based tests report as not run.
 
+use elec_core::oppoint::OpPoint;
 use elec_core::schematic::{Schematic, SymbolInstance};
-use elec_lang::ast::TestKind;
+use elec_lang::ast::{Check, Comparison, TestKind, Tolerance};
 
 use crate::lower::Lowered;
+
+/// How far off a simulated value may be where the code does not say: no
+/// simulation gives a value to the last digit.
+const SIMULATED: Tolerance = Tolerance::Relative(0.01);
 
 /// One test's verdict.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TestResult {
     /// The check passed, with the value that was observed.
     Pass(f64),
-    /// The check failed: expected, observed, and the relative tolerance.
-    Fail { expected: f64, got: f64, tolerance: Option<f64> },
+    /// The check failed: what was asked for, in words, and the value.
+    Fail { wanted: String, got: f64 },
     /// The check could not run: the target is missing, or a simulation
     /// result is needed and none was provided.
     Skipped(String),
 }
 
-/// A named test and its verdict.
+/// A named check and its verdict.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub name: String,
     pub result: TestResult,
 }
 
-/// Evaluate every test of `lowered`.
+/// Evaluate every check of `lowered`'s tests.
 ///
 /// `op` is the op point from an `op` simulation run, when one happened:
-/// `node` and `current` tests need it; `value` tests do not.
-pub fn run(
-    lowered: &Lowered,
-    op: Option<&elec_core::oppoint::OpPoint>,
-) -> Vec<Outcome> {
-    lowered
-        .tests
-        .iter()
-        .map(|t| {
-            let result = match t.kind {
-                TestKind::Node => node_check(&lowered.schematic, op, &t.target, t),
-                TestKind::Current => current_check(&lowered.schematic, op, &t.target, t),
-                TestKind::Value => value_check(&lowered.schematic, &t.target, t),
+/// `voltage` and `current` checks need it; `value` checks do not.
+pub fn run(lowered: &Lowered, op: Option<&OpPoint>) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    for test in &lowered.tests {
+        for check in &test.checks {
+            let result = match observed(lowered, op, check) {
+                Ok(got) => verdict(got, check),
+                Err(reason) => TestResult::Skipped(reason),
             };
-            Outcome { name: t.name.clone(), result }
-        })
-        .collect()
+            // One check needs no name beside the test's.
+            let name = match test.checks.len() {
+                1 => test.name.clone(),
+                _ => format!("{}: {} {}", test.name, word(check.kind), check.target),
+            };
+            outcomes.push(Outcome { name, result });
+        }
+    }
+    outcomes
 }
 
-/// The relative distance of `got` from `expected`: `None` is exact,
-/// `Some(t)` allows up to `t` of `expected`.
-fn within(got: f64, expected: f64, tolerance: Option<f64>) -> bool {
-    match tolerance {
-        None => got == expected,
-        Some(t) => (got - expected).abs() <= t * expected.abs(),
+fn word(kind: TestKind) -> &'static str {
+    match kind {
+        TestKind::Node => "voltage",
+        TestKind::Current => "current",
+        TestKind::Value => "value",
     }
 }
 
-fn verdict(got: f64, expected: f64, tolerance: Option<f64>) -> TestResult {
-    if within(got, expected, tolerance) {
-        TestResult::Pass(got)
-    } else {
-        TestResult::Fail { expected, got, tolerance }
+/// The value a check is about, or why there is none.
+fn observed(lowered: &Lowered, op: Option<&OpPoint>, check: &Check) -> Result<f64, String> {
+    let target = &check.target;
+    let name = lowered.names.get(target).unwrap_or(target);
+    if check.kind == TestKind::Value {
+        let value = part_value(&lowered.schematic, name);
+        return value.ok_or_else(|| format!("part `{target}` has no value"));
+    }
+    let op = op.ok_or("no simulation result")?;
+    let found = match check.kind {
+        TestKind::Node => {
+            op.voltages.get(&format!("v({name})")).or_else(|| op.voltages.get(name))
+        }
+        _ => op.currents.get(name),
+    };
+    found.copied().ok_or_else(|| format!("no {} of `{target}` in the simulation", word(check.kind)))
+}
+
+fn verdict(got: f64, check: &Check) -> TestResult {
+    let expected = check.expected.scaled();
+    let tolerance = match check.kind {
+        TestKind::Value => check.tolerance,
+        _ => Some(check.tolerance.unwrap_or(SIMULATED)),
+    };
+    let off = match tolerance {
+        Some(Tolerance::Relative(part)) => part * expected.abs(),
+        Some(Tolerance::Absolute(off)) => off,
+        None => 0.0,
+    };
+    // Beyond that, what the arithmetic itself is off by.
+    let off = off + 1e-9 * expected.abs() + 1e-12;
+    let text = &check.expected.text;
+    let (right, wanted) = match (check.comparison, tolerance) {
+        (Comparison::Below, _) => (got < expected, format!("below {text}")),
+        (Comparison::Above, _) => (got > expected, format!("above {text}")),
+        (Comparison::Equal, tolerance) => {
+            let wanted = match tolerance {
+                Some(Tolerance::Relative(part)) => {
+                    format!("{text} ±{}%", (part * 1e5).round() / 1e3)
+                }
+                Some(Tolerance::Absolute(off)) => format!("{text} ±{off}"),
+                None => text.clone(),
+            };
+            ((got - expected).abs() <= off, wanted)
+        }
+    };
+    match right {
+        true => TestResult::Pass(got),
+        false => TestResult::Fail { wanted, got },
     }
 }
 
@@ -95,58 +144,10 @@ fn part_value(schematic: &Schematic, reference: &str) -> Option<f64> {
     })
 }
 
-/// `node <name> = <v>`: the net named `<name>` sits at `<v>` in the op
-/// point.
-fn node_check(
-    schematic: &Schematic,
-    op: Option<&elec_core::oppoint::OpPoint>,
-    target: &str,
-    t: &elec_lang::ast::TestBlock,
-) -> TestResult {
-    let Some(op) = op else {
-        return TestResult::Skipped("no simulation result".to_string());
-    };
-    let expected = t.expected.scaled();
-    let key = format!("v({target})");
-    let Some(got) = op.voltages.get(&key).or_else(|| op.voltages.get(target)) else {
-        return TestResult::Skipped(format!("node `{target}` not in the op point"));
-    };
-    let _ = schematic;
-    verdict(*got, expected, t.tolerance)
-}
-
-/// `current <name> = <a>`: the part (or source) named `<name>` carries
-/// `<a>` amperes.
-fn current_check(
-    schematic: &Schematic,
-    op: Option<&elec_core::oppoint::OpPoint>,
-    target: &str,
-    t: &elec_lang::ast::TestBlock,
-) -> TestResult {
-    let Some(op) = op else {
-        return TestResult::Skipped("no simulation result".to_string());
-    };
-    let expected = t.expected.scaled();
-    let Some(got) = op.currents.get(target) else {
-        return TestResult::Skipped(format!("`{target}` has no current in the op point"));
-    };
-    let _ = schematic;
-    verdict(*got, expected, t.tolerance)
-}
-
-/// `value <part> = <v>`: the part's `Value` property is `<v>`.
-fn value_check(schematic: &Schematic, target: &str, t: &elec_lang::ast::TestBlock) -> TestResult {
-    let expected = t.expected.scaled();
-    let Some(got) = part_value(schematic, target) else {
-        return TestResult::Skipped(format!("part `{target}` has no Value property"));
-    };
-    verdict(got, expected, t.tolerance)
-}
-
 /// Did every outcome pass? Skipped tests do not fail the run, but a
 /// document whose tests never ran is not verified either.
 pub fn all_passed(outcomes: &[Outcome]) -> bool {
-    !outcomes.is_empty() && outcomes.iter().all(|o| o.result == TestResult::Pass(0.0) || matches!(o.result, TestResult::Pass(_)))
+    !outcomes.is_empty() && outcomes.iter().all(|o| matches!(o.result, TestResult::Pass(_)))
 }
 
 #[cfg(test)]
@@ -220,6 +221,33 @@ mod tests {
         };
         let out = run(&l, Some(&op));
         assert!(matches!(out[0].result, TestResult::Pass(_)));
+    }
+
+    #[test]
+    fn checks_know_the_nets_and_parts_by_the_names_of_the_code() {
+        let lowered = lowered_with_test(
+            "VCC = 5V\ncircuit half {\n input in\n output out\n R1, R2 = 1k\n in -- R1 -- out -- R2 -- GND\n}\n\
+             U1 = half { in = VCC }\nU1.out -- probe\n\
+             test \"half\" {\n voltage U1.out = 2.5V\n voltage probe = 2.5V +- 1mV\n voltage VCC > 6V\n\
+             current U1.R1 < 3mA\n value U1.R2 = 1k\n}\n",
+        );
+        let op = OpPoint {
+            voltages: [("v(probe)".to_string(), 2.51), ("v(VCC)".to_string(), 5.0)].into(),
+            currents: [("U1_R1".to_string(), 0.0025)].into(),
+        };
+        let outcomes = run(&lowered, Some(&op));
+        let results: Vec<_> = outcomes.iter().map(|outcome| outcome.result.clone()).collect();
+        assert_eq!(
+            results,
+            [
+                TestResult::Pass(2.51),
+                TestResult::Fail { wanted: "2.5V ±0.001".into(), got: 2.51 },
+                TestResult::Fail { wanted: "above 6V".into(), got: 5.0 },
+                TestResult::Pass(0.0025),
+                TestResult::Pass(1000.0),
+            ]
+        );
+        assert_eq!(outcomes[0].name, "half: voltage U1.out");
     }
 
     #[test]

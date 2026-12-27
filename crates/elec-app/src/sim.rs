@@ -144,19 +144,23 @@ pub struct Plot {
 pub fn analyses_of(document: &elec_lang::Document) -> Vec<Analysis> {
     let mut out = Vec::new();
     for item in &document.items {
-        if let elec_lang::ast::Item::Project(project) = item {
-            for pitem in &project.body {
-                // The project body is simulate blocks only.
-                let elec_lang::ast::ProjectItem::Sim(sim) = pitem;
-                out.extend(sim.analyses.iter().cloned());
+        match item {
+            elec_lang::ast::Item::Simulate(sim) => out.extend(sim.analyses.iter().cloned()),
+            elec_lang::ast::Item::Project(project) => {
+                for pitem in &project.body {
+                    // The project body is simulate blocks only.
+                    let elec_lang::ast::ProjectItem::Sim(sim) = pitem;
+                    out.extend(sim.analyses.iter().cloned());
+                }
             }
+            _ => {}
         }
     }
     out
 }
 
 /// Map one DSL analysis to a SPICE spec: the kind lowercased, and each
-/// parameter's values as raw text (SPICE suffixes preserved).
+/// parameter's values as ngspice reads them.
 pub fn analysis_to_spec(analysis: &Analysis) -> spice::AnalysisSpec {
     let mut spec = spice::AnalysisSpec::new(analysis.kind.name.to_lowercase());
     for param in &analysis.params {
@@ -175,13 +179,13 @@ pub fn analysis_to_spec(analysis: &Analysis) -> spice::AnalysisSpec {
     spec
 }
 
-/// The raw text of every value of an analysis parameter, in order.
+/// Every value of an analysis parameter as ngspice reads it, in order.
 fn param_values(param: &AnalysisParam) -> Vec<String> {
     param
         .values
         .iter()
         .map(|v| match v {
-            ParamValue::Num(value) => value.text.clone(),
+            ParamValue::Num(value) => value.spice(),
             ParamValue::Str(text) => text.clone(),
             ParamValue::Word(word) => word.clone(),
         })
@@ -571,10 +575,8 @@ pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[elec_doc::Outcome]) {
         for outcome in outcomes {
             let (colour, verdict, detail) = match &outcome.result {
                 TestResult::Pass(got) => (theme::GOOD, "Pass", format!("{got}")),
-                TestResult::Fail { expected, got, tolerance } => {
-                    let within =
-                        tolerance.map(|t| format!(" ±{:.1}%", t * 100.0)).unwrap_or_default();
-                    (theme::BAD, "Fail", format!("expected {expected}{within}, got {got}"))
+                TestResult::Fail { wanted, got } => {
+                    (theme::BAD, "Fail", format!("should be {wanted}, is {got}"))
                 }
                 TestResult::Skipped(reason) => (theme::FAINT, "Skipped", reason.clone()),
             };
@@ -740,6 +742,31 @@ project \"p\" { simulate { ANALYSIS } }
         let run = ran(&(FILTER.replace("ANALYSIS", "analysis op") + check));
         assert!(elec_doc::all_passed(&run.outcomes), "{:?}", run.outcomes);
         assert_eq!(run.outcomes.len(), 1);
+    }
+
+    #[test]
+    fn code_in_plain_words_simulates_and_checks_itself() {
+        let run = ran(
+            "VCC = 3V3\ncircuit lowpass {\n input in\n output out\n param r = 1k\n R1 = r\n C1 = 1uF\n\
+             in -- R1 -- out -- C1 -- GND\n}\n\
+             U1 = lowpass { in = VCC }\nR1 = 330\nR2 = 1M\nD1 = led red\n\
+             VCC -- R1 -- D1 -- GND\nU1.out -- R2 -- GND\n\
+             simulate {\n op\n ac 1Hz to 1MHz points 10\n tran 10ms\n}\n\
+             test \"filter\" {\n voltage U1.out = 3.3V +- 1%\n current D1 < 10mA\n current D1 > 1mA\n value U1.R1 = 1k\n}\n",
+        );
+        assert_eq!(run.error, None);
+        assert_eq!(run.outcomes.len(), 4);
+        assert!(elec_doc::all_passed(&run.outcomes), "{:?}", run.outcomes);
+        let sweeps: Vec<f64> = run
+            .plot
+            .as_ref()
+            .unwrap()
+            .series
+            .iter()
+            .filter(|series| series.name == "v(U1_out)" && series.len() > 1)
+            .map(|series| *series.x.last().unwrap())
+            .collect();
+        assert!(sweeps.len() == 2 && (sweeps[0] - 1e6).abs() < 1.0, "{sweeps:?}");
     }
 
     #[test]

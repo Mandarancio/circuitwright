@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 
 use elec_core::geometry::{Millimetres, Mirror, Placement, Point};
-use elec_core::schematic::{Item, Junction, LabelKind, Schematic, SymbolInstance};
+use elec_core::schematic::{Item, Junction, LabelKind, Schematic};
 use uuid::Uuid;
 
 use crate::library;
@@ -219,7 +219,7 @@ fn anchors(schematic: &Schematic, parts: &[Part]) -> (HashMap<(i64, i64), Anchor
     (anchors, free)
 }
 
-/// The net each anchor is on, as the wires say.
+/// The net each anchor is on, as the wires and the labels say.
 fn joined(schematic: &Schematic, points: &HashMap<(i64, i64), Anchor>) -> BTreeMap<Anchor, usize> {
     let mut nets: BTreeMap<Anchor, usize> = BTreeMap::new();
     for item in &schematic.items {
@@ -231,6 +231,12 @@ fn joined(schematic: &Schematic, points: &HashMap<(i64, i64), Anchor>) -> BTreeM
             *net = fresh;
         }
         nets.extend(on.into_iter().map(|anchor| (anchor, fresh)));
+    }
+    // A pin with nothing but a label on it is a net too.
+    for item in &schematic.items {
+        let Item::Label(label) = item else { continue };
+        let fresh = nets.values().max().map_or(0, |net| net + 1);
+        nets.entry(points[&key(label.at)]).or_insert(fresh);
     }
     nets
 }
@@ -291,6 +297,7 @@ fn lay_out(
     for (index, part) in parts.iter().enumerate() {
         router.part(at[index], part.kind);
         for i in 0..part.pins.len() {
+            router.way_out(at[index], pin(index, i));
             // A pin on no wire is a net of its own, not to be touched.
             let net = nets.get(&Anchor::Pin(index, i)).copied();
             router.terminal(pin(index, i), net);
@@ -544,6 +551,23 @@ impl Router {
         }
     }
 
+    /// Lets wires out to a pin that is nearer to its part's centre than the
+    /// body is taken to reach: straight away from the centre.
+    fn way_out(&mut self, centre: Cell, pin: Cell) {
+        let (dx, dy) = (pin.0 - centre.0, pin.1 - centre.1);
+        let step = if dx.abs() > dy.abs() { (dx.signum(), 0) } else { (0, dy.signum()) };
+        if step == (0, 0) {
+            return;
+        }
+        let mut at = pin;
+        while (at.0 - centre.0).abs() <= 3 && (at.1 - centre.1).abs() <= 3 {
+            if let Some(index) = self.index(at) {
+                self.solid[index] = false;
+            }
+            at = (at.0 + step.0, at.1 + step.1);
+        }
+    }
+
     fn text(&mut self, (x, y): Cell, from: i32, length: i32, rows: std::ops::RangeInclusive<i32>) {
         for dy in rows {
             for dx in from..from + length {
@@ -689,16 +713,4 @@ fn corners(path: &[Cell]) -> Vec<Cell> {
         .filter(|i| *i == 0 || *i == last || !straight(path[i - 1], path[*i], path[i + 1]))
         .map(|i| path[i])
         .collect()
-}
-
-/// The pin a term names, as `R1.pin2`, `R1.2` or, by its name, `Q1.B`.
-pub(crate) fn pin_named(symbol: &SymbolInstance, name: &str) -> Option<Point> {
-    let lib = library().iter().find(|lib| lib.lib_id == symbol.lib_id)?;
-    let number = name.strip_prefix("pin").unwrap_or(name);
-    let pin = lib
-        .pins
-        .iter()
-        .find(|pin| pin.number == number)
-        .or_else(|| lib.pins.iter().find(|pin| pin.name.eq_ignore_ascii_case(name)))?;
-    elec_netlist::pin_at(symbol, library(), &pin.number)
 }

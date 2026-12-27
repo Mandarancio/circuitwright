@@ -575,8 +575,8 @@ fn collect(
     }
 
     // Pins: each symbol pin joins the net of its node, but only when the
-    // node's group holds a wire or a junction. A pin with no node, or whose
-    // node is alone, is unconnected.
+    // node's group holds a wire, a junction or a label. A pin with no node,
+    // or whose node is alone, is unconnected.
     let mut unconnected = Vec::new();
     for item in &document.items {
         let Item::Symbol(symbol) = item else {
@@ -592,12 +592,22 @@ fn collect(
                 continue;
             };
             let root = union.root_of(id);
-            let Some(&index) = index_of.get(&root) else {
-                unconnected.push(UnconnectedPin {
-                    symbol: symbol.uuid,
-                    number: pin.number.clone(),
-                });
-                continue;
+            let index = match index_of.get(&root) {
+                Some(index) => *index,
+                // A label on the pin itself makes it a net.
+                None if labels_of.contains_key(&root) => {
+                    nets.push(Net { items: Vec::new(), pins: Vec::new(), name: String::new() });
+                    net_roots.push(root);
+                    index_of.insert(root, nets.len() - 1);
+                    nets.len() - 1
+                }
+                None => {
+                    unconnected.push(UnconnectedPin {
+                        symbol: symbol.uuid,
+                        number: pin.number.clone(),
+                    });
+                    continue;
+                }
             };
             nets[index].pins.push(PinRef {
                 symbol: symbol.uuid,
@@ -1009,6 +1019,19 @@ mod tests {
             .push(label(LabelKind::Local, "GHOST", at(50.0, 50.0)));
         let list = resolve(&document, &[]);
         assert_ne!(list.nets[0].name, "GHOST");
+    }
+
+    #[test]
+    fn a_label_on_a_pin_makes_it_a_net() {
+        let mut document = Schematic::new("test");
+        let placement =
+            Placement { position: at(0.0, 0.0), rotation: Degrees(0.0), mirror: None };
+        document.items.push(Item::Symbol(SymbolInstance::new("Device:R", placement)));
+        document.items.push(label(LabelKind::Global, "OUT", at(0.0, 0.0)));
+        let list = resolve(&document, &[resistor()]);
+        assert_eq!(list.nets.len(), 1);
+        assert_eq!((list.nets[0].name.as_str(), list.nets[0].pins.len()), ("OUT", 1));
+        assert_eq!(list.unconnected.len(), 1);
     }
 
     #[test]

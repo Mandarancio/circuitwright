@@ -13,7 +13,7 @@ pub struct Ident {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
     pub items: Vec<Item>,
 }
@@ -21,6 +21,12 @@ pub struct Document {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Import(Import),
+    /// A file imported by name, in place of its `Import` once resolved.
+    Module(Module),
+    /// `param pull = 10k`.
+    Param(Param),
+    /// `simulate { … }` outside a project block.
+    Simulate(SimBlock),
     Project(ProjectBlock),
     Board(BoardBlock),
     Circuit(CircuitDef),
@@ -32,47 +38,99 @@ pub enum Item {
 
 // ---------------------------------------------------------------- import
 
-/// `import "path.ecl"`: another file of the same project, whose items are
-/// lowered into this document's scope. The path is relative to the
-/// importing file.
+/// `import …`: another file of the same project. The path is relative to
+/// the importing file, or to the project.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Import {
     pub path: String,
+    pub names: ImportNames,
+    pub span: Span,
+}
+
+/// What an import brings in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportNames {
+    /// `import "power.ecl"`: all of it, as if it were written here.
+    All,
+    /// `import "filters.ecl" as filters`: its circuits and parameters, as
+    /// `filters.lowpass`.
+    As(Ident),
+    /// `import lowpass, highpass from "filters.ecl"`: these.
+    Only(Vec<Ident>),
+}
+
+/// A file imported by name. Only its circuits and parameters can be used:
+/// parts, nets and tests of its own are not part of the design.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub names: ImportNames,
+    pub items: Vec<Item>,
+    pub span: Span,
+}
+
+/// `param pull = 10k`: a value by name. In a circuit it is the default,
+/// which `U1 = stage { pull = 1k }` replaces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: Ident,
+    pub value: ParamValue,
     pub span: Span,
 }
 
 // ---------------------------------------------------------------- test
 
-/// A `test` block: a named check over the design.
+/// A `test` block: checks over the design, by a common name.
 ///
 /// ```text
-/// test "divider output" { node Vout = 2.5 tolerance = 0.1 }
-/// test "R1 value" { value R1 = 10k }
-/// test "supply current" { current Vs = 0.1 }
+/// test "divider" {
+///     value R1 = 10k
+///     voltage out = 2.5V +- 5%
+///     current D1 < 20mA
+/// }
 /// ```
-///
-/// A `node` check runs against the op-point simulation result; a `value`
-/// check is a static constraint on a part's `Value` property; a `current`
-/// check is the branch current of a part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestBlock {
     pub name: String,
-    pub kind: TestKind,
-    pub target: String,
-    pub expected: Value,
-    /// Relative tolerance, as a fraction (0.1 = 10%). `None` = exact.
-    pub tolerance: Option<f64>,
+    pub checks: Vec<Check>,
     pub span: Span,
+}
+
+/// One line of a `test` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub kind: TestKind,
+    /// The part, net or pin, as written.
+    pub target: String,
+    pub comparison: Comparison,
+    pub expected: Value,
+    /// How far off is still right; `None` when the code does not say.
+    pub tolerance: Option<Tolerance>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Equal,
+    Below,
+    Above,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tolerance {
+    /// A fraction of the expected value: `+- 5%`, `tolerance = 0.05`.
+    Relative(f64),
+    /// In the unit of the value: `+- 10mV`.
+    Absolute(f64),
 }
 
 /// What a test checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestKind {
-    /// `node <net> = <value>`: a node's op-point voltage.
+    /// `voltage <net>`, or `node <net>`: its voltage at the operating point.
     Node,
-    /// `value <part> = <value>`: a part's `Value` property.
+    /// `value <part>`: a part's `Value` property.
     Value,
-    /// `current <part> = <value>`: the current through a part.
+    /// `current <part>`: the current through a part.
     Current,
 }
 
@@ -134,7 +192,7 @@ pub struct BoardBlock {
 pub enum BoardItem {
     Stackup(Stackup),
     Rules(Rules),
-    Place(Place),
+    Place(Box<Place>),
     Route(Route),
 }
 
@@ -237,10 +295,18 @@ pub struct Assign {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ValueExpr {
-    /// `res "10k" ref=R1 pkg=R_0402` — part instantiation.
+    /// `10k pkg=R_0402`: the kind follows from the unit or the name.
+    Value {
+        value: ParamValue,
+        props: Vec<Prop>,
+        span: Span,
+    },
+    /// `resistor 10k pkg=R_0402`: part instantiation.
     Part {
         kind: Ident,
         value: Option<Value>,
+        /// A value that is not a number: `led red`, `resistor pull`.
+        label: Option<ParamValue>,
         props: Vec<Prop>,
         span: Span,
     },
@@ -250,13 +316,15 @@ pub enum ValueExpr {
         args: Vec<ParamValue>,
         span: Span,
     },
-    /// `divider_stage { in = VCC }` — sub-circuit instantiation.
+    /// `divider_stage { in = VCC }` — sub-circuit instantiation. The
+    /// circuit may be one of a module: `filters.lowpass`.
     Instance {
         circuit: Ident,
         args: Vec<Prop>,
         span: Span,
     },
-    /// `X = Y` — reference to another name.
+    /// `X = Y`: a kind of part, a circuit, a parameter, or another name
+    /// for `Y`.
     Ref {
         name: Ident,
         span: Span,
@@ -267,7 +335,8 @@ impl ValueExpr {
     /// Span of the whole expression.
     pub fn span(&self) -> Span {
         match self {
-            ValueExpr::Part { span, .. }
+            ValueExpr::Value { span, .. }
+            | ValueExpr::Part { span, .. }
             | ValueExpr::Call { span, .. }
             | ValueExpr::Instance { span, .. }
             | ValueExpr::Ref { span, .. } => *span,
@@ -292,8 +361,20 @@ pub struct Connect {
 pub enum Term {
     /// Bare net/rail/pin-owner reference: `N1`, `VCC`.
     Net(Ident),
-    /// Pin reference: `R1.pin1` or `R1.pinNAME`.
+    /// Pin reference: `R1.1`, `R1.pin1` or `Q1.B`; or a port, `U1.out`.
+    /// The owner may be inside others: `U1.R1`.
     Pin { owner: Ident, pin: Ident, span: Span },
     /// Call term in a chain: `gnd()`, `rail("VCC", 5V)`.
     Call { name: Ident, args: Vec<ParamValue>, span: Span },
+    /// Side by side: `(R2, C1)`, or `(R1 -- C1, C2)`.
+    Group { branches: Vec<Vec<Term>>, span: Span },
+}
+
+impl Term {
+    pub fn span(&self) -> Span {
+        match self {
+            Term::Net(id) => id.span,
+            Term::Pin { span, .. } | Term::Call { span, .. } | Term::Group { span, .. } => *span,
+        }
+    }
 }

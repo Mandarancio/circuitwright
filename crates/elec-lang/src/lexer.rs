@@ -1,7 +1,7 @@
 //! Lexer for the `.ecl` DSL.
 //!
 //! Hand-written, zero-dependency. Emits [`Token`]s with spans. Whitespace and
-//! `#` line comments are skipped; newlines are preserved as [`Token::Newline`]
+//! `#` and `//` line comments are skipped; newlines are preserved as [`Token::Newline`]
 //! because the grammar uses them as statement separators.
 
 use crate::span::Span;
@@ -16,6 +16,12 @@ pub enum Token {
     Number { span: Span },
     /// Assignment `=`.
     Eq,
+    /// `<`.
+    Less,
+    /// `>`.
+    Greater,
+    /// `+-` or `±`, before a tolerance.
+    PlusMinus,
     /// Chain operator `--`.
     DashDash,
     /// Dot `.` (pin refs: `R1.pin1`).
@@ -42,7 +48,8 @@ impl Token {
             Token::Ident { span, .. }
             | Token::Str { span, .. }
             | Token::Number { span, .. } => Some(*span),
-            Token::Eq | Token::DashDash | Token::Dot | Token::Comma | Token::LBrace
+            Token::Eq | Token::Less | Token::Greater | Token::PlusMinus
+            | Token::DashDash | Token::Dot | Token::Comma | Token::LBrace
             | Token::RBrace | Token::LParen | Token::RParen | Token::Newline => None,
             Token::Eof => None,
         }
@@ -55,11 +62,14 @@ impl Token {
             Token::Str { value, .. } => format!("string `{value}`"),
             Token::Number { .. } => "number".to_string(),
             Token::Eq => "`=`".to_string(),
+            Token::Less => "`<`".to_string(),
+            Token::Greater => "`>`".to_string(),
+            Token::PlusMinus => "`+-`".to_string(),
             Token::DashDash => "`--`".to_string(),
             Token::Dot => "`.`".to_string(),
             Token::Comma => "`,`".to_string(),
-            Token::LBrace => "`{{`".to_string(),
-            Token::RBrace => "`}}`".to_string(),
+            Token::LBrace => "`{`".to_string(),
+            Token::RBrace => "`}`".to_string(),
             Token::LParen => "`(`".to_string(),
             Token::RParen => "`)`".to_string(),
             Token::Newline => "end of line".to_string(),
@@ -75,145 +85,115 @@ pub struct LexError {
     pub message: String,
 }
 
-/// Lex `src` into tokens (without trailing Eof? — include Eof as final token)
-/// plus any lex errors found so far.
+/// Lex `src` into tokens, `Eof` the last, plus any lex errors found.
 pub fn lex(src: &str) -> (Vec<Token>, Vec<LexError>) {
+    lex_file(src, 0)
+}
+
+/// [`lex`], with the spans in the project's file number `file`.
+pub fn lex_file(src: &str, file: u32) -> (Vec<Token>, Vec<LexError>) {
     let mut tokens = Vec::new();
     let mut errors = Vec::new();
-    let bytes = src.as_bytes();
+    let span = |start, end| Span::new(start, end).in_file(file);
+    // The end of the characters from `from` on that `keep` holds for.
+    let run = |from: usize, keep: fn(char) -> bool| {
+        src[from..].find(|c| !keep(c)).map_or(src.len(), |length| from + length)
+    };
+    let digit = |c: char| c.is_ascii_digit();
     let mut i = 0usize;
-    let mut line_start_of_line = 0usize; // for newline token spans
 
-    while i < bytes.len() {
-        let c = bytes[i];
-        match c {
-            b' ' | b'\t' => i += 1,
-            b'\r' => {
-                i += 1; // handled with \n
+    while let Some(c) = src[i..].chars().next() {
+        let rest = &src[i..];
+        let second = rest[c.len_utf8()..].chars().next();
+        let start = i;
+        i += c.len_utf8();
+        let token = match c {
+            ' ' | '\t' | '\r' => continue,
+            '\n' => Token::Newline,
+            '#' => {
+                i = run(i, |c| c != '\n');
+                continue;
             }
-            b'\n' => {
-                tokens.push(Token::Newline);
-                i += 1;
-                line_start_of_line = i;
+            '/' if second == Some('/') => {
+                i = run(i, |c| c != '\n');
+                continue;
             }
-            b'#' => {
-                // line comment
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'"' => {
-                let start = i;
-                i += 1;
+            '"' => {
+                // A string ends in its line, closed or not.
                 let mut value = String::new();
                 let mut closed = false;
-                while i < bytes.len() {
-                    if bytes[i] == b'"' {
+                let mut chars = src[i..].chars();
+                while let Some(c) = chars.next().filter(|c| *c != '\n') {
+                    i += c.len_utf8();
+                    if c == '"' {
                         closed = true;
-                        i += 1;
                         break;
                     }
-                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        value.push(bytes[i] as char);
-                        value.push(bytes[i + 1] as char);
-                        i += 2;
-                        continue;
+                    value.push(c);
+                    if c == '\\'
+                        && let Some(escaped) = chars.next()
+                    {
+                        value.push(escaped);
+                        i += escaped.len_utf8();
                     }
-                    value.push(bytes[i] as char);
-                    i += 1;
                 }
-                let span = Span::new(start, i);
+                let span = span(start, i);
                 if !closed {
                     errors.push(LexError {
                         span,
                         message: "unterminated string literal".to_string(),
                     });
                 }
-                tokens.push(Token::Str { value, span });
+                Token::Str { value, span }
             }
-            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
-                tokens.push(Token::DashDash);
-                i += 2;
-            }
-            b'=' => {
-                tokens.push(Token::Eq);
+            '-' if second == Some('-') => {
                 i += 1;
+                Token::DashDash
             }
-            b'.' => {
-                tokens.push(Token::Dot);
+            '+' if second == Some('-') => {
                 i += 1;
+                Token::PlusMinus
             }
-            b',' => {
-                tokens.push(Token::Comma);
-                i += 1;
-            }
-            b'{' => {
-                tokens.push(Token::LBrace);
-                i += 1;
-            }
-            b'}' => {
-                tokens.push(Token::RBrace);
-                i += 1;
-            }
-            b'(' => {
-                tokens.push(Token::LParen);
-                i += 1;
-            }
-            b')' => {
-                tokens.push(Token::RParen);
-                i += 1;
-            }
-            b'-' if i + 1 < bytes.len() && (bytes[i + 1].is_ascii_digit() || bytes[i + 1] == b'.') => {
-                // A leading minus starts a negative number: -0.5, -12k.
-                let start = i;
-                i += 1;
-                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                    i += 1;
-                }
-                while i < bytes.len() && (bytes[i].is_ascii_alphabetic()) {
-                    i += 1;
-                }
-                tokens.push(Token::Number {
-                    span: Span::new(start, i),
+            '\u{b1}' => Token::PlusMinus,
+            '=' => Token::Eq,
+            '<' => Token::Less,
+            '>' => Token::Greater,
+            '.' => Token::Dot,
+            ',' => Token::Comma,
+            '{' => Token::LBrace,
+            '}' => Token::RBrace,
+            '(' => Token::LParen,
+            ')' => Token::RParen,
+            // A number and all that is written to it: `-0.5`, `100nF`,
+            // `4k7`, `1e-6`, `5%`, `10kΩ`.
+            c if digit(c) || (c == '-' && second.is_some_and(|c| digit(c) || c == '.')) => {
+                i = run(i, |c| c.is_ascii_digit() || c == '.');
+                let exponent = src[i..].strip_prefix(['e', 'E']).is_some_and(|rest| {
+                    rest.strip_prefix(['+', '-']).unwrap_or(rest).starts_with(digit)
                 });
+                if exponent {
+                    i = run(i + 2, |c| c.is_ascii_digit());
+                }
+                i = run(i, char::is_alphanumeric);
+                if src[i..].starts_with('%') {
+                    i += 1;
+                }
+                Token::Number { span: span(start, i) }
             }
-            b'0'..=b'9' => {
-                let start = i;
-                // number: digits, optional decimal point, optional unit suffix
-                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                    i += 1;
-                }
-                // unit suffix: letters (e.g. k, m, nF, um, meg)
-                while i < bytes.len() && (bytes[i].is_ascii_alphabetic()) {
-                    i += 1;
-                }
-                tokens.push(Token::Number {
-                    span: Span::new(start, i),
-                });
-            }
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
-                let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
-                {
-                    i += 1;
-                }
-                tokens.push(Token::Ident {
-                    name: src[start..i].to_string(),
-                    span: Span::new(start, i),
-                });
+            c if c.is_alphabetic() || c == '_' => {
+                i = run(i, |c| c.is_alphanumeric() || c == '_');
+                Token::Ident { name: src[start..i].to_string(), span: span(start, i) }
             }
             other => {
                 errors.push(LexError {
-                    span: Span::new(i, i + 1),
-                    message: format!("unexpected character `{}`", other as char),
+                    span: span(start, i),
+                    message: format!("unexpected character `{other}`"),
                 });
-                i += 1;
+                continue;
             }
-        }
+        };
+        tokens.push(token);
     }
-
-    let _ = line_start_of_line;
     tokens.push(Token::Eof);
     (tokens, errors)
 }

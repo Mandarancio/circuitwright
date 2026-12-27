@@ -81,6 +81,10 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
                 if workbench.dirty() {
                     icons::dot(ui, theme::ACCENT).on_hover_text("Not saved (Ctrl+S)");
                 }
+                if let Some(entry) = workbench.entry() {
+                    ui.weak(format!("in {}", file_name(entry)))
+                        .on_hover_text("The views show the circuit that uses this file");
+                }
             }
         }
         View::Files => {
@@ -363,13 +367,15 @@ fn problems(ui: &mut Ui, workbench: &mut Workbench) {
             elec_lang::Severity::Error => theme::BAD,
             elec_lang::Severity::Warning => theme::WARN,
         };
-        let start = problem.span.start.min(workbench.buffer.len());
-        let (line, column) = workbench.line_map.line_col(start);
+        let (file, line, column) = workbench.place(problem.span);
         ui.horizontal(|ui| {
             icons::dot(ui, colour);
+            if !workbench.is_here(problem.span) {
+                ui.weak(file);
+            }
             ui.monospace(RichText::new(format!("{line}:{column}")).color(theme::FAINT));
             if ui.selectable_label(false, &problem.message).clicked() {
-                goal = Some(line - 1);
+                goal = Some(problem.span);
             }
         });
     }
@@ -380,8 +386,8 @@ fn problems(ui: &mut Ui, workbench: &mut Workbench) {
             ui.label(violation);
         });
     }
-    if let Some(line) = goal {
-        workbench.scroll_to_line(line);
+    if let Some(span) = goal {
+        workbench.go_to(span);
     }
 }
 

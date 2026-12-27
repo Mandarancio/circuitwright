@@ -1,0 +1,1212 @@
+//! What a document means: its parts, its supplies and its nets.
+//!
+//! Every circuit instance and every module is a [`Scope`] of names. A name
+//! is looked up in its own scope; circuits, parameters and modules also in
+//! the scopes around the place they are written in. Supplies are known
+//! everywhere, for a circuit to use `VCC` and `GND` without ports.
+//!
+//! A net is a set of joined nodes. Names, ports and pins are nodes, and
+//! every `--` joins two.
+
+use std::collections::HashMap;
+
+use elec_lang::ast::{
+    self, CircuitDef, Connect, ImportNames, Item, NetDecl, ParamValue, PinDirection, Prop, Term,
+    ValueExpr,
+};
+use elec_lang::diagnostic::Diagnostic;
+use elec_lang::span::Span;
+use elec_lang::units::{BaseUnit, Value};
+
+use crate::library;
+use crate::lower::LowerError;
+
+/// Instances inside one another, and parameters set to parameters, deeper
+/// than which something refers to itself.
+const DEPTH: usize = 32;
+
+/// A part to place.
+#[derive(Debug)]
+pub(crate) struct Part {
+    /// Its reference: `R1`, or `U1_R1` for one inside `U1`.
+    pub reference: String,
+    /// The library symbol, without the library's name.
+    pub symbol: &'static str,
+    pub value: Option<String>,
+    pub props: Vec<(String, String)>,
+    pub span: Span,
+}
+
+/// A supply or a ground to place.
+#[derive(Debug)]
+pub(crate) struct Rail {
+    /// The name of its net.
+    pub net: String,
+    /// `None` for ground, and for a supply that does not say.
+    pub volts: Option<f64>,
+    pub ground: bool,
+    pub span: Option<Span>,
+    node: usize,
+}
+
+/// What a wire can end on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum End {
+    /// A pin of a part, by the part's index and the pin's number.
+    Pin(usize, String),
+    Rail(usize),
+}
+
+/// What is joined.
+#[derive(Debug, Default)]
+pub(crate) struct Net {
+    pub ends: Vec<End>,
+    /// The names to show, the best first; none for a net with a supply that
+    /// nothing else names.
+    pub names: Vec<String>,
+}
+
+/// The names of one circuit instance, one module or the sheet itself.
+#[derive(Debug, Default)]
+struct Scope<'a> {
+    /// Before the names of what is in it: `U1_`.
+    prefix: String,
+    /// The scope around the place this one's code is written in.
+    around: Option<usize>,
+    circuits: HashMap<String, (&'a CircuitDef, usize)>,
+    params: HashMap<String, (&'a ParamValue, usize)>,
+    modules: HashMap<String, usize>,
+    parts: HashMap<String, usize>,
+    instances: HashMap<String, usize>,
+    aliases: HashMap<String, &'a ast::Ident>,
+    /// Ports and nets.
+    nodes: HashMap<String, usize>,
+}
+
+/// What a name or a path stands for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Named {
+    Part(usize),
+    Node(usize),
+    Instance(usize),
+}
+
+/// The nodes a chain enters something by, and those it leaves it by.
+struct Through {
+    enter: Vec<usize>,
+    leave: Vec<usize>,
+}
+
+/// A name used as a net, to tell typing errors from nets.
+struct Use {
+    name: String,
+    node: usize,
+    span: Span,
+}
+
+/// An input of an instance, to be told of when nothing is connected to it.
+struct Input {
+    prefix: String,
+    port: String,
+    node: usize,
+    span: Span,
+}
+
+type Result<T> = std::result::Result<T, LowerError>;
+
+fn fail<T>(span: Span, message: impl Into<String>) -> Result<T> {
+    Err(LowerError { span, message: message.into() })
+}
+
+pub(crate) struct Elaborator<'a> {
+    scopes: Vec<Scope<'a>>,
+    pub parts: Vec<Part>,
+    pub rails: Vec<Rail>,
+    /// The supplies by every name they have.
+    rail_names: HashMap<String, usize>,
+    /// Each node's parent in its net, itself for the net's root.
+    joined: Vec<usize>,
+    /// The name of a node, and whether it is one of the sheet's own.
+    names: Vec<(usize, String, bool)>,
+    ends: Vec<(usize, End)>,
+    /// The nodes of the pins used, by the part's index and the number.
+    pins: HashMap<(usize, String), usize>,
+    /// What is yet to be connected, once everything is placed: the values
+    /// given to instances' ports, and the scopes' own connections.
+    given: Vec<(&'a Prop, usize, usize)>,
+    contents: Vec<(&'a [Item], usize)>,
+    uses: Vec<Use>,
+    /// The parts a chain ran through, or ended on, without naming a pin.
+    entered: Vec<(usize, Span)>,
+    inputs: Vec<Input>,
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// The sheet's own scope.
+const SHEET: usize = 0;
+
+impl<'a> Elaborator<'a> {
+    pub fn new(document: &'a ast::Document) -> Result<Self> {
+        let mut this = Self {
+            scopes: vec![Scope::default()],
+            parts: Vec::new(),
+            rails: Vec::new(),
+            rail_names: HashMap::new(),
+            joined: Vec::new(),
+            names: Vec::new(),
+            ends: Vec::new(),
+            pins: HashMap::new(),
+            given: Vec::new(),
+            contents: Vec::new(),
+            uses: Vec::new(),
+            entered: Vec::new(),
+            inputs: Vec::new(),
+            warnings: Vec::new(),
+        };
+        this.define(&document.items, SHEET)?;
+        this.place(&document.items, SHEET, 0)?;
+        for (given, inner, scope) in std::mem::take(&mut this.given) {
+            this.give(given, inner, scope)?;
+        }
+        for (items, scope) in std::mem::take(&mut this.contents) {
+            for item in items {
+                match item {
+                    Item::NetDecl(decl) => this.net_decl(decl, scope)?,
+                    Item::Connect(connect) => this.connect(connect, scope)?,
+                    _ => {}
+                }
+            }
+        }
+        this.check();
+        Ok(this)
+    }
+
+    // ------------------------------------------------------------ scopes
+
+    /// Places the parts of a scope, those of its instances included.
+    fn place(&mut self, items: &'a [Item], scope: usize, depth: usize) -> Result<()> {
+        self.contents.push((items, scope));
+        for item in items {
+            if let Item::Assign(assign) = item {
+                self.assign(assign, items, scope, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The circuits, parameters and modules of a scope.
+    fn define(&mut self, items: &'a [Item], scope: usize) -> Result<()> {
+        for item in items {
+            match item {
+                Item::Circuit(circuit) => {
+                    self.is_new(&circuit.name, scope)?;
+                    let name = circuit.name.name.clone();
+                    self.scopes[scope].circuits.insert(name, (circuit, scope));
+                }
+                Item::Param(param) => {
+                    self.is_new(&param.name, scope)?;
+                    let name = param.name.name.clone();
+                    self.scopes[scope].params.insert(name, (&param.value, scope));
+                }
+                Item::Module(module) => {
+                    let inner = self.scopes.len();
+                    self.scopes.push(Scope::default());
+                    self.define(&module.items, inner)?;
+                    match &module.names {
+                        ImportNames::As(name) => {
+                            self.is_new(name, scope)?;
+                            self.scopes[scope].modules.insert(name.name.clone(), inner);
+                        }
+                        ImportNames::Only(names) => {
+                            for name in names {
+                                self.is_new(name, scope)?;
+                                self.take_out(name, inner, scope)?;
+                            }
+                        }
+                        ImportNames::All => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// `import name from …`
+    fn take_out(&mut self, name: &ast::Ident, module: usize, scope: usize) -> Result<()> {
+        let from = &self.scopes[module];
+        if let Some(circuit) = from.circuits.get(&name.name).copied() {
+            self.scopes[scope].circuits.insert(name.name.clone(), circuit);
+        } else if let Some(param) = from.params.get(&name.name).copied() {
+            self.scopes[scope].params.insert(name.name.clone(), param);
+        } else {
+            let known: Vec<String> = from.circuits.keys().chain(from.params.keys()).cloned().collect();
+            let hint = did_you_mean(&name.name, known);
+            return fail(name.span, format!("the file has no circuit or param `{}`{hint}", name.name));
+        }
+        Ok(())
+    }
+
+    /// Refuses a name its scope already has.
+    fn is_new(&self, name: &ast::Ident, scope: usize) -> Result<()> {
+        let names = &self.scopes[scope];
+        let key = name.name.as_str();
+        let taken = names.circuits.contains_key(key)
+            || names.params.contains_key(key)
+            || names.modules.contains_key(key)
+            || names.parts.contains_key(key)
+            || names.instances.contains_key(key)
+            || names.aliases.contains_key(key);
+        match taken {
+            true => fail(name.span, format!("`{key}` is already the name of something else")),
+            false => Ok(()),
+        }
+    }
+
+    /// Looks `path` up in `scope` and the scopes around it: `find` gets the
+    /// scope and the last step of the path.
+    fn look_up<T>(
+        &self,
+        path: &str,
+        scope: usize,
+        find: impl Fn(&Scope<'a>, &str) -> Option<T>,
+    ) -> Option<T> {
+        let (modules, name) = path.rsplit_once('.').unwrap_or(("", path));
+        let mut at = Some(scope);
+        while let Some(index) = at {
+            let inner = modules.split('.').filter(|step| !step.is_empty()).try_fold(
+                index,
+                |scope, step| self.scopes[scope].modules.get(step).copied(),
+            );
+            if let Some(found) = inner.and_then(|inner| find(&self.scopes[inner], name)) {
+                return Some(found);
+            }
+            at = self.scopes[index].around;
+        }
+        None
+    }
+
+    fn circuit(&self, path: &str, scope: usize) -> Option<(&'a CircuitDef, usize)> {
+        self.look_up(path, scope, |scope, name| scope.circuits.get(name).copied())
+    }
+
+    fn param(&self, path: &str, scope: usize) -> Option<(&'a ParamValue, usize)> {
+        self.look_up(path, scope, |scope, name| scope.params.get(name).copied())
+    }
+
+    /// A value with the parameter it names put in its place.
+    fn value(&self, value: &'a ParamValue, scope: usize, span: Span) -> Result<&'a ParamValue> {
+        let (mut value, mut scope) = (value, scope);
+        for _ in 0..DEPTH {
+            let ParamValue::Word(word) = value else { return Ok(value) };
+            let Some(param) = self.param(word, scope) else { return Ok(value) };
+            (value, scope) = param;
+        }
+        fail(span, "this parameter is set to itself")
+    }
+
+    /// The circuits and parameters that can be used in `scope`, as paths.
+    fn known(&self, scope: usize) -> Vec<String> {
+        let mut known = Vec::new();
+        let mut at = Some(scope);
+        while let Some(index) = at {
+            let here = &self.scopes[index];
+            known.extend(here.circuits.keys().chain(here.params.keys()).cloned());
+            for (module, inner) in &here.modules {
+                let inner = &self.scopes[*inner];
+                let names = inner.circuits.keys().chain(inner.params.keys());
+                known.extend(names.map(|name| format!("{module}.{name}")));
+            }
+            at = here.around;
+        }
+        known
+    }
+
+    // ------------------------------------------------------- assignments
+
+    fn assign(
+        &mut self,
+        assign: &'a ast::Assign,
+        items: &'a [Item],
+        scope: usize,
+        depth: usize,
+    ) -> Result<()> {
+        let name = &assign.name;
+        match &assign.value {
+            ValueExpr::Value { value, props, .. } => self.told_by_value(assign, value, props, scope),
+            ValueExpr::Part { kind, value, label, props, .. } => {
+                if ["supply", "rail"].contains(&kind.name.as_str()) {
+                    let label = label.as_ref().map(|label| self.value(label, scope, kind.span));
+                    let volts = match (value, label.transpose()?) {
+                        (Some(value), _) | (None, Some(ParamValue::Num(value))) => value,
+                        _ => return fail(kind.span, format!("say its voltage: `{} = 5V`", name.name)),
+                    };
+                    return self.supply(name, &name.name, Some(volts), assign.span, scope);
+                }
+                let Some(symbol) = symbol_of(&kind.name) else {
+                    return self.unknown_kind(kind, scope);
+                };
+                let value = match (value, label) {
+                    (Some(value), _) => Some(PartValue::Number(value)),
+                    (None, Some(label)) => {
+                        Some(PartValue::of(self.value(label, scope, kind.span)?))
+                    }
+                    (None, None) => None,
+                };
+                self.part(assign, symbol, value, props, scope)
+            }
+            ValueExpr::Call { name: call, args, .. } => match call.name.as_str() {
+                "gnd" | "ground" => self.ground_named(name, assign.span, scope),
+                "rail" | "supply" => {
+                    let net = args.iter().find_map(|arg| match arg {
+                        ParamValue::Str(net) => Some(net.as_str()),
+                        _ => None,
+                    });
+                    let volts = args.iter().find_map(|arg| match arg {
+                        ParamValue::Num(volts) => Some(volts),
+                        _ => None,
+                    });
+                    self.supply(name, net.unwrap_or(&name.name), volts, assign.span, scope)
+                }
+                _ => self.unknown_kind(call, scope),
+            },
+            ValueExpr::Instance { circuit, args, .. } => {
+                self.instance(name, circuit, args, scope, depth)
+            }
+            ValueExpr::Ref { name: target, .. } => {
+                if self.circuit(&target.name, scope).is_some() {
+                    return self.instance(name, target, &[], scope, depth);
+                }
+                if let Some((value, inside)) = self.param(&target.name, scope) {
+                    let value = self.value(value, inside, target.span)?;
+                    return self.told_by_value(assign, value, &[], scope);
+                }
+                if ["gnd", "ground", "GND"].contains(&target.name.as_str()) {
+                    return self.ground_named(name, assign.span, scope);
+                }
+                if ["supply", "rail"].contains(&target.name.as_str()) {
+                    return fail(target.span, format!("say its voltage: `{} = 5V`", name.name));
+                }
+                if let Some(symbol) = symbol_of(&target.name)
+                    && !assigned(items, &target.name)
+                {
+                    return self.part(assign, symbol, None, &[], scope);
+                }
+                self.alias(name, target, items, scope)
+            }
+        }
+    }
+
+    /// Another name for something: `out = N1`.
+    fn alias(
+        &mut self,
+        name: &'a ast::Ident,
+        target: &'a ast::Ident,
+        items: &'a [Item],
+        scope: usize,
+    ) -> Result<()> {
+        let first = target.name.split('.').next().unwrap_or_default();
+        // The rest of a path is looked at once the alias is used.
+        let known = assigned(items, first)
+            || used_as_net(items, first)
+            || self.scopes[scope].nodes.contains_key(first)
+            || self.rail_names.contains_key(first);
+        if !known || name.name == target.name {
+            return self.unknown_kind(target, scope);
+        }
+        self.is_new(name, scope)?;
+        self.scopes[scope].aliases.insert(name.name.clone(), target);
+        Ok(())
+    }
+
+    /// `R1 = 10k`: a voltage is a supply; any other unit, or else the name,
+    /// tells the kind of part.
+    fn told_by_value(
+        &mut self,
+        assign: &'a ast::Assign,
+        value: &'a ParamValue,
+        props: &'a [Prop],
+        scope: usize,
+    ) -> Result<()> {
+        let name = &assign.name;
+        let ParamValue::Num(number) = value else {
+            let (ParamValue::Str(text) | ParamValue::Word(text)) = value else { unreachable!() };
+            let example = format!("`{} = led {text}`", name.name);
+            return fail(assign.value.span(), format!("say what kind of part this is, as in {example}"));
+        };
+        let numbered = name.name.strip_prefix(['R', 'C', 'L']);
+        let by_name = match numbered.is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) {
+            true => symbol_of(&name.name[..1]),
+            false => None,
+        };
+        let symbol = match (number.base, by_name) {
+            (Some(BaseUnit::Volt), None) => {
+                return self.supply(name, &name.name, Some(number), assign.span, scope);
+            }
+            (_, Some(symbol)) => symbol,
+            (Some(BaseUnit::Ohm), _) => "R",
+            (Some(BaseUnit::Farad), _) => "C",
+            (Some(BaseUnit::Henry), _) => "L",
+            _ => {
+                let (name, text) = (&name.name, &number.text);
+                let message = format!("say what `{name}` is, as in `{name} = resistor {text}`");
+                return fail(assign.value.span(), message);
+            }
+        };
+        self.part(assign, symbol, Some(PartValue::Number(number)), props, scope)
+    }
+
+    fn part(
+        &mut self,
+        assign: &'a ast::Assign,
+        symbol: &'static str,
+        value: Option<PartValue<'a>>,
+        props: &'a [Prop],
+        scope: usize,
+    ) -> Result<()> {
+        let name = &assign.name;
+        self.is_new(name, scope)?;
+        let measured = match symbol {
+            "R" => Some(("resistance", "10k", BaseUnit::Ohm)),
+            "C" => Some(("capacitance", "100nF", BaseUnit::Farad)),
+            "L" => Some(("inductance", "10uH", BaseUnit::Henry)),
+            _ => None,
+        };
+        if let (Some((quantity, example, unit)), Some(value)) = (measured, &value) {
+            let right = match value {
+                PartValue::Number(value) => value.base.is_none_or(|base| base == unit),
+                PartValue::Text(text) => text.is_empty(),
+            };
+            if !right {
+                let text = value.text();
+                let hint = did_you_mean(text, self.known(scope));
+                let message = match hint.is_empty() {
+                    true => format!("`{text}` is not the {quantity} of `{}`, as `{example}` is", name.name),
+                    false => format!("`{text}` is not a param{hint}"),
+                };
+                return fail(assign.value.span(), message);
+            }
+        }
+        let mut fields = Vec::new();
+        for prop in props {
+            let value = plain(self.value(&prop.value, scope, prop.span)?);
+            if prop.name.name != "ref" {
+                fields.push((prop.name.name.clone(), value));
+            } else if value != name.name {
+                let message = format!("a part is called by its name, here `{}`", name.name);
+                self.warnings.push(Diagnostic::warning(prop.span, message));
+            }
+        }
+        let reference = format!("{}{}", self.scopes[scope].prefix, name.name);
+        if self.parts.iter().any(|part| part.reference == reference) {
+            return fail(name.span, format!("there is already a part `{reference}`"));
+        }
+        self.scopes[scope].parts.insert(name.name.clone(), self.parts.len());
+        self.parts.push(Part {
+            reference,
+            symbol,
+            value: value.map(|value| value.text().to_string()).filter(|text| !text.is_empty()),
+            props: fields,
+            span: assign.span,
+        });
+        Ok(())
+    }
+
+    fn unknown_kind(&self, kind: &ast::Ident, scope: usize) -> Result<()> {
+        let mut known = self.known(scope);
+        known.extend(KINDS.iter().map(|kind| kind.0.to_string()));
+        known.extend(["supply", "ground"].map(String::from));
+        let hint = did_you_mean(&kind.name, known);
+        fail(kind.span, format!("unknown part kind `{}`{hint}", kind.name))
+    }
+
+    // ---------------------------------------------------------- supplies
+
+    fn supply(
+        &mut self,
+        name: &'a ast::Ident,
+        net: &str,
+        volts: Option<&Value>,
+        span: Span,
+        scope: usize,
+    ) -> Result<()> {
+        if let Some(unit) = volts.and_then(|volts| volts.base).filter(|unit| *unit != BaseUnit::Volt) {
+            return fail(name.span, format!("a supply is told in volts, not in {unit:?}s"));
+        }
+        self.is_new(name, scope)?;
+        let volts = volts.map(Value::scaled);
+        if let Some(rail) = self.rail_names.get(&name.name).or_else(|| self.rail_names.get(net)) {
+            // The files of a project may each state the supplies they use.
+            let known = &self.rails[*rail];
+            if known.ground || known.volts != volts || known.net != net {
+                return fail(name.span, format!("there is already another supply `{}`", known.net));
+            }
+            return Ok(());
+        }
+        let node = self.node();
+        let index = self.rails.len();
+        self.rail_names.insert(name.name.clone(), index);
+        self.rail_names.insert(net.to_string(), index);
+        self.ends.push((node, End::Rail(index)));
+        self.rails.push(Rail { net: net.to_string(), volts, ground: false, span: Some(span), node });
+        Ok(())
+    }
+
+    /// The ground, which is there once something uses it.
+    fn ground(&mut self) -> usize {
+        if let Some(rail) = self.rail_names.get("GND") {
+            return *rail;
+        }
+        let node = self.node();
+        let index = self.rails.len();
+        self.rail_names.insert("GND".into(), index);
+        self.ends.push((node, End::Rail(index)));
+        self.rails.push(Rail { net: "GND".into(), volts: None, ground: true, span: None, node });
+        index
+    }
+
+    fn ground_named(&mut self, name: &'a ast::Ident, span: Span, scope: usize) -> Result<()> {
+        self.is_new(name, scope)?;
+        let ground = self.ground();
+        if self.rail_names.get(&name.name).is_some_and(|rail| *rail != ground) {
+            return fail(name.span, format!("there is already a supply `{}`", name.name));
+        }
+        self.rails[ground].span.get_or_insert(span);
+        self.rail_names.insert(name.name.clone(), ground);
+        Ok(())
+    }
+
+    // --------------------------------------------------------- instances
+
+    /// Places a circuit's parts in a scope of their own.
+    fn instance(
+        &mut self,
+        name: &ast::Ident,
+        circuit: &ast::Ident,
+        given: &'a [Prop],
+        scope: usize,
+        depth: usize,
+    ) -> Result<()> {
+        self.is_new(name, scope)?;
+        let Some((definition, written_in)) = self.circuit(&circuit.name, scope) else {
+            let mut known = self.known(scope);
+            known.retain(|name| self.circuit(name, scope).is_some());
+            let hint = did_you_mean(&circuit.name, known);
+            return fail(circuit.span, format!("unknown circuit `{}`{hint}", circuit.name));
+        };
+        if depth >= DEPTH {
+            return fail(circuit.span, format!("the circuit `{}` contains itself", circuit.name));
+        }
+        let prefix = format!("{}{}_", self.scopes[scope].prefix, name.name);
+        let inner = self.scopes.len();
+        self.scopes.push(Scope {
+            prefix: prefix.clone(),
+            around: Some(written_in),
+            ..Scope::default()
+        });
+        self.scopes[scope].instances.insert(name.name.clone(), inner);
+        for pin in &definition.pins {
+            let port = pin.name.name.clone();
+            let node = self.net(&port, inner);
+            if pin.direction == PinDirection::Input {
+                self.inputs.push(Input { prefix: prefix.clone(), port, node, span: name.span });
+            }
+        }
+        self.define(&definition.body, inner)?;
+        // A given parameter takes the place of its default, for the parts
+        // that use it; a port is connected later.
+        for prop in given {
+            let key = &prop.name.name;
+            if definition.pins.iter().any(|pin| pin.name.name == *key) {
+                self.given.push((prop, inner, scope));
+            } else if self.scopes[inner].params.contains_key(key) {
+                self.scopes[inner].params.insert(key.clone(), (&prop.value, scope));
+            } else {
+                let ports = definition.pins.iter().map(|pin| pin.name.name.clone());
+                let known = ports.chain(self.scopes[inner].params.keys().cloned()).collect();
+                let hint = did_you_mean(key, known);
+                let message = format!("`{}` has no port or param `{key}`{hint}", circuit.name);
+                return fail(prop.name.span, message);
+            }
+        }
+        self.place(&definition.body, inner, depth + 1)
+    }
+
+    /// `in = VCC`: connects a port to something outside.
+    fn give(&mut self, given: &'a Prop, inner: usize, scope: usize) -> Result<()> {
+        let port = self.net(&given.name.name, inner);
+        let ParamValue::Word(path) = &given.value else {
+            let message = format!("`{}` is a port: connect it to a net", given.name.name);
+            return fail(given.span, message);
+        };
+        let node = self.single(path, scope, given.span)?;
+        self.join(port, node);
+        self.no_short(given.span)
+    }
+
+    // ------------------------------------------------------------- nodes
+
+    fn node(&mut self) -> usize {
+        self.joined.push(self.joined.len());
+        self.joined.len() - 1
+    }
+
+    fn root(&self, mut node: usize) -> usize {
+        while self.joined[node] != node {
+            node = self.joined[node];
+        }
+        node
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        self.joined[a.max(b)] = a.min(b);
+    }
+
+    /// The node of the net or port `name` of a scope.
+    fn net(&mut self, name: &str, scope: usize) -> usize {
+        if let Some(node) = self.scopes[scope].nodes.get(name) {
+            return *node;
+        }
+        let node = self.node();
+        self.scopes[scope].nodes.insert(name.to_string(), node);
+        let shown = format!("{}{name}", self.scopes[scope].prefix);
+        self.names.push((node, shown, scope == SHEET));
+        node
+    }
+
+    /// The node of a pin, by the pin's number.
+    fn pin(&mut self, part: usize, number: &str) -> usize {
+        let key = (part, number.to_string());
+        if let Some(node) = self.pins.get(&key) {
+            return *node;
+        }
+        let node = self.node();
+        self.pins.insert(key, node);
+        self.ends.push((node, End::Pin(part, number.to_string())));
+        node
+    }
+
+    /// What `path` stands for in `scope`. A lone name that is nothing else
+    /// is a net, new or not.
+    fn find(&mut self, path: &str, scope: usize, span: Span) -> Result<Named> {
+        self.find_at(path, scope, span, 0)
+    }
+
+    fn find_at(&mut self, path: &str, scope: usize, span: Span, depth: usize) -> Result<Named> {
+        let (first, mut rest) = split(path);
+        let here = &self.scopes[scope];
+        let mut found = if let Some(target) = here.aliases.get(first).copied() {
+            if depth >= DEPTH {
+                return fail(span, format!("`{first}` is another name for itself"));
+            }
+            self.find_at(&target.name, scope, target.span, depth + 1)?
+        } else if let Some(named) = here.own(first) {
+            named
+        } else if ["GND", "gnd"].contains(&first) && !self.rail_names.contains_key(first) {
+            let ground = self.ground();
+            Named::Node(self.rails[ground].node)
+        } else if let Some(rail) = self.rail_names.get(first) {
+            Named::Node(self.rails[*rail].node)
+        } else if rest.is_none() {
+            Named::Node(self.net(first, scope))
+        } else {
+            let known = here.parts.keys().chain(here.instances.keys()).cloned().collect();
+            // Only the name, where the span is the path's own.
+            let own = span.len() == path.len();
+            let end = if own { span.start + first.len() } else { span.end };
+            let message = format!("unknown name `{first}`{}", did_you_mean(first, known));
+            return fail(Span { end, ..span }, message);
+        };
+        let mut owner = first.to_string();
+        while let Some(path) = rest {
+            let step;
+            (step, rest) = split(path);
+            found = match found {
+                Named::Part(part) => Named::Node(self.pin_named(part, &owner, step, span)?),
+                Named::Instance(inner) => {
+                    let Some(named) = self.scopes[inner].own(step) else {
+                        let inside = &self.scopes[inner];
+                        let known = [
+                            inside.nodes.keys().collect::<Vec<_>>(),
+                            inside.parts.keys().collect(),
+                            inside.instances.keys().collect(),
+                        ];
+                        let known = known.into_iter().flatten().cloned().collect();
+                        let hint = did_you_mean(step, known);
+                        return fail(span, format!("`{owner}` has no port or part `{step}`{hint}"));
+                    };
+                    named
+                }
+                Named::Node(_) => return fail(span, format!("`{owner}` is a net: it has no `{step}`")),
+            };
+            owner = format!("{owner}.{step}");
+        }
+        Ok(found)
+    }
+
+    /// The node of the pin called `name`: `1`, `pin1`, `B` or `base`.
+    fn pin_named(&mut self, part: usize, owner: &str, name: &str, span: Span) -> Result<usize> {
+        let pins = pins_of(self.parts[part].symbol);
+        let lower = name.to_lowercase();
+        let short = match lower.as_str() {
+            "anode" => "a",
+            "cathode" => "k",
+            "base" => "b",
+            "collector" => "c",
+            "emitter" => "e",
+            other => other,
+        };
+        let number = lower.strip_prefix("pin").unwrap_or(&lower);
+        let found = pins
+            .iter()
+            .find(|pin| pin.0 == number)
+            .or_else(|| pins.iter().find(|pin| pin.1.eq_ignore_ascii_case(short)));
+        let Some((number, _)) = found else {
+            let message = format!("`{owner}` has no pin `{name}`, only {}", pin_list(owner, pins));
+            return fail(span, message);
+        };
+        Ok(self.pin(part, number))
+    }
+
+    /// The one node of something that is not to be run through.
+    fn single(&mut self, path: &str, scope: usize, span: Span) -> Result<usize> {
+        match self.find(path, scope, span)? {
+            Named::Node(node) => Ok(node),
+            Named::Part(part) => {
+                let pins = pin_list(path, pins_of(self.parts[part].symbol));
+                fail(span, format!("say which pin of `{path}`: {pins}"))
+            }
+            Named::Instance(inner) => fail(span, self.which_port(path, inner)),
+        }
+    }
+
+    fn which_port(&self, path: &str, inner: usize) -> String {
+        let mut ports: Vec<String> =
+            self.scopes[inner].nodes.keys().map(|port| format!("`{path}.{port}`")).collect();
+        ports.sort();
+        format!("say which port of `{path}`: {}", ports.join(", "))
+    }
+
+    // ------------------------------------------------------- connections
+
+    fn net_decl(&mut self, decl: &'a NetDecl, scope: usize) -> Result<()> {
+        let net = self.single(&decl.name.name, scope, decl.name.span)?;
+        for term in &decl.terms {
+            let node = match term {
+                Term::Net(_) | Term::Pin { .. } => {
+                    let path = path_of(term).unwrap_or_default();
+                    self.single(&path, scope, term.span())?
+                }
+                _ => {
+                    let through = self.through(term, scope, false)?;
+                    *through.enter.first().unwrap_or(&net)
+                }
+            };
+            self.join(net, node);
+        }
+        self.no_short(decl.span)
+    }
+
+    fn connect(&mut self, connect: &'a Connect, scope: usize) -> Result<()> {
+        self.chain(&connect.chain, scope)?;
+        self.no_short(connect.span)
+    }
+
+    /// Joins what is next to each other in a chain, and tells what is
+    /// before its first and after its last member.
+    fn chain(&mut self, chain: &'a [Term], scope: usize) -> Result<Through> {
+        let mut whole: Option<Through> = None;
+        for (index, term) in chain.iter().enumerate() {
+            let inside = index > 0 && index + 1 < chain.len();
+            let next = self.through(term, scope, inside)?;
+            whole = Some(match whole {
+                None => next,
+                Some(before) => {
+                    let met: Vec<usize> = before.leave.iter().chain(&next.enter).copied().collect();
+                    for pair in met.windows(2) {
+                        self.join(pair[0], pair[1]);
+                    }
+                    Through { enter: before.enter, leave: next.leave }
+                }
+            });
+        }
+        Ok(whole.unwrap_or(Through { enter: Vec::new(), leave: Vec::new() }))
+    }
+
+    /// How a chain goes through `term`; `inside` it, and not at its end.
+    fn through(&mut self, term: &'a Term, scope: usize, inside: bool) -> Result<Through> {
+        let at = |node| Through { enter: vec![node], leave: vec![node] };
+        let span = term.span();
+        match term {
+            Term::Call { name, .. } if ["gnd", "ground"].contains(&name.name.as_str()) => {
+                let ground = self.ground();
+                Ok(at(self.rails[ground].node))
+            }
+            Term::Call { name, .. } => {
+                let message = "is not something to connect; give it a name first, as in `VCC = 5V`";
+                fail(span, format!("`{}()` {message}", name.name))
+            }
+            Term::Group { branches, .. } => {
+                let mut group = Through { enter: Vec::new(), leave: Vec::new() };
+                for branch in branches {
+                    let through = self.chain(branch, scope)?;
+                    if inside && through.enter == through.leave {
+                        let message = "only parts can be side by side in the middle of a chain: \
+                                       a net would bridge them";
+                        return fail(branch[0].span(), message);
+                    }
+                    group.enter.extend(through.enter);
+                    group.leave.extend(through.leave);
+                }
+                Ok(group)
+            }
+            Term::Net(_) | Term::Pin { .. } => {
+                let path = path_of(term).unwrap_or_default();
+                match self.find(&path, scope, span)? {
+                    Named::Node(node) => {
+                        let net = self.scopes[scope].nodes.contains_key(&path);
+                        if net && !self.inputs.iter().any(|input| input.node == node) {
+                            self.uses.push(Use { name: path, node, span });
+                        }
+                        Ok(at(node))
+                    }
+                    Named::Instance(inner) => fail(span, self.which_port(&path, inner)),
+                    Named::Part(part) => {
+                        let symbol = self.parts[part].symbol;
+                        let [first, second] = pins_of(symbol) else {
+                            let pins = pin_list(&path, pins_of(symbol));
+                            return fail(span, format!("say which pin of `{path}`: {pins}"));
+                        };
+                        // Current goes through a diode from its anode.
+                        let (first, second) = match second.1.as_str() {
+                            "A" => (second, first),
+                            _ => (first, second),
+                        };
+                        self.entered.push((part, span));
+                        let enter = vec![self.pin(part, &first.0)];
+                        Ok(Through { enter, leave: vec![self.pin(part, &second.0)] })
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ checks
+
+    fn no_short(&self, span: Span) -> Result<()> {
+        for (index, rail) in self.rails.iter().enumerate() {
+            let same = |other: &&Rail| self.root(other.node) == self.root(rail.node);
+            if let Some(other) = self.rails[..index].iter().find(same) {
+                return fail(span, format!("this shorts `{}` to `{}`", other.net, rail.net));
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes what is allowed, but hardly meant.
+    fn check(&mut self) {
+        let mut ends: HashMap<usize, Vec<&End>> = HashMap::new();
+        for (node, end) in &self.ends {
+            ends.entry(self.root(*node)).or_default().push(end);
+        }
+        let mut names: HashMap<usize, Vec<&str>> = HashMap::new();
+        for (node, name, _) in &self.names {
+            names.entry(self.root(*node)).or_default().push(name);
+        }
+        let count = |node: usize| ends.get(&self.root(node)).map_or(0, Vec::len);
+        let named = |node: usize| names.contains_key(&self.root(node));
+        let mut found: Vec<(Span, String)> = Vec::new();
+
+        for (index, used) in self.uses.iter().enumerate() {
+            let again = self.uses[..index].iter().any(|other| other.node == used.node);
+            if !again && count(used.node) < 2 {
+                let others = self.uses.iter().filter(|other| count(other.node) > 1);
+                let hint = did_you_mean(&used.name, others.map(|o| o.name.clone()).collect());
+                let message = format!("nothing else is connected to `{}`{hint}", used.name);
+                found.push((used.span, message));
+            }
+        }
+        let mut told = Vec::new();
+        for (part, span) in &self.entered {
+            if told.contains(part) {
+                continue;
+            }
+            told.push(*part);
+            let Part { reference, symbol, .. } = &self.parts[*part];
+            let pins: Vec<(&str, usize)> = pins_of(symbol)
+                .iter()
+                .map(|pin| (pin.0.as_str(), self.pins[&(*part, pin.0.clone())]))
+                .collect();
+            if self.root(pins[0].1) == self.root(pins[1].1) {
+                found.push((*span, format!("both ends of `{reference}` are on the same net")));
+            } else if let Some((pin, _)) =
+                pins.iter().find(|(_, node)| count(*node) < 2 && !named(*node))
+            {
+                let message = format!("pin {pin} of `{reference}` is connected to nothing");
+                found.push((*span, message));
+            }
+        }
+        for input in &self.inputs {
+            let root = self.root(input.node);
+            let outside = |end: &&&End| match end {
+                End::Pin(part, _) => !self.parts[*part].reference.starts_with(&input.prefix),
+                End::Rail(_) => true,
+            };
+            let named = names[&root].iter().any(|name| !name.starts_with(&input.prefix));
+            if !named && !ends.get(&root).is_some_and(|ends| ends.iter().any(|e| outside(&e))) {
+                let instance = input.prefix.trim_end_matches('_');
+                let message = format!("the input `{}` of `{instance}` is not connected", input.port);
+                found.push((input.span, message));
+            }
+        }
+        let warnings = found.into_iter().map(|(span, message)| Diagnostic::warning(span, message));
+        self.warnings.extend(warnings.collect::<Vec<_>>());
+    }
+
+    // ------------------------------------------------------------ result
+
+    /// The nets with anything on them, in the order the code has them.
+    pub fn nets(&self) -> Vec<Net> {
+        let mut nets: Vec<(usize, Net)> = Vec::new();
+        let mut slot: HashMap<usize, usize> = HashMap::new();
+        // Supplies first; then as things were connected.
+        let rails = |end: &&(usize, End)| matches!(end.1, End::Rail(_));
+        let ends = self.ends.iter().filter(rails).chain(self.ends.iter().filter(|e| !rails(e)));
+        for (node, end) in ends {
+            let root = self.root(*node);
+            let index = *slot.entry(root).or_insert_with(|| {
+                nets.push((root, Net::default()));
+                nets.len() - 1
+            });
+            nets[index].1.ends.push(end.clone());
+        }
+        let own = |name: &str| self.names.iter().any(|(_, other, own)| *own && other == name);
+        for (root, net) in &mut nets {
+            let on = |name: &&(usize, String, bool)| self.root(name.0) == *root;
+            let supplied = net.ends.iter().any(|end| matches!(end, End::Rail(_)));
+            net.names = self.names.iter().filter(on).filter(|n| n.2).map(|n| n.1.clone()).collect();
+            if net.names.is_empty() && !supplied {
+                let inner = self.names.iter().filter(on).map(|name| name.1.clone());
+                net.names = inner.filter(|name| !own(name)).take(1).collect();
+            }
+        }
+        // Ground last, as it is drawn.
+        let ground = |end: &End| matches!(end, End::Rail(rail) if self.rails[*rail].ground);
+        nets.sort_by_key(|(_, net)| net.ends.iter().any(ground));
+        nets.into_iter().map(|(_, net)| net).collect()
+    }
+
+    /// What `path` stands for on the sheet, if it is anything.
+    pub fn known_as(&mut self, path: &str) -> Option<Named> {
+        let (first, rest) = split(path);
+        let sheet = &self.scopes[SHEET];
+        let known = rest.is_some()
+            || first == "GND"
+            || sheet.aliases.contains_key(first)
+            || sheet.own(first).is_some()
+            || self.rail_names.contains_key(first);
+        known.then(|| self.find(path, SHEET, Span::new(0, 0)).ok())?
+    }
+
+    /// Something connected to `node`.
+    pub fn end_on(&self, node: usize) -> Option<&End> {
+        let root = self.root(node);
+        self.ends.iter().find(|end| self.root(end.0) == root).map(|end| &end.1)
+    }
+
+    /// The names on the sheet, for suggestions.
+    pub fn sheet_names(&self) -> Vec<String> {
+        let sheet = &self.scopes[SHEET];
+        let mut names: Vec<String> = sheet
+            .parts
+            .keys()
+            .chain(sheet.nodes.keys())
+            .chain(sheet.aliases.keys())
+            .chain(self.rail_names.keys())
+            .cloned()
+            .collect();
+        for (instance, inner) in &sheet.instances {
+            let inner = &self.scopes[*inner];
+            let inside = inner.parts.keys().chain(inner.nodes.keys());
+            names.extend(inside.map(|name| format!("{instance}.{name}")));
+        }
+        names
+    }
+}
+
+impl Scope<'_> {
+    /// A part, an instance or a net of this scope.
+    fn own(&self, name: &str) -> Option<Named> {
+        let part = self.parts.get(name).map(|part| Named::Part(*part));
+        let instance = || self.instances.get(name).map(|inner| Named::Instance(*inner));
+        part.or_else(instance).or_else(|| self.nodes.get(name).map(|node| Named::Node(*node)))
+    }
+}
+
+/// A part's value: a quantity, or a name such as `red`.
+enum PartValue<'a> {
+    Number(&'a Value),
+    Text(&'a str),
+}
+
+impl<'a> PartValue<'a> {
+    fn of(value: &'a ParamValue) -> Self {
+        match value {
+            ParamValue::Num(value) => Self::Number(value),
+            ParamValue::Str(text) | ParamValue::Word(text) => Self::Text(text),
+        }
+    }
+
+    fn text(&self) -> &'a str {
+        match self {
+            Self::Number(value) => &value.text,
+            Self::Text(text) => text,
+        }
+    }
+}
+
+/// The kinds of part, by the words for them, and their symbols. The first
+/// word for a symbol is the one the code is written back with.
+const KINDS: [(&str, &str); 23] = [
+    ("resistor", "R"),
+    ("res", "R"),
+    ("r", "R"),
+    ("capacitor", "C"),
+    ("cap", "C"),
+    ("c", "C"),
+    ("inductor", "L"),
+    ("ind", "L"),
+    ("l", "L"),
+    ("led", "LED"),
+    ("d", "LED"),
+    ("diode", "D_Schottky"),
+    ("schottky", "D_Schottky"),
+    ("d_schottky", "D_Schottky"),
+    ("npn", "Q_NPN"),
+    ("transistor", "Q_NPN"),
+    ("q", "Q_NPN"),
+    ("q_npn", "Q_NPN"),
+    ("connector", "Conn_01x02"),
+    ("header", "Conn_01x02"),
+    ("conn_01x02", "Conn_01x02"),
+    ("resistor_pack", "R_Pack04"),
+    ("r_pack04", "R_Pack04"),
+];
+
+fn symbol_of(kind: &str) -> Option<&'static str> {
+    KINDS.iter().find(|known| known.0.eq_ignore_ascii_case(kind)).map(|known| known.1)
+}
+
+/// The word for the parts drawn as `symbol`.
+pub(crate) fn kind_of(symbol: &str) -> Option<&'static str> {
+    KINDS.iter().find(|known| known.1 == symbol).map(|known| known.0)
+}
+
+/// The numbers and the names of a symbol's pins, by number.
+fn pins_of(symbol: &str) -> &'static [(String, String)] {
+    static PINS: std::sync::OnceLock<HashMap<String, Vec<(String, String)>>> =
+        std::sync::OnceLock::new();
+    let pins = PINS.get_or_init(|| {
+        let pins = |symbol: &elec_kicad::sch::LibSymbol| {
+            let mut pins: Vec<(String, String)> =
+                symbol.pins.iter().map(|pin| (pin.number.clone(), pin.name.clone())).collect();
+            pins.sort();
+            pins
+        };
+        library()
+            .iter()
+            .map(|symbol| (symbol.lib_id.trim_start_matches("elec-seed:").to_string(), pins(symbol)))
+            .collect()
+    });
+    pins.get(symbol).map_or(&[], Vec::as_slice)
+}
+
+/// The pins of `owner` as they are written, by name where they have one.
+fn pin_list(owner: &str, pins: &[(String, String)]) -> String {
+    let written = |(number, name): &(String, String)| match name.as_str() {
+        "" | "~" => format!("`{owner}.{number}`"),
+        name => format!("`{owner}.{name}`"),
+    };
+    pins.iter().map(written).collect::<Vec<_>>().join(", ")
+}
+
+fn plain(value: &ParamValue) -> String {
+    match value {
+        ParamValue::Num(value) => value.text.clone(),
+        ParamValue::Str(text) | ParamValue::Word(text) => text.clone(),
+    }
+}
+
+fn split(path: &str) -> (&str, Option<&str>) {
+    path.split_once('.').map_or((path, None), |(first, rest)| (first, Some(rest)))
+}
+
+fn path_of(term: &Term) -> Option<String> {
+    match term {
+        Term::Net(name) => Some(name.name.clone()),
+        Term::Pin { owner, pin, .. } => Some(format!("{}.{}", owner.name, pin.name)),
+        _ => None,
+    }
+}
+
+/// Whether `items` give `name` to something.
+fn assigned(items: &[Item], name: &str) -> bool {
+    items.iter().any(|item| matches!(item, Item::Assign(assign) if assign.name.name == name))
+}
+
+/// Whether `items` connect a net `name`.
+fn used_as_net(items: &[Item], name: &str) -> bool {
+    fn within(term: &Term, name: &str) -> bool {
+        match term {
+            Term::Net(net) => net.name == name,
+            Term::Group { branches, .. } => branches.iter().flatten().any(|term| within(term, name)),
+            _ => false,
+        }
+    }
+    items.iter().any(|item| match item {
+        Item::Connect(connect) => connect.chain.iter().any(|term| within(term, name)),
+        Item::NetDecl(decl) => decl.name.name == name,
+        _ => false,
+    })
+}
+
+/// `; did you mean …?` with the one of `known` that is most like `name`.
+pub(crate) fn did_you_mean(name: &str, mut known: Vec<String>) -> String {
+    known.sort();
+    let inside = format!(".{name}");
+    let close = known
+        .iter()
+        .filter(|other| *other != name)
+        .map(|other| (if other.ends_with(&inside) { 0 } else { distance(name, other) }, other))
+        .min();
+    match close {
+        Some((far, other)) if far <= (name.chars().count() / 3).clamp(1, 3) => {
+            format!("; did you mean `{other}`?")
+        }
+        _ => String::new(),
+    }
+}
+
+/// How many letters to add, take away or replace to get from `a` to `b`;
+/// two that changed places count as one.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let apart: Vec<usize> = (0..a.len().min(b.len())).filter(|i| a[*i] != b[*i]).collect();
+    if let ([i, j], true) = (apart.as_slice(), a.len() == b.len())
+        && (a[*i], a[*j]) == (b[*j], b[*i])
+    {
+        return 1;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, from) in a.iter().enumerate() {
+        let mut diagonal = i;
+        row[0] = i + 1;
+        for (j, to) in b.iter().enumerate() {
+            let replaced = diagonal + usize::from(from != to);
+            diagonal = row[j + 1];
+            row[j + 1] = replaced.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()]
+}

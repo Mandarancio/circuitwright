@@ -55,11 +55,19 @@ pub struct SymbolInstance {
     pub properties: Vec<Property>,
     pub pins: Vec<PinInstance>,
     pub instances: Vec<SymbolInstanceRef>,
-    /// The DSL source this instance came from, as a half-open byte span
-    /// `[start, end)`. `None` for instances that came from a KiCad file or
+    /// The DSL source this instance came from. `None` for instances that came from a KiCad file or
     /// were created programmatically.
     #[serde(default)]
-    pub source: Option<(usize, usize)>,
+    pub source: Option<SourceSpan>,
+}
+
+/// A place in the DSL source: the bytes `[start, end)` of the project's
+/// file number `file`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSpan {
+    pub file: u32,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// A field of a symbol, such as `Reference` or `Footprint`.

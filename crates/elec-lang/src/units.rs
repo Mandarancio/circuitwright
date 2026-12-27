@@ -1,4 +1,5 @@
-//! Unit-aware value parsing: `10k`, `100nF`, `35um`, `5V`, `1.5`, `2m`, `10meg`.
+//! Unit-aware value parsing: `10k`, `100nF`, `35um`, `5V`, `1.5`, `2m`, `10meg`, `4k7`,
+//! `1e-6`, `5%`.
 //!
 //! A value is magnitude + optional SI prefix + optional base unit. The DSL
 //! never loses unit information; the document model assigns meaning per
@@ -15,6 +16,8 @@ pub enum SiPrefix {
     Micro,
     Nano,
     Pico,
+    /// `%`: a hundredth.
+    Percent,
 }
 
 impl SiPrefix {
@@ -27,6 +30,7 @@ impl SiPrefix {
             SiPrefix::Micro => 1e-6,
             SiPrefix::Nano => 1e-9,
             SiPrefix::Pico => 1e-12,
+            SiPrefix::Percent => 1e-2,
         }
     }
 }
@@ -60,6 +64,17 @@ impl Value {
         match self.prefix {
             Some(p) => self.magnitude * p.factor(),
             None => self.magnitude,
+        }
+    }
+
+    /// The value as ngspice reads it. Its suffixes are not SI's: `1M` is a
+    /// thousandth there, and `1F` a femto.
+    pub fn spice(&self) -> String {
+        let suffix = self.text.trim_start_matches(|c: char| "+-.0123456789".contains(c));
+        if ["", "k", "K", "m", "u", "n", "p", "meg"].contains(&suffix) {
+            self.text.clone()
+        } else {
+            format!("{:e}", self.scaled())
         }
     }
 
@@ -113,15 +128,31 @@ pub fn parse_value(text: &str, span: Span) -> Option<Value> {
     if i == num_start || bytes[num_start] == b'.' {
         return None; // no number part, or leading dot with no digits
     }
-    let num_str = &text[num_start..i];
-    // reject things like "1.2.3"
-    if !num_str.contains('.') && !num_str.chars().all(|c| c.is_ascii_digit()) {
-        return None;
+    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let mut number = text[num_start..i].to_string();
+    let mut suffix = text[i..].to_string();
+    if let Some(rest) = suffix.strip_prefix(['e', 'E']) {
+        // An exponent: `1e-6`.
+        let sign = usize::from(rest.starts_with(['+', '-']));
+        let length = digits(&rest[sign..]);
+        if length > 0 {
+            number.push_str(&format!("e{}", &rest[..sign + length]));
+            suffix = rest[sign + length..].to_string();
+        }
     }
-    let magnitude: f64 = num_str.parse().ok()?;
+    // The prefix in the place of the point: `4k7`, `2R2`, `3V3`, `4n7F`.
+    let letter = suffix.chars().next().filter(|c| c.is_alphabetic());
+    if let (0, Some(letter)) = (dots, letter) {
+        let rest = &suffix[letter.len_utf8()..];
+        let length = digits(rest);
+        if length > 0 {
+            number.push_str(&format!(".{}", &rest[..length]));
+            suffix = format!("{letter}{}", &rest[length..]);
+        }
+    }
+    let magnitude: f64 = number.parse().ok()?;
     let magnitude = if negative { -magnitude } else { magnitude };
-    let suffix = &text[i..];
-    let (prefix, base) = parse_suffix(suffix)?;
+    let (prefix, base) = parse_suffix(&suffix)?;
     Some(Value {
         magnitude,
         prefix,
@@ -137,9 +168,11 @@ fn parse_suffix(s: &str) -> Option<(Option<SiPrefix>, Option<BaseUnit>)> {
     if s.is_empty() {
         return Some((None, None));
     }
-    // Multi-char suffixes first (case-sensitive per convention).
-    let (prefix, base) = match s {
-        "meg" => (Some(SiPrefix::Mega), None),
+    // A keyboard's micro sign is not the Greek letter.
+    let s = &s.replace('\u{b5}', "\u{3bc}");
+    let (prefix, base) = match s.as_str() {
+        "%" => (Some(SiPrefix::Percent), None),
+        "meg" | "Meg" | "MEG" | "M" => (Some(SiPrefix::Mega), None),
         "k" | "K" => (Some(SiPrefix::Kilo), None),
         "G" => (Some(SiPrefix::Giga), None),
         "m" => (Some(SiPrefix::Milli), None),
@@ -159,14 +192,23 @@ fn parse_suffix(s: &str) -> Option<(Option<SiPrefix>, Option<BaseUnit>)> {
         "pA" => (Some(SiPrefix::Pico), Some(BaseUnit::Ampere)),
         "A" => (None, Some(BaseUnit::Ampere)),
         // base-qualified resistance
-        "kOhm" | "kΩ" => (Some(SiPrefix::Kilo), Some(BaseUnit::Ohm)),
-        "MOhm" | "MΩ" => (Some(SiPrefix::Mega), Some(BaseUnit::Ohm)),
-        "mOhm" => (Some(SiPrefix::Milli), Some(BaseUnit::Ohm)),
+        "Ohm" | "ohm" | "ohms" | "Ω" | "\u{2126}" => (None, Some(BaseUnit::Ohm)),
+        "kOhm" | "kohm" | "kΩ" | "k\u{2126}" => (Some(SiPrefix::Kilo), Some(BaseUnit::Ohm)),
+        "MOhm" | "Mohm" | "MΩ" | "M\u{2126}" => (Some(SiPrefix::Mega), Some(BaseUnit::Ohm)),
+        "mOhm" | "mohm" | "mΩ" => (Some(SiPrefix::Milli), Some(BaseUnit::Ohm)),
         // standalone base units
         "V" => (None, Some(BaseUnit::Volt)),
         "kV" => (Some(SiPrefix::Kilo), Some(BaseUnit::Volt)),
         "mV" => (Some(SiPrefix::Milli), Some(BaseUnit::Volt)),
+        "uV" | "\u{3bc}V" => (Some(SiPrefix::Micro), Some(BaseUnit::Volt)),
         "H" => (None, Some(BaseUnit::Henry)),
+        "mH" => (Some(SiPrefix::Milli), Some(BaseUnit::Henry)),
+        "uH" | "\u{3bc}H" => (Some(SiPrefix::Micro), Some(BaseUnit::Henry)),
+        "nH" => (Some(SiPrefix::Nano), Some(BaseUnit::Henry)),
+        "pH" => (Some(SiPrefix::Pico), Some(BaseUnit::Henry)),
+        "mm" => (Some(SiPrefix::Milli), Some(BaseUnit::Meter)),
+        "GHz" => (Some(SiPrefix::Giga), Some(BaseUnit::Hertz)),
+        "ps" => (Some(SiPrefix::Pico), Some(BaseUnit::Second)),
         "s" => (None, Some(BaseUnit::Second)),
         "ms" => (Some(SiPrefix::Milli), Some(BaseUnit::Second)),
         "us" | "\u{3bc}s" => (Some(SiPrefix::Micro), Some(BaseUnit::Second)),
@@ -188,6 +230,35 @@ mod tests {
 
     fn sp() -> Span {
         Span::new(0, 0)
+    }
+
+    #[test]
+    fn values_are_read_as_engineers_write_them() {
+        for (text, value, base) in [
+            ("4k7", 4700.0, None),
+            ("2R2", 2.2, Some(BaseUnit::Ohm)),
+            ("3V3", 3.3, Some(BaseUnit::Volt)),
+            ("4n7F", 4.7e-9, Some(BaseUnit::Farad)),
+            ("1M", 1e6, None),
+            ("10kΩ", 1e4, Some(BaseUnit::Ohm)),
+            ("10\u{b5}H", 1e-5, Some(BaseUnit::Henry)),
+            ("1e-6", 1e-6, None),
+            ("5%", 0.05, None),
+            ("10mm", 0.01, Some(BaseUnit::Meter)),
+        ] {
+            let parsed = parse_value(text, sp()).unwrap_or_else(|| panic!("{text}"));
+            assert!((parsed.scaled() - value).abs() < value * 1e-9, "{text}: {}", parsed.scaled());
+            assert_eq!(parsed.base, base, "{text}");
+        }
+        assert_eq!(parse_value("1N4148", sp()), None);
+        assert_eq!(parse_value("10mm", sp()).unwrap().length_mm(), 10.0);
+    }
+
+    #[test]
+    fn ngspice_gets_numbers_it_reads_alike() {
+        for (text, spice) in [("10k", "10k"), ("1M", "1e6"), ("4k7", "4.7e3"), ("1F", "1e0"), ("1MHz", "1e6")] {
+            assert_eq!(parse_value(text, sp()).unwrap().spice(), spice);
+        }
     }
 
     #[test]

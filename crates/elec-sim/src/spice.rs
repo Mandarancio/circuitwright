@@ -197,7 +197,7 @@ fn emit_inner(netlist: &Netlist) -> Emitted {
             .properties
             .iter()
             .find(|p| p.name == "Value")
-            .map(|p| p.value.clone())
+            .map(|p| spice_value(&p.value))
             .unwrap_or_default();
         let dev = match kind {
             SymbolInstanceKind::Resistor => Device {
@@ -325,6 +325,13 @@ fn emit_inner(netlist: &Netlist) -> Emitted {
         .map(|device| (device.reference.clone(), format!("{}{}", device.prefix, device.name)))
         .collect();
     Emitted { text: out, nodes, sources, diodes }
+}
+
+/// A part's value as ngspice reads it: `1M` and `4k7` mean something else
+/// to it. What is no quantity stays as it is.
+fn spice_value(text: &str) -> String {
+    let value = elec_lang::units::parse_value(text.trim(), elec_lang::Span::new(0, 0));
+    value.map_or_else(|| text.to_string(), |value| value.spice())
 }
 
 /// The SPICE name of a supply's source: a net name may hold anything.
@@ -748,5 +755,18 @@ mod tests {
         let list = divider();
         let emitted = emit(&list, &[AnalysisSpec::new("noise")]);
         assert!(emitted.text.contains("* analysis noise"), "{}", emitted.text);
+    }
+
+    #[test]
+    fn values_mean_to_ngspice_what_they_mean_on_the_sheet() {
+        let mut netlist = divider();
+        netlist.symbols[0].properties[1].value = "1M".into();
+        netlist.symbols[1].properties[1].value = "4k7".into();
+        let text = emit(&netlist, &[]).text;
+        let value = |part: &str| {
+            let line = text.lines().find(|line| line.starts_with(part)).expect("emitted");
+            line.split(' ').next_back().unwrap().to_string()
+        };
+        assert_eq!((value("R1"), value("R2")), ("1e6".into(), "4.7e3".into()));
     }
 }

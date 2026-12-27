@@ -1,65 +1,56 @@
-//! Lowering: a parsed `.ecl` [`Document`] into a typed [`Schematic`].
+//! Lowering: a parsed `.ecl` [`ast::Document`] into a typed [`Schematic`].
 //!
-//! The DSL never states coordinates. Parts are first put anywhere apart
-//! from each other, with every connection chain a wire between their pins;
+//! [`crate::elaborate`] says what the parts and the nets are. The DSL
+//! never states coordinates, so here the parts are put anywhere apart from
+//! each other, with a wire through the pins of every net;
 //! [`crate::arrange`] then lays the sheet out and runs the wires, so that
-//! elec-netlist resolves real nets from geometry plus labels.
+//! elec-netlist resolves the same nets from geometry plus labels.
 //!
 //! What the lowering guarantees:
-//! - every placed part carries `Reference`, `Value` and `Footprint` fields
-//!   (from `ref=`/`pkg=` props or its name),
-//! - rails (`rail(...)`) and ground (`gnd()`) become power symbols with
-//!   Power labels so the resolver names those nets `VCC` / `GND`,
-//! - `net N1 { ... }` declarations place a Global label of that name on
-//!   every wire point they name,
-//! - circuit instances (`U1 = divider_stage { in = VCC }`) place the
-//!   instance's parts with their pins wired to labels of the port and
-//!   argument nets.
+//! - every part carries `Reference` and its other properties as fields,
+//!   and is called after its place in the code: `U1_R1` in instance `U1`,
+//! - supplies and ground become power symbols with Power labels, so the
+//!   resolver names those nets `VCC` / `GND`,
+//! - every net the code names has a label with that name.
+
+use std::collections::BTreeMap;
 
 use elec_core::geometry::{Degrees, Millimetres, Placement, Point};
-use elec_core::schematic::{Item, Label, LabelKind, Property, Schematic, SymbolInstance};
+use elec_core::schematic::{
+    Item, Label, LabelKind, Property, Schematic, SourceSpan, SymbolInstance, Wire,
+};
+use elec_lang::ast;
+use elec_lang::diagnostic::Diagnostic;
+use elec_lang::span::Span;
 use elec_pcb::{self as pcb, Board as PcbBoard, Footprint, Layer as PcbLayer, Net as PcbNet, Pad, PadShape};
-use elec_lang::ast::{self, PinDirection, Term, ValueExpr};
 use uuid::Uuid;
 
-use crate::arrange::{arrange, pin_named};
+use crate::arrange::arrange;
+use crate::elaborate::{Elaborator, End, Named, did_you_mean};
 use crate::library;
 
 /// Vertical distance between two consecutive parts, in millimetres.
 const ROW: f64 = 12.7;
-/// Horizontal distance a chain advances per wire segment, in millimetres.
+/// Horizontal distance between two consecutive parts, in millimetres.
 const STEP: f64 = 25.4;
 
-/// Why a document could not be lowered into a schematic.
+/// Why a document could not be lowered into a schematic: what is wrong and
+/// where.
 #[derive(Debug, Clone, PartialEq)]
-pub enum LowerError {
-    /// A name used before it was assigned or declared.
-    UnknownName { name: String },
-    /// A part kind the seeded library has no symbol for.
-    UnknownPart { kind: String },
-    /// A circuit instance names an undefined circuit.
-    UnknownCircuit { name: String },
-    /// A term names something that is neither a net, a pin nor a rail.
-    BadTerm { term: String },
+pub struct LowerError {
+    pub span: Span,
+    pub message: String,
 }
 
 impl std::fmt::Display for LowerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LowerError::UnknownName { name } => write!(f, "unknown name `{name}`"),
-            LowerError::UnknownPart { kind } => write!(f, "unknown part kind `{kind}`"),
-            LowerError::UnknownCircuit { name } => write!(f, "unknown circuit `{name}`"),
-            LowerError::BadTerm { term } => write!(f, "cannot place a term `{term}`"),
-        }
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for LowerError {}
 
-/// A lowered document: the schematic, the project name, the typed board
-/// built from `board` blocks (when the document has one), and the declared
-/// `test` blocks. The serializer rebuilds the board's DSL text from the
-/// AST it came from, so no board text is carried here.
+/// A lowered document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lowered {
     /// The typed schematic: symbols, wires, labels.
@@ -67,449 +58,310 @@ pub struct Lowered {
     /// The project name from `project "..."`, when present.
     pub project: Option<String>,
     /// The typed board: net table, footprints from `place`, tracks from
-    /// the schematic. `None` when the document holds no `board` block.
+    /// `route`. `None` when the document holds no `board` block.
     pub board: Option<PcbBoard>,
     /// The document's `test` blocks, in source order.
     pub tests: Vec<ast::TestBlock>,
-}
-
-/// A placed part: its symbol and its DSL name.
-struct Placed {
-    symbol: SymbolInstance,
-    name: String,
-}
-
-/// A rail: a placed power symbol plus the name of its net.
-struct Rail {
-    symbol: SymbolInstance,
-    net: String,
+    /// What the tests are about, as the code calls it, to what the
+    /// schematic does: a part's reference or a net's name.
+    pub names: BTreeMap<String, String>,
+    /// What is allowed, but hardly meant.
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Lower `document` into a schematic.
 pub fn lower(document: &ast::Document) -> Result<Lowered, LowerError> {
-    let mut ctx = Lowering {
-            schematic: Schematic::new("elecagent"),
-            project: None,
-            board: None,
-            tests: Vec::new(),
-            board_items: Vec::new(),
-            parts: Vec::new(),
-            rails: Vec::new(),
-            circuits: Vec::new(),
-            net_decls: Vec::new(),
-            next_row: 0,
+    let mut circuit = Elaborator::new(document)?;
+    let mut schematic = draw(&circuit);
+    arrange(&mut schematic);
+    compare(&circuit, &schematic)?;
+
+    let mut lowered = Lowered {
+        schematic: Schematic::new("elecagent"),
+        project: None,
+        board: None,
+        tests: Vec::new(),
+        names: BTreeMap::new(),
+        warnings: std::mem::take(&mut circuit.warnings),
+    };
+    let mut board_items = Vec::new();
+    for item in &document.items {
+        match item {
+            ast::Item::Project(block) => lowered.project = Some(block.name.clone()),
+            ast::Item::Board(block) => board_items.extend(block.items.iter().cloned()),
+            ast::Item::Test(test) => lowered.tests.push(test.clone()),
+            _ => {}
+        }
+    }
+    let mut names = Names { netlist: None, schematic: &schematic, circuit };
+    for check in lowered.tests.iter().flat_map(|test| &test.checks) {
+        let name = match check.kind {
+            ast::TestKind::Node => names.net(&check.target),
+            _ => names.part(&check.target),
         };
-    ctx.run(document)?;
-    Ok(ctx.finish())
+        match name {
+            Some(name) => {
+                lowered.names.insert(check.target.clone(), name);
+            }
+            None => lowered.warnings.push(names.unknown(&check.target, check.span)),
+        }
+    }
+    if !board_items.is_empty() {
+        let items = names.board(board_items, &mut lowered.warnings);
+        lowered.board = Some(board_from(&items, &schematic, 0.2));
+    }
+    lowered.schematic = schematic;
+    Ok(lowered)
 }
 
-struct Lowering {
-    schematic: Schematic,
-    project: Option<String>,
-    board: Option<PcbBoard>,
-    /// The document's `test` blocks, in source order.
-    tests: Vec<ast::TestBlock>,
-    /// The board block's AST items, kept verbatim for the serializer.
-    board_items: Vec<ast::BoardItem>,
-    /// Placed parts by DSL name, in insertion order.
-    parts: Vec<Placed>,
-    /// Placed rails by DSL name.
-    rails: Vec<Rail>,
-    /// Circuit definitions: name -> (port pins, body items).
-    circuits: Vec<(String, Vec<ast::PinDecl>, Vec<ast::Item>)>,
-    /// Named nets from `net N1 { terms }`: name -> terms.
-    net_decls: Vec<(String, Vec<Term>)>,
-    /// The next free row of the auto-layout grid.
-    next_row: usize,
-}
-
-impl Lowering {
-    fn run(&mut self, document: &ast::Document) -> Result<(), LowerError> {
-        // Pass 1: collect circuit definitions and net declarations, which
-        // later passes reference by name.
-        for item in &document.items {
-            match item {
-                ast::Item::Circuit(def) => {
-                    self.circuits.push((def.name.name.clone(), def.pins.clone(), def.body.clone()));
-                }
-                ast::Item::NetDecl(decl) => {
-                    self.net_decls
-                        .push((decl.name.name.clone(), decl.terms.clone()));
-                }
-                ast::Item::Project(block) => {
-                    self.project = Some(block.name.clone());
-                }
-                ast::Item::Board(block) => {
-                    self.board_items = block.items.clone();
-                }
-                ast::Item::Test(t) => {
-                    self.tests.push(t.clone());
-                }
-                _ => {}
-            }
+/// The parts and the nets, before the sheet is laid out.
+fn draw(circuit: &Elaborator) -> Schematic {
+    let mut schematic = Schematic::new("elecagent");
+    let place = |index: usize| Placement {
+        position: Point {
+            x: Millimetres(12.7 + STEP * (index % 4) as f64),
+            y: Millimetres(12.7 + ROW * index as f64),
+        },
+        rotation: Degrees(0.0),
+        mirror: None,
+    };
+    let source =
+        |span: Span| SourceSpan { file: span.file, start: span.start, end: span.end };
+    let mut parts = Vec::new();
+    for (index, part) in circuit.parts.iter().enumerate() {
+        let mut symbol = SymbolInstance::new(&format!("elec-seed:{}", part.symbol), place(index));
+        symbol.source = Some(source(part.span));
+        symbol.properties.push(prop("Reference", &part.reference));
+        if let Some(value) = &part.value {
+            symbol.properties.push(prop("Value", value));
         }
-        // Pass 2: place parts, rails, instances and wires in document order.
-        for item in &document.items {
-            match item {
-                ast::Item::Assign(assign) => self.lower_assign(assign)?,
-                ast::Item::Connect(connect) => self.lower_connect(&connect.chain)?,
-                ast::Item::NetDecl(decl) => self.lower_net_decl(decl)?,
-                ast::Item::Circuit(_) | ast::Item::Project(_) | ast::Item::Board(_)
-                | ast::Item::Import(_) | ast::Item::Test(_) => {}
-            }
+        for (name, value) in &part.props {
+            let name = if name == "pkg" { "Footprint" } else { name };
+            symbol.properties.push(prop(name, value));
         }
-        // Pass 3: flush the collected parts and rails into the schematic,
-        // then drop every wire that no pin or label touches — a chain
-        // between two labels is a name, not geometry.
-        self.flush_parts_and_rails();
-        self.drop_unused_wires();
-        arrange(&mut self.schematic);
-        Ok(())
+        parts.push(symbol);
+    }
+    let mut rails = Vec::new();
+    for (index, rail) in circuit.rails.iter().enumerate() {
+        let id = if rail.ground { "power:GND" } else { "power:PWR_FLAG" };
+        let mut symbol =
+            SymbolInstance::new(&format!("elec-seed:{id}"), place(parts.len() + index));
+        symbol.source = rail.span.map(source);
+        // Told by the label at its position, not by fields.
+        let hidden = |name, value: &str| Property { hidden: true, ..prop(name, value) };
+        symbol.properties.push(hidden("Value", &rail.net));
+        if let Some(volts) = rail.volts {
+            symbol.properties.push(hidden("Voltage", &volts.to_string()));
+        }
+        rails.push(symbol);
     }
 
-    fn flush_parts_and_rails(&mut self) {
-        for placed in self.parts.drain(..) {
-            self.schematic.items.push(Item::Symbol(placed.symbol));
-        }
-        for rail in self.rails.drain(..) {
-            let at = rail.symbol.at.position;
-            self.schematic.items.push(Item::Symbol(rail.symbol));
-            // A power label with the rail's net name, so the netlist names
-            // the net `VCC` (or whatever the rail declared) rather than
-            // auto-generating one.
-            self.schematic.items.push(Item::Label(Label {
-                uuid: Uuid::new_v4(),
-                kind: LabelKind::Power,
-                text: rail.net,
-                at,
-                rotation: Degrees::default(),
-                scope: String::new(),
-            }));
-        }
-    }
-
-    fn finish(mut self) -> Lowered {
-        // A `board` block lowers to a typed board: a net table resolved
-        // from the schematic, footprints from `place` entries, and stub
-        // tracks for `route` entries. The verbatim text is not kept — the
-        // serializer re-renders from the AST it was handed.
-        if !self.board_items.is_empty() {
-            self.board = Some(board_from(&self.board_items, &self.schematic, 0.2));
-        }
-        Lowered {
-            schematic: self.schematic,
-            project: self.project,
-            board: self.board,
-            tests: self.tests,
-        }
-    }
-
-    // ---------------------------------------------------------------- assign
-
-    fn lower_assign(&mut self, assign: &ast::Assign) -> Result<(), LowerError> {
-        let name = assign.name.name.clone();
-        match &assign.value {
-            ValueExpr::Part { kind, value, props, .. } => {
-                let lib_id = part_lib_id(kind);
-                let mut symbol = SymbolInstance::new(&format!("elec-seed:{lib_id}"), self.position());
-                symbol.source = Some((assign.span.start, assign.span.end));
-                symbol.properties.push(prop("Reference", &name));
-                if let Some(v) = value {
-                    symbol.properties.push(prop("Value", &v.text));
-                }
-                let footprint = props
-                    .iter()
-                    .find(|p| p.name.name == "pkg")
-                    .map(|p| param_to_string(&p.value));
-                if let Some(fp) = footprint {
-                    symbol.properties.push(prop("Footprint", &fp));
-                }
-                for p in props {
-                    if p.name.name != "pkg" && p.name.name != "ref" {
-                        symbol.properties.push(prop(&p.name.name, &param_to_string(&p.value)));
-                    }
-                }
-                self.parts.push(Placed { symbol, name });
-                self.next_row += 1;
-                Ok(())
-            }
-            ValueExpr::Call { name: call, args, .. } => {
-                let (net, lib_id) = match call.name.as_str() {
-                    "rail" => {
-                        let net = match args.first() {
-                            Some(elec_lang::ast::ParamValue::Str(s)) => s.clone(),
-                            _ => name.clone(),
-                        };
-                        (net, "power:PWR_FLAG")
-                    }
-                    "gnd" => ("GND".to_string(), "power:GND"),
-                    other => {
-                        return Err(LowerError::UnknownName {
-                            name: other.to_string(),
-                        })
-                    }
-                };
-                let mut symbol = SymbolInstance::new(&format!("elec-seed:{lib_id}"), self.position());
-                symbol.source = Some((assign.span.start, assign.span.end));
-                // Told by the label at its position, not by fields.
-                let hidden = |name, value: String| Property { hidden: true, ..prop(name, &value) };
-                symbol.properties.push(hidden("Value", net.clone()));
-                let volts = args.iter().find_map(|arg| match arg {
-                    elec_lang::ast::ParamValue::Num(volts) => Some(volts.scaled()),
-                    _ => None,
-                });
-                if let Some(volts) = volts {
-                    symbol.properties.push(hidden("Voltage", volts.to_string()));
-                }
-                self.next_row += 1;
-                self.rails.push(Rail { symbol, net });
-                Ok(())
-            }
-            ValueExpr::Instance { circuit, args, .. } => {
-                let Some((_, pins, body)) =
-                    self.circuits.iter().find(|(n, _, _)| *n == circuit.name).cloned()
-                else {
-                    return Err(LowerError::UnknownCircuit { name: circuit.name.clone() });
-                };
-                // Argument nets: port name -> the term or name it binds to.
-                let mut bindings: Vec<(String, String)> = Vec::new();
-                for arg in args {
-                    bindings.push((
-                        arg.name.name.clone(),
-                        param_value_term(&arg.value),
-                    ));
-                }
-                self.lower_circuit_body(&pins, &body, &bindings)?;
-                Ok(())
-            }
-            ValueExpr::Ref { .. } => {
-                // A pure rename (`A = B`): no geometry; the name stays bound.
-                Ok(())
-            }
-        }
-    }
-
-    // --------------------------------------------------------------- circuit
-
-    /// Place a circuit definition's body, wiring its port pins to labels
-    /// bound by the instance arguments.
-    fn lower_circuit_body(
-        &mut self,
-        pins: &[ast::PinDecl],
-        body: &[ast::Item],
-        bindings: &[(String, String)],
-    ) -> Result<(), LowerError> {
-        // Port name -> net label name. An instance argument replaces the
-        // port's own name; an unbound port keeps a label of its own name.
-        let port_net = |port: &str| -> String {
-            bindings
-                .iter()
-                .find(|(p, _)| p == port)
-                .map(|(_, t)| t.clone())
-                .unwrap_or_else(|| port.to_string())
-        };
-        for item in body {
-            match item {
-                ast::Item::Assign(assign) => {
-                    // Parts inside a circuit place like top-level ones, but
-                    // their pins get labels for every port they touch.
-                    self.lower_assign(assign)?;
-                }
-                ast::Item::Connect(connect) => {
-                    // A chain inside a circuit: split at port terms and
-                    // label each segment with the port's net.
-                    let mut segment: Vec<Term> = Vec::new();
-                    for term in &connect.chain {
-                        if let Term::Net(id) = term
-                            && pins.iter().any(|p| p.name.name == id.name) {
-                                let net = port_net(&id.name);
-                                if !segment.is_empty() {
-                                    self.lower_connect(&segment)?;
-                                }
-                                let at = self.position().position;
-                                self.add_label(LabelKind::Global, &net, at);
-                                segment.clear();
-                                continue;
-                            }
-                        segment.push(term.clone());
-                    }
-                    if !segment.is_empty() {
-                        self.lower_connect(&segment)?;
-                    }
-                    let _ = PinDirection::Bidir; // directions documented, not drawn
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    // ---------------------------------------------------------------- net decl
-
-    /// `net N1 { R1.pin2 R2.pin1 }`: place a Global label of the net's name
-    /// on every point the declaration names.
-    fn lower_net_decl(&mut self, decl: &ast::NetDecl) -> Result<(), LowerError> {
-        let name = decl.name.name.clone();
-        for term in &decl.terms {
-            let at = self.term_position(term)?;
-            self.add_label(LabelKind::Global, &name, at);
-        }
-        Ok(())
-    }
-
-    // ---------------------------------------------------------------- connect
-
-    /// A connection chain: a wire through every term's position.
-    fn lower_connect(&mut self, terms: &[Term]) -> Result<(), LowerError> {
-        if terms.is_empty() {
-            return Ok(());
-        }
-        let mut points = Vec::new();
-        for term in terms {
-            points.push(self.term_position(term)?);
-        }
-        if points.len() >= 2 {
-            self.schematic.items.push(Item::Wire(elec_core::schematic::Wire::new(points)));
-        }
-        Ok(())
-    }
-
-    // ----------------------------------------------------------------- terms
-
-    /// The sheet position a term resolves to: a placed pin, a rail symbol,
-    /// or a fresh point for a bare net name.
-    fn term_position(&self, term: &Term) -> Result<Point, LowerError> {
-        match term {
-            Term::Net(id) => {
-                if let Some(part) = self.parts.iter().find(|p| p.name == id.name) {
-                    // A bare part name: its body centre.
-                    return Ok(part.symbol.at.position);
-                }
-                if let Some(rail) = self.rails.iter().find(|r| r.net == id.name) {
-                    return Ok(rail.symbol.at.position);
-                }
-                // A bare net name: a point offset right of the last part.
-                let row = self.next_row.max(0);
-                Ok(Point {
-                    x: Millimetres(STEP * 2.0),
-                    y: Millimetres(ROW * (row as f64 + 1.0)),
-                })
-            }
-            Term::Pin { owner, pin, .. } => {
-                let part = self
-                    .parts
-                    .iter()
-                    .find(|p| p.name == owner.name)
-                    .ok_or_else(|| LowerError::UnknownName { name: owner.name.clone() })?;
-                pin_named(&part.symbol, &pin.name)
-                    .ok_or_else(|| LowerError::BadTerm { term: format!("{}.{}", owner.name, pin.name) })
-            }
-            Term::Call { name, args, .. } => {
-                // `gnd()` in a chain: the ground rail symbol's position.
-                if name.name == "gnd" {
-                    if let Some(rail) = self.rails.iter().find(|r| r.net == "GND") {
-                        return Ok(rail.symbol.at.position);
-                    }
-                    // No gnd() assignment yet: place one inline.
-                    let symbol = SymbolInstance::new("elec-seed:GND", self.position());
-                    return Ok(symbol.at.position);
-                }
-                let _ = args;
-                Err(LowerError::BadTerm { term: name.name.clone() })
-            }
-        }
-    }
-
-    // ----------------------------------------------------------------- labels
-
-    /// Add a label of `kind` and `text` at `at`.
-    fn add_label(&mut self, kind: LabelKind, text: &str, at: Point) {
-        self.schematic
-            .items
-            .push(Item::Label(Label::new(kind, text, at, Degrees(0.0))));
-    }
-
-    // --------------------------------------------------------------- layout
-
-    /// The auto-layout position of the next part: a fresh column/row.
-    fn position(&self) -> Placement {
-        Placement {
-            position: Point {
-                x: Millimetres(12.7 + STEP * (self.next_row % 4) as f64),
-                y: Millimetres(12.7 + ROW * self.next_row as f64),
-            },
-            rotation: Degrees(0.0),
-            mirror: None,
-        }
-    }
-
-    // ------------------------------------------------------------- wire pass
-
-    /// Drop wires no pin, label or junction touches: chains of two labels
-    /// are names, not geometry.
-    fn drop_unused_wires(&mut self) {
-        let mut used: Vec<Point> = Vec::new();
-        for item in &self.schematic.items {
-            match item {
-                Item::Symbol(symbol) => {
-                    let lib = library().iter().find(|lib| lib.lib_id == symbol.lib_id);
-                    used.extend(lib.iter().flat_map(|lib| &lib.pins).filter_map(|pin| {
-                        elec_netlist::pin_at(symbol, library(), &pin.number)
-                    }));
-                }
-                Item::Label(label) => used.push(label.at),
-                Item::Junction(junction) => used.push(junction.at),
-                _ => {}
-            }
-        }
-        self.schematic.items.retain(|item| match item {
-            Item::Wire(wire) => wire
-                .points
-                .iter()
-                .any(|p| used.iter().any(|u| u.x.0 == p.x.0 && u.y.0 == p.y.0)),
-            _ => true,
+    let mut wires = Vec::new();
+    for net in circuit.nets() {
+        let ends: Vec<Point> = net
+            .ends
+            .iter()
+            .filter_map(|end| match end {
+                End::Pin(part, number) => elec_netlist::pin_at(&parts[*part], library(), number),
+                End::Rail(rail) => Some(rails[*rail].at.position),
+            })
+            .collect();
+        // The names of a supplied net are second to its supply's.
+        let rail = net.ends.iter().find_map(|end| match end {
+            End::Rail(rail) => Some(&circuit.rails[*rail].net),
+            End::Pin(..) => None,
         });
+        let kind = if rail.is_some() { LabelKind::Local } else { LabelKind::Global };
+        // Next to a pin, for a supply has its own label.
+        let at = ends.get(usize::from(rail.is_some())).copied();
+        for name in net.names.iter().filter(|name| rail != Some(*name)) {
+            let Some(at) = at else { continue };
+            wires.push(Item::Label(Label::new(kind, name, at, Degrees(0.0))));
+        }
+        if ends.len() >= 2 {
+            wires.push(Item::Wire(Wire::new(ends)));
+        }
     }
+    schematic.items.extend(parts.into_iter().map(Item::Symbol));
+    for (symbol, rail) in rails.into_iter().zip(&circuit.rails) {
+        let at = symbol.at.position;
+        schematic.items.push(Item::Symbol(symbol));
+        let label = Label::new(LabelKind::Power, &rail.net, at, Degrees(0.0));
+        schematic.items.push(Item::Label(label));
+    }
+    schematic.items.extend(wires);
+    schematic
 }
 
-// ------------------------------------------------------------------- helpers
-
-/// The seeded library symbol a part kind places: passives keep their name,
-/// anything else falls back to the closest seeded body.
-fn part_lib_id(kind: &ast::Ident) -> &'static str {
-    match kind.name.as_str() {
-        "res" | "r" => "R",
-        "cap" | "c" => "C",
-        "ind" | "l" => "L",
-        "led" | "d" => "LED",
-        "npn" | "q" => "Q_NPN",
-        "diode" | "d_schottky" => "D_Schottky",
-        _ => "R",
+/// Checks that the sheet, as every tool will read it, joins the pins that
+/// the code joins and no others.
+fn compare(circuit: &Elaborator, schematic: &Schematic) -> Result<(), LowerError> {
+    // The parts come first on the sheet, in their order.
+    let symbols = schematic.items.iter().filter_map(|item| match item {
+        Item::Symbol(symbol) => Some(symbol.uuid),
+        _ => None,
+    });
+    let part_of: BTreeMap<Uuid, usize> =
+        symbols.take(circuit.parts.len()).enumerate().map(|(part, uuid)| (uuid, part)).collect();
+    let netlist = elec_netlist::resolve(schematic, library());
+    let mut drawn: BTreeMap<(usize, &str), usize> = BTreeMap::new();
+    for (net, pins) in netlist.nets.iter().map(|net| &net.pins).enumerate() {
+        for pin in pins {
+            if let Some(part) = part_of.get(&pin.symbol) {
+                drawn.insert((*part, &pin.number), net);
+            }
+        }
     }
+
+    let name = |(part, pin): (usize, &str)| format!("`{}.{pin}`", circuit.parts[part].reference);
+    let fail = |a: (usize, &str), b: (usize, &str), what: &str| {
+        let message = format!("the drawing {what} {} and {}, unlike the code", name(a), name(b));
+        Err(LowerError { span: circuit.parts[b.0].span, message })
+    };
+    // Each net of the sheet, with the net of the code it is and a pin of it.
+    let mut taken: BTreeMap<usize, (usize, (usize, &str))> = BTreeMap::new();
+    let nets = circuit.nets();
+    for (index, net) in nets.iter().enumerate() {
+        let mut first = None;
+        for end in &net.ends {
+            let End::Pin(part, number) = end else { continue };
+            let pin = (*part, number.as_str());
+            let on = drawn.get(&pin).copied();
+            match first {
+                Some((other, there)) if on.is_none() || on != there => {
+                    return fail(other, pin, "does not join");
+                }
+                _ => first = Some((pin, on)),
+            }
+            let Some(on) = on else { continue };
+            let (owner, other) = *taken.entry(on).or_insert((index, pin));
+            if owner != index {
+                // A part that both nets come to is the likely cause.
+                let pins = |net: usize| {
+                    nets[net].ends.iter().filter_map(|end| match end {
+                        End::Pin(part, number) => Some((*part, number.as_str())),
+                        End::Rail(_) => None,
+                    })
+                };
+                let shared = pins(owner)
+                    .find_map(|a| pins(index).find(|b| a.0 == b.0).map(|b| (a, b)));
+                let (a, b) = shared.unwrap_or((other, pin));
+                return fail(a, b, "joins");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn prop(name: &str, value: &str) -> Property {
-    Property {
-        name: name.to_string(),
-        value: value.to_string(),
-        hidden: false,
+    Property { name: name.to_string(), value: value.to_string(), hidden: false }
+}
+
+/// From the names of the code to those of the schematic.
+struct Names<'a, 'c> {
+    circuit: Elaborator<'c>,
+    schematic: &'a Schematic,
+    /// The schematic's nets, once they are asked for.
+    netlist: Option<elec_netlist::Netlist>,
+}
+
+impl Names<'_, '_> {
+    /// The reference of the part at `path`.
+    fn part(&mut self, path: &str) -> Option<String> {
+        match self.circuit.known_as(path)? {
+            Named::Part(part) => Some(self.circuit.parts[part].reference.clone()),
+            _ => None,
+        }
+    }
+
+    fn netlist(&mut self) -> &elec_netlist::Netlist {
+        let schematic = self.schematic;
+        self.netlist.get_or_insert_with(|| elec_netlist::resolve(schematic, library()))
+    }
+
+    /// The name of the net at `path`.
+    fn net(&mut self, path: &str) -> Option<String> {
+        let Named::Node(node) = self.circuit.known_as(path)? else { return None };
+        let (part, number) = match self.circuit.end_on(node)? {
+            End::Rail(rail) => return Some(self.circuit.rails[*rail].net.clone()),
+            End::Pin(part, number) => (*part, number.clone()),
+        };
+        // The parts are the sheet's first symbols, in the same order.
+        let symbol = self.schematic.items.iter().filter_map(|item| match item {
+            Item::Symbol(symbol) => Some(symbol.uuid),
+            _ => None,
+        });
+        let symbol = symbol.into_iter().nth(part)?;
+        let on = |net: &&elec_netlist::Net| {
+            net.pins.iter().any(|pin| pin.symbol == symbol && pin.number == number)
+        };
+        self.netlist().nets.iter().find(on).map(|net| net.name.clone())
+    }
+
+    fn unknown(&self, name: &str, span: Span) -> Diagnostic {
+        let hint = did_you_mean(name, self.circuit.sheet_names());
+        Diagnostic::warning(span, format!("there is no `{name}`{hint}"))
+    }
+
+    /// A board's items in the names of the schematic, without those about
+    /// something that is not on it.
+    fn board(
+        &mut self,
+        items: Vec<ast::BoardItem>,
+        warnings: &mut Vec<Diagnostic>,
+    ) -> Vec<ast::BoardItem> {
+        let mut known = Vec::new();
+        for item in items {
+            match item {
+                ast::BoardItem::Place(mut place) => {
+                    let Some(reference) = self.part(&place.part.name) else {
+                        warnings.push(self.unknown(&place.part.name, place.part.span));
+                        continue;
+                    };
+                    place.part.name = reference;
+                    if let Some(layer) = &place.layer
+                        && side(layer).is_none()
+                    {
+                        let message = format!("there is no layer `{layer}`: write `top` or `bottom`");
+                        warnings.push(Diagnostic::warning(place.span, message));
+                    }
+                    known.push(ast::BoardItem::Place(place));
+                }
+                ast::BoardItem::Route(mut route) => {
+                    let mut entries = Vec::new();
+                    for entry in route.entries {
+                        let nets: Vec<String> = match self.net(&entry.net.name) {
+                            Some(net) => vec![net],
+                            None if entry.net.name == "all" => {
+                                let nets = &self.netlist().nets;
+                                nets.iter().map(|net| net.name.clone()).collect()
+                            }
+                            None => {
+                                warnings.push(self.unknown(&entry.net.name, entry.span));
+                                continue;
+                            }
+                        };
+                        entries.extend(nets.into_iter().map(|name| ast::RouteEntry {
+                            net: ast::Ident { name, span: entry.net.span },
+                            ..entry.clone()
+                        }));
+                    }
+                    route.entries = entries;
+                    known.push(ast::BoardItem::Route(route));
+                }
+                other => known.push(other),
+            }
+        }
+        known
     }
 }
 
-fn param_to_string(value: &elec_lang::ast::ParamValue) -> String {
-    match value {
-        elec_lang::ast::ParamValue::Num(v) => v.text.clone(),
-        elec_lang::ast::ParamValue::Str(s) => s.clone(),
-        elec_lang::ast::ParamValue::Word(w) => w.clone(),
-    }
-}
-
-/// A term's net-ish text: a pin owner, a bare name, or a call's first arg.
-fn param_value_term(value: &elec_lang::ast::ParamValue) -> String {
-    match value {
-        elec_lang::ast::ParamValue::Word(w) => w.clone(),
-        elec_lang::ast::ParamValue::Str(s) => s.clone(),
-        elec_lang::ast::ParamValue::Num(v) => v.text.clone(),
+/// The copper a part is on, by its name or as the side of the board.
+fn side(layer: &str) -> Option<PcbLayer> {
+    match layer {
+        "top" | "front" => Some(PcbLayer::Fcu),
+        "bottom" | "back" => Some(PcbLayer::Bcu),
+        other => PcbLayer::from_name(other),
     }
 }
 
@@ -573,7 +425,7 @@ fn board_from(
                 let layer = place
                     .layer
                     .as_deref()
-                    .and_then(pcb::Layer::from_name)
+                    .and_then(side)
                     .unwrap_or(PcbLayer::Fcu);
                 let rotation = place.rot.as_ref().map(|v| v.scaled()).unwrap_or(0.0);
                 let at = [place.x.length_mm(), place.y.length_mm()];

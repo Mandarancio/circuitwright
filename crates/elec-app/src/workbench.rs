@@ -41,6 +41,13 @@ struct Draft {
     saved: String,
 }
 
+/// A file the document was made from.
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub path: PathBuf,
+    pub text: String,
+}
+
 /// The state behind the window.
 #[derive(Debug)]
 pub struct Workbench {
@@ -67,6 +74,9 @@ pub struct Workbench {
     /// Byte-offset -> line/col map for the open buffer, kept in sync with
     /// `buffer` on every parse.
     pub line_map: lang::span::LineMap,
+    /// The files the document was made from, the entry first, with the text
+    /// they had: spans point into these.
+    pub sources: Vec<Source>,
     /// A 0-based line the editor should go to, taken by it on its next
     /// frame.
     pub pending_scroll_line: Option<usize>,
@@ -99,6 +109,7 @@ impl Workbench {
             drawing: None,
             document: None,
             line_map: lang::span::LineMap::new(""),
+            sources: Vec::new(),
             pending_scroll_line: None,
             selected: None,
             sim: Default::default(),
@@ -109,11 +120,11 @@ impl Workbench {
         }
     }
 
-    /// Opens the project at `root` on its first `.ecl` file.
+    /// Opens the project at `root` on the file it begins with.
     pub fn open(root: PathBuf) -> Self {
         let mut workbench = Self::empty(root);
         workbench.rescan();
-        if let Some(path) = find_first_ecl(&workbench.tree) {
+        if let Some(path) = crate::launch::find_ecl(&workbench.root) {
             workbench.open_path(path);
         }
         workbench
@@ -129,8 +140,68 @@ impl Workbench {
         self.open_file.as_deref().is_none_or(|path| has_extension(path, "ecl"))
     }
 
-    /// Parses the buffer, `import`s included, and brings the views up to
-    /// date. An unsound buffer only updates the diagnostics.
+    /// The project the open file belongs to. A file that another one
+    /// imports is a part of that one's circuit, which stays in the views
+    /// while the file is edited: the entry so far is asked first, then
+    /// `main.ecl`. Otherwise the open file is an entry itself.
+    fn resolve(&self, open: &Path) -> lang::project::ProjectFiles {
+        let unsaved = |path: &Path| {
+            if same_file(path, open) {
+                return Some(self.buffer.clone());
+            }
+            let draft = self.drafts.iter().find(|(draft, _)| same_file(path, draft));
+            draft.map(|(_, draft)| draft.buffer.clone())
+        };
+        let entry = self.sources.first().map(|source| source.path.clone());
+        let main = Some(self.root.join("main.ecl")).filter(|main| main.is_file());
+        for entry in entry.into_iter().chain(main) {
+            let project = lang::project::resolve_with(&entry, &self.root, &unsaved);
+            if project.files.iter().any(|file| same_file(file, open)) {
+                return project;
+            }
+        }
+        lang::project::resolve_with(open, &self.root, &unsaved)
+    }
+
+    /// The entry of the project, where that is not the open file.
+    pub fn entry(&self) -> Option<&Path> {
+        let entry = &self.sources.first()?.path;
+        let open = self.open_file.as_ref()?;
+        (self.open_is_ecl() && !same_file(entry, open)).then_some(entry)
+    }
+
+    /// Whether a span is in the open file.
+    pub fn is_here(&self, span: lang::Span) -> bool {
+        match (self.sources.get(span.file as usize), &self.open_file) {
+            (Some(source), Some(open)) => same_file(&source.path, open),
+            // A buffer without a file is all there is.
+            _ => span.file == 0,
+        }
+    }
+
+    /// The file, the line and the column of a span, all for people.
+    pub fn place(&self, span: lang::Span) -> (String, usize, usize) {
+        let Some(source) = self.sources.get(span.file as usize) else {
+            let (line, column) = self.line_map.line_col(span.start);
+            return (String::new(), line, column);
+        };
+        let (line, column) = lang::LineMap::new(&source.text).line_col(span.start);
+        (file_name(&source.path), line, column)
+    }
+
+    /// Takes the editor to a span, in whatever file it is.
+    pub fn go_to(&mut self, span: lang::Span) {
+        let (_, line, _) = self.place(span);
+        if !self.is_here(span)
+            && let Some(source) = self.sources.get(span.file as usize)
+        {
+            self.open_path(source.path.clone());
+        }
+        self.scroll_to_line(line - 1);
+    }
+
+    /// Parses the project with the buffer in it and brings the views up to
+    /// date. An unsound one only updates the diagnostics.
     pub fn refresh(&mut self) {
         self.line_map = lang::span::LineMap::new(&self.buffer);
         if !self.open_is_ecl() {
@@ -138,23 +209,26 @@ impl Workbench {
             self.watch(Vec::new());
             return;
         }
-        let (document, mut diagnostics, files) = match &self.open_file {
+        let (document, mut diagnostics, files) = match self.open_file.clone() {
             Some(path) => {
-                let project = lang::project::resolve_text(path, &self.buffer, &self.root);
+                let project = self.resolve(&path);
+                let sources = project.files.iter().cloned().zip(project.texts);
+                self.sources = sources.map(|(path, text)| Source { path, text }).collect();
                 (project.document, project.diagnostics, project.files)
             }
             None => {
+                self.sources.clear();
                 let (document, diagnostics, _) = lang::parse(&self.buffer);
                 (document, diagnostics, Vec::new())
             }
         };
         if diagnostics.is_empty() {
             match elec_doc::lower(&document) {
-                Ok(lowered) => self.show(lowered),
-                Err(error) => diagnostics.push(Diagnostic::error(
-                    place_of(&error, &self.buffer),
-                    error.to_string(),
-                )),
+                Ok(mut lowered) => {
+                    diagnostics.append(&mut lowered.warnings);
+                    self.show(lowered);
+                }
+                Err(error) => diagnostics.push(Diagnostic::error(error.span, error.message)),
             }
         }
         self.document = Some(document);
@@ -201,7 +275,7 @@ impl Workbench {
     /// Whether the views show an older version than the buffer, because
     /// the buffer has problems.
     pub fn outdated(&self) -> bool {
-        !self.diagnostics.is_empty()
+        self.diagnostics.iter().any(|problem| problem.severity == lang::Severity::Error)
     }
 
     /// Sets the buffer text and refreshes.
@@ -249,7 +323,8 @@ impl Workbench {
         self.saved = draft.saved;
         let ecl = has_extension(&path, "ecl");
         self.open_file = Some(path);
-        if ecl {
+        let known = |path: &Path| self.sources.iter().any(|source| same_file(&source.path, path));
+        if ecl && !self.open_file.as_deref().is_some_and(known) {
             // Another circuit: nothing of the last one may linger if this
             // one has problems.
             self.schematic = None;
@@ -448,32 +523,41 @@ impl Workbench {
 
     /// Picks a part in every view, and takes the editor to its line.
     pub fn select(&mut self, reference: Option<String>) {
-        let line = reference.as_ref().and_then(|reference| {
-            let uuid = self
+        let span = reference.as_ref().and_then(|reference| {
+            let symbol = self
                 .symbols()
-                .find(|symbol| elec_thermal::reference_of(symbol) == *reference)?
-                .uuid;
-            self.line_of_symbol(&uuid)
+                .find(|symbol| elec_thermal::reference_of(symbol) == *reference)?;
+            self.source_of(symbol)
         });
-        if let Some(line) = line {
-            self.scroll_to_line(line);
+        if let Some(span) = span {
+            self.go_to(span);
         }
         self.selected = reference;
     }
 
-    /// The 0-based line in the buffer that defines symbol `uuid`. `None`
-    /// when the symbol comes from an imported file or its line is gone.
+    /// The code that places `symbol`, unless it has changed since the views
+    /// were last brought up to date.
+    fn source_of(&self, symbol: &SymbolInstance) -> Option<lang::Span> {
+        let source = symbol.source?;
+        let text = match self.sources.get(source.file as usize) {
+            Some(file) => &file.text,
+            None => &self.buffer,
+        };
+        // `U1_R1` is called `R1` in its circuit's code.
+        let name = elec_thermal::reference_of(symbol);
+        let written = text.get(source.start..source.end)?;
+        let word = |c: char| !c.is_alphanumeric() && c != '_';
+        let first = written.split(word).next()?;
+        (name == first || name.ends_with(&format!("_{first}")))
+            .then(|| lang::Span::new(source.start, source.end).in_file(source.file))
+    }
+
+    /// The 0-based line of the open file that places symbol `uuid`. `None`
+    /// when it comes from another file or its line is gone.
     pub fn line_of_symbol(&self, uuid: &Uuid) -> Option<usize> {
         let symbol = self.symbols().find(|symbol| symbol.uuid == *uuid)?;
-        let (start, end) = symbol.source?;
-        // The span of an imported part counts in the file it is in.
-        let text = self.buffer.get(start..end)?;
-        if !text.contains(&elec_thermal::reference_of(symbol)) {
-            return None;
-        }
-        let (line, _col) = self.line_map.line_col(start);
-        // line_col is 1-based; the buffer is 0-based.
-        line.checked_sub(1)
+        let span = self.source_of(symbol).filter(|span| self.is_here(*span))?;
+        self.line_map.line_col(span.start).0.checked_sub(1)
     }
 
     /// Asks the editor to scroll `line` (0-based) into view on the next
@@ -504,7 +588,7 @@ impl Workbench {
     /// Runs the document's analyses and tests in the background.
     pub fn simulate(&mut self, ngspice: String) {
         let lowered = match &self.document {
-            Some(document) if self.diagnostics.is_empty() => elec_doc::lower(document).ok(),
+            Some(document) if !self.outdated() => elec_doc::lower(document).ok(),
             _ => None,
         };
         let (Some(lowered), Some(document)) = (lowered, &self.document) else {
@@ -533,24 +617,13 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-/// Where in `text` the name an error is about is used: the lowering does
-/// not say. Nowhere, for a name of another file.
-fn place_of(error: &elec_doc::LowerError, text: &str) -> lang::span::Span {
-    use elec_doc::LowerError::{BadTerm, UnknownCircuit, UnknownName, UnknownPart};
-    let name = match error {
-        UnknownName { name } | UnknownCircuit { name } => name,
-        UnknownPart { kind } => kind,
-        BadTerm { term } => term,
-    };
-    let part_of_name = |c: char| c.is_alphanumeric() || c == '_';
-    let place = text.match_indices(name.as_str()).find(|(at, _)| {
-        let before = text[..*at].chars().next_back();
-        let after = text[at + name.len()..].chars().next();
-        !before.is_some_and(part_of_name) && !after.is_some_and(part_of_name)
-    });
-    place.map_or(lang::span::Span::new(0, 0), |(at, _)| {
-        lang::span::Span::new(at, at + name.len())
-    })
+/// Whether two paths are of one file, however they are written.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
 }
 
 /// Whether two boards are the same but for the UUIDs, which lowering makes
@@ -591,20 +664,6 @@ fn scan_dir(path: &Path, depth: usize) -> Vec<FileEntry> {
         entries.push(FileEntry { path: p, is_dir, children });
     }
     entries
-}
-
-/// Finds the first `.ecl` file in the tree.
-fn find_first_ecl(entries: &[FileEntry]) -> Option<PathBuf> {
-    for entry in entries {
-        if entry.is_dir {
-            if let Some(found) = find_first_ecl(&entry.children) {
-                return Some(found);
-            }
-        } else if entry.path.extension().is_some_and(|e| e == "ecl") {
-            return Some(entry.path.clone());
-        }
-    }
-    None
 }
 
 /// The syntax highlighter's language for a file: `ecl` for `.ecl` files,
@@ -755,6 +814,77 @@ board "demo" {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(workbench.pcb.violations.len(), 1, "{:?}", workbench.message);
         assert!(workbench.pcb.violations[0].contains("R1"));
+    }
+
+    /// A project of a main file that uses a circuit of `filters.ecl`.
+    fn two_files() -> (PathBuf, Workbench) {
+        let dir = std::env::temp_dir().join(format!("files-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = "import \"filters.ecl\" as f\nVCC = 5V\nU1 = f.low { in = VCC }\n";
+        std::fs::write(dir.join("main.ecl"), main).unwrap();
+        std::fs::write(
+            dir.join("filters.ecl"),
+            "circuit low {\n input in\n R1 = 1k\n in -- R1 -- GND\n}\nR9 = 9k\n",
+        )
+        .unwrap();
+        let workbench = Workbench::open(dir.clone());
+        assert!(workbench.diagnostics.is_empty(), "{:?}", workbench.diagnostics);
+        (dir, workbench)
+    }
+
+    #[test]
+    fn a_module_is_edited_with_the_whole_circuit_in_view() {
+        let (dir, mut workbench) = two_files();
+        let references = |workbench: &Workbench| {
+            let parts = workbench.symbols().map(elec_thermal::reference_of);
+            parts.filter(|name| name.len() < 9).collect::<Vec<_>>()
+        };
+        assert_eq!(references(&workbench), ["U1_R1"]);
+        assert_eq!(workbench.entry(), None);
+
+        workbench.open_path(dir.join("filters.ecl"));
+        assert_eq!(references(&workbench), ["U1_R1"], "not the module by itself");
+        assert_eq!(workbench.entry().map(file_name).as_deref(), Some("main.ecl"));
+        // An edit shows at once, saved or not, also from the main file.
+        workbench.set_buffer(workbench.buffer.replace("R1 = 1k", "R1 = 2k\n R2 = 3k\n in -- R2 -- GND"));
+        assert_eq!(references(&workbench), ["U1_R1", "U1_R2"]);
+        workbench.open_path(dir.join("main.ecl"));
+        assert_eq!(references(&workbench), ["U1_R1", "U1_R2"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_nothing_imports_is_a_circuit_of_its_own() {
+        let (dir, mut workbench) = two_files();
+        std::fs::write(dir.join("other.ecl"), "R5 = 1k\n").unwrap();
+        workbench.open_path(dir.join("other.ecl"));
+        assert_eq!(workbench.symbols().map(elec_thermal::reference_of).collect::<Vec<_>>(), ["R5"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_part_and_a_problem_of_another_file_lead_there() {
+        let (dir, mut workbench) = two_files();
+        workbench.select(Some("U1_R1".into()));
+        assert_eq!(workbench.open_file, Some(dir.join("filters.ecl")));
+        assert_eq!(workbench.take_scroll_line(), Some(2));
+
+        workbench.set_buffer(workbench.buffer.replace("1k", "red"));
+        workbench.open_path(dir.join("main.ecl"));
+        let span = workbench.diagnostics[0].span;
+        assert!(workbench.outdated() && !workbench.is_here(span));
+        assert_eq!(workbench.place(span), ("filters.ecl".into(), 3, 7));
+        workbench.go_to(span);
+        assert_eq!(workbench.open_file, Some(dir.join("filters.ecl")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_warning_does_not_hold_the_views_back() {
+        let mut workbench = Workbench::empty(std::env::temp_dir());
+        workbench.set_buffer("VCC = 5V\nR1 = 1k\nVCC -- R1\n".into());
+        assert_eq!(workbench.diagnostics.len(), 1);
+        assert!(!workbench.outdated() && workbench.schematic.is_some());
     }
 
     #[test]
@@ -930,7 +1060,7 @@ board "demo" {
         let dir = std::env::temp_dir().join(format!("wb-scan-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/util.ecl"), "R2 = res \"2k\"").unwrap();
-        let found = find_first_ecl(&scan_dir(&dir, 0));
+        let found = crate::launch::find_ecl(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, Some(dir.join("src/util.ecl")));
     }

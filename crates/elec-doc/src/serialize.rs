@@ -2,8 +2,7 @@
 //!
 //! The inverse of [`crate::lower`], and the reason the two projections of
 //! one document never drift: every symbol becomes a part assignment with
-//! its fields, power symbols become `rail(...)`/`gnd()` assignments, and
-//! every wire becomes a `--` chain between the pins and rails it joins.
+//! its fields, power symbols become `VCC = 5V` lines, and every wire becomes a `--` chain between the pins and rails it joins.
 //! Layout is not preserved — the DSL is positional, so a serialised
 //! document re-lowers to the same auto layout, not the original pixels.
 
@@ -16,15 +15,16 @@ use crate::library;
 pub fn serialize(schematic: &Schematic) -> String {
     let mut out = String::new();
 
-    // Rails first: power symbols become rail()/gnd() assignments.
+    // Rails first; ground needs no line of its own.
     for symbol in symbols(schematic) {
-        if symbol.lib_id.ends_with(":GND") {
-            out.push_str("GND = gnd()\n");
-        } else if symbol.lib_id.ends_with(":PWR_FLAG") {
+        if symbol.lib_id.ends_with(":PWR_FLAG") {
             let name = prop(symbol, "Value").unwrap_or_else(|| "VCC".to_string());
             match prop(symbol, "Voltage") {
-                Some(volts) => out.push_str(&format!("{name} = rail(\"{name}\", {volts}V)\n")),
-                None => out.push_str(&format!("{name} = rail(\"{name}\")\n")),
+                Some(volts) if word(&name) == name => out.push_str(&format!("{name} = {volts}V\n")),
+                Some(volts) => {
+                    out.push_str(&format!("{} = rail(\"{name}\", {volts}V)\n", word(&name)))
+                }
+                None => out.push_str(&format!("{} = rail(\"{name}\")\n", word(&name))),
             }
         }
     }
@@ -37,11 +37,11 @@ pub fn serialize(schematic: &Schematic) -> String {
         out.push_str(&part_line(symbol));
     }
 
-    // Net declarations: Global labels become `net <name> { <pins> }`.
+    // Net declarations: net labels become `net <name> { <pins> }`.
     // A label at a pin position names that net; emit even with one pin.
     let mut seen_nets: Vec<(String, f64, f64)> = Vec::new();
     for label in labels(schematic) {
-        if !matches!(label.kind, LabelKind::Global) {
+        if !matches!(label.kind, LabelKind::Global | LabelKind::Local) {
             continue;
         }
         let key = (label.text.clone(), label.at.x.0, label.at.y.0);
@@ -55,12 +55,12 @@ pub fn serialize(schematic: &Schematic) -> String {
             let Some(reference) = prop(symbol, "Reference") else { continue };
             for (number, at) in self::pins(symbol) {
                 if at.x.0 == label.at.x.0 && at.y.0 == label.at.y.0 {
-                    pins.push(format!("{reference}.pin{number}"));
+                    pins.push(format!("{}.{number}", word(&reference)));
                 }
             }
         }
         if !pins.is_empty() {
-            out.push_str(&format!("net {} {{ {} }}\n", label.text, pins.join("  ")));
+            out.push_str(&format!("net {} {{ {} }}\n", word(&label.text), pins.join("  ")));
         }
     }
 
@@ -74,10 +74,8 @@ pub fn serialize(schematic: &Schematic) -> String {
         let mut terms: Vec<String> = Vec::new();
         let mut pin_count = 0;
         for point in &wire.points {
-            if let Some(name) = name_at(schematic, *point) {
-                if name.contains(".pin") {
-                    pin_count += 1;
-                }
+            if let Some((name, is_pin)) = name_at(schematic, *point) {
+                pin_count += usize::from(is_pin);
                 terms.push(name);
             }
         }
@@ -99,41 +97,63 @@ fn symbols(schematic: &Schematic) -> impl Iterator<Item = &SymbolInstance> {
     })
 }
 
-/// One part assignment line: `R1 = res "10k" ref=R1 pkg=R_0402`.
+/// `text` as a name of the DSL, which not every net of KiCad's is.
+fn word(text: &str) -> String {
+    let word: String =
+        text.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+    match word.starts_with(|c: char| c.is_ascii_digit()) {
+        true => format!("_{word}"),
+        false => word,
+    }
+}
+
+/// `text` as a value of the DSL: a quantity as it is, anything else quoted.
+fn quoted(text: &str) -> String {
+    match elec_lang::units::parse_value(text, elec_lang::Span::new(0, 0)) {
+        Some(_) => text.to_string(),
+        None => format!("\"{}\"", text.replace('"', "'")),
+    }
+}
+
+/// One part assignment line: `R1 = resistor 10k pkg="R_0402"`.
 fn part_line(symbol: &SymbolInstance) -> String {
     let reference = prop(symbol, "Reference").unwrap_or_default();
-    let value = prop(symbol, "Value").unwrap_or_default();
-    let kind = symbol
-        .lib_id
-        .rsplit(':')
-        .next()
-        .unwrap_or("R")
-        .to_lowercase();
-    let mut line = format!("{reference} = {kind} \"{value}\"");
-    if let Some(fp) = prop(symbol, "Footprint") {
-        line.push_str(&format!(" pkg={fp}"));
+    let id = symbol.lib_id.rsplit(':').next().unwrap_or("R");
+    let kind = crate::elaborate::kind_of(id).map_or_else(|| word(id), str::to_string);
+    let mut line = format!("{} = {kind}", word(&reference));
+    if let Some(value) = prop(symbol, "Value").filter(|value| !value.is_empty()) {
+        line.push_str(&format!(" {}", quoted(&value)));
+    }
+    for property in symbol.properties.iter().filter(|p| !p.hidden && !p.value.is_empty()) {
+        let name = match property.name.as_str() {
+            "Reference" | "Value" => continue,
+            "Footprint" => "pkg",
+            name => name,
+        };
+        line.push_str(&format!(" {}={}", word(name), quoted(&property.value)));
     }
     line.push('\n');
     line
 }
 
-/// The DSL name at `point`: a pin (`R1.pin1`) or a rail/net label's text.
+/// The DSL name at `point`, a pin (`R1.1`) or a rail/net label's text, and
+/// whether it is a pin.
 /// Pins are checked first — a label at a pin position is a net label on
 /// that pin, but the pin is the more specific name for a chain term.
-fn name_at(schematic: &Schematic, point: Point) -> Option<String> {
-    // Pins first: `R1.pin1`, `R1.pin2`.
+fn name_at(schematic: &Schematic, point: Point) -> Option<(String, bool)> {
+    // Pins first.
     for symbol in symbols(schematic) {
         let Some(reference) = prop(symbol, "Reference") else { continue };
         for (number, at) in pins(symbol) {
             if at.x.0 == point.x.0 && at.y.0 == point.y.0 {
-                return Some(format!("{reference}.pin{number}"));
+                return Some((format!("{}.{number}", word(&reference)), true));
             }
         }
     }
     // Then labels: a rail or net label names the point.
     for label in labels(schematic) {
         if label.at.x.0 == point.x.0 && label.at.y.0 == point.y.0 {
-            return Some(label.text.clone());
+            return Some((word(&label.text), false));
         }
     }
     None

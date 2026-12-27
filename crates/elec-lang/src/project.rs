@@ -1,163 +1,172 @@
 //! Multi-file projects: resolving `import "path"` across `.ecl` files.
 //!
-//! A project's entry file may import other `.ecl` files; each import's own
-//! imports resolve in turn, relative to the importing file's directory.
-//! The merged [`Document`] keeps every top-level item, `import`s stripped:
-//! one schematic, project, and board across many files.
+//! A project's entry file may import other `.ecl` files, and they others.
+//! A path is relative to the importing file, then to the project's root;
+//! `.ecl` may be left out.
 //!
-//! Span model: a merged document's spans are offsets into the *entry*
-//! file's text. An item parsed from another file keeps its own offsets, so
-//! spans from different files can collide; the app only reads spans from
-//! the open file. Import statements that fail to load or parse are
-//! reported as diagnostics anchored on the `import` item itself, so the
-//! editor can point at the offending line in the file being edited.
+//! A plain import puts the file's items in the place of the `import`, each
+//! file once however often it is imported: one sheet written in several
+//! files. An import by name (`as filters`, `lowpass from …`) becomes an
+//! [`Item::Module`] with the file's items in a scope of their own.
+//!
+//! Spans tell the file they are in, as an index into
+//! [`ProjectFiles::files`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Document, Import, Item};
+use crate::ast::{Document, Import, ImportNames, Item, Module};
 use crate::diagnostic::Diagnostic;
-use crate::parser::parse;
-use crate::span::Span;
-
-/// The depth of import resolution before a cycle is declared fatal.
-const MAX_DEPTH: usize = 64;
+use crate::parser::parse_file;
+use crate::span::{Span, span_text};
 
 /// A resolved multi-file project.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ProjectFiles {
-    /// The merged document: every item from the entry file and its
-    /// reachable imports, in resolution order, imports stripped.
+    /// The items of the entry file and of what it imports; no `Import` is
+    /// left in it.
     pub document: Document,
-    /// Parse and import errors: syntax errors from any file in the graph
-    /// plus one diagnostic per failed import, each anchored where it
-    /// occurred.
+    /// Syntax errors from every file, and imports that failed.
     pub diagnostics: Vec<Diagnostic>,
     /// Every file the document depends on, the entry first, missing
     /// imports included: when one changes, so may the document.
     pub files: Vec<PathBuf>,
+    /// The text of each of `files`.
+    pub texts: Vec<String>,
 }
 
-/// Parses `entry` and everything it imports.
-///
-/// `root` is the project root; import paths resolve relative to the
-/// importing file's directory, then to `root`.
+/// Parses `entry` and everything it imports. `root` is the project's.
 pub fn resolve(entry: &Path, root: &Path) -> ProjectFiles {
-    resolve_from(entry, None, root)
+    resolve_with(entry, root, &|_| None)
 }
 
 /// Like [`resolve`], but the entry file's text is `text`, not what is on
 /// disk: an editor's unsaved buffer. Imports still read from disk.
 pub fn resolve_text(entry: &Path, text: &str, root: &Path) -> ProjectFiles {
-    resolve_from(entry, Some(text), root)
+    resolve_with(entry, root, &|path| (path == entry).then(|| text.to_string()))
 }
 
-fn resolve_from(entry: &Path, text: Option<&str>, root: &Path) -> ProjectFiles {
+/// Like [`resolve`], with the text of a file from `unsaved` where that has
+/// one: what an editor has not written yet.
+pub fn resolve_with(
+    entry: &Path,
+    root: &Path,
+    unsaved: &dyn Fn(&Path) -> Option<String>,
+) -> ProjectFiles {
     let mut state = State {
-        root: root.to_path_buf(),
-        diagnostics: Vec::new(),
-        loaded: HashSet::new(),
+        root,
+        unsaved,
+        project: ProjectFiles::default(),
+        parsed: HashMap::new(),
         stack: Vec::new(),
-        files: Vec::new(),
     };
-    let document = load(entry, text, &mut state);
-    ProjectFiles {
-        document: Document {
-            items: document.items.into_iter().filter(|i| !matches!(i, Item::Import(_))).collect(),
-        },
-        diagnostics: state.diagnostics,
-        files: state.files,
-    }
+    let items = match state.read(entry) {
+        Ok(file) => state.sheet(file, entry, &mut HashSet::new()),
+        Err(message) => {
+            state.error(Span::new(0, 0), message);
+            Vec::new()
+        }
+    };
+    ProjectFiles { document: Document { items }, ..state.project }
 }
 
 /// The mutable state of one resolution walk.
-struct State {
-    root: PathBuf,
-    diagnostics: Vec<Diagnostic>,
-    /// Canonical paths already parsed; each file contributes once.
-    loaded: HashSet<PathBuf>,
-    /// Canonical paths on the current resolution stack.
-    stack: Vec<PathBuf>,
-    /// The paths read, or tried, in order.
-    files: Vec<PathBuf>,
+struct State<'a> {
+    root: &'a Path,
+    unsaved: &'a dyn Fn(&Path) -> Option<String>,
+    project: ProjectFiles,
+    /// The files parsed, by canonical path: their number and their items.
+    parsed: HashMap<PathBuf, (u32, Vec<Item>)>,
+    /// The files being resolved, each imported by the one before.
+    stack: Vec<u32>,
 }
 
-/// Parses `path` (or loads its failure as a diagnostic) and returns its
-/// document with imports resolved depth-first. `text`, when given, stands in
-/// for the file's content.
-fn load(path: &Path, text: Option<&str>, state: &mut State) -> Document {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    // A cycle check first: a file on the resolution stack is a circular
-    // import, reported once per cycle entry point.
-    if state.stack.contains(&canonical) {
-        state
-            .diagnostics
-            .push(Diagnostic::error(Span::new(0, 0), format!("circular import: {}", path.display())));
-        return Document { items: Vec::new() };
-    }
-    if state.loaded.contains(&canonical) {
-        return Document { items: Vec::new() };
-    }
-    if state.stack.len() >= MAX_DEPTH {
-        state.diagnostics.push(Diagnostic::error(
-            Span::new(0, 0),
-            format!("import chain too deep at {}", path.display()),
-        ));
-        return Document { items: Vec::new() };
-    }
-    state.files.push(path.to_path_buf());
-    state.loaded.insert(canonical.clone());
-    state.stack.push(canonical.clone());
+/// A file as it is parsed, its imports not yet resolved.
+type File = (u32, Vec<Item>);
 
-    let text = match text.map_or_else(|| std::fs::read_to_string(path), |t| Ok(t.to_owned())) {
-        Ok(text) => text,
-        Err(error) => {
-            state
-                .diagnostics
-                .push(Diagnostic::error(Span::new(0, 0), format!("cannot read {}: {error}", path.display())));
-            state.stack.pop();
-            return Document { items: Vec::new() };
+impl State<'_> {
+    fn error(&mut self, span: Span, message: String) {
+        self.project.diagnostics.push(Diagnostic::error(span, message));
+    }
+
+    fn read(&mut self, path: &Path) -> Result<File, String> {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(file) = self.parsed.get(&canonical) {
+            return Ok(file.clone());
         }
-    };
-    let (mut document, diags, _line_map) = parse(&text);
-    state.diagnostics.extend(diags);
-
-    // Resolve this file's imports depth-first; the imported document's
-    // items take precedence over the importer's own items.
-    let mut merged: Vec<Item> = Vec::new();
-    for item in document.items.drain(..) {
-        match item {
-            Item::Import(import) => merged.extend(load_import(&import, path, state)),
-            other => merged.push(other),
-        }
+        let number = self.project.files.len() as u32;
+        self.project.files.push(path.to_path_buf());
+        let text = (self.unsaved)(path).map_or_else(|| std::fs::read_to_string(path), Ok);
+        self.project.texts.push(text.as_ref().cloned().unwrap_or_default());
+        let text = text.map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let (document, problems, _) = parse_file(&text, number);
+        self.project.diagnostics.extend(problems);
+        let file = (number, document.items);
+        self.parsed.insert(canonical, file.clone());
+        Ok(file)
     }
-    document.items = merged;
-    state.stack.pop();
-    document
-}
 
-/// Loads one `import "path"` from the file `from`, resolving relative to
-/// `from`'s directory first and the project root second.
-fn load_import(import: &Import, from: &Path, state: &mut State) -> Vec<Item> {
-    let path = resolve_path(&import.path, from, &state.root);
-    load(&path, None, state).items
+    /// The items of a file with its imports in their places. `seen` are
+    /// the files that already are on the same sheet.
+    fn sheet(&mut self, file: File, path: &Path, seen: &mut HashSet<u32>) -> Vec<Item> {
+        let (number, items) = file;
+        seen.insert(number);
+        self.stack.push(number);
+        let mut sheet = Vec::new();
+        for item in items {
+            match item {
+                Item::Import(import) => sheet.extend(self.import(import, path, seen)),
+                other => sheet.push(other),
+            }
+        }
+        self.stack.pop();
+        sheet
+    }
+
+    fn import(&mut self, import: Import, from: &Path, seen: &mut HashSet<u32>) -> Vec<Item> {
+        let path = resolve_path(&import.path, from, self.root);
+        let quoted = self.quoted(&import);
+        let file = match self.read(&path) {
+            Ok(file) => file,
+            Err(message) => {
+                self.error(quoted, message);
+                return Vec::new();
+            }
+        };
+        if self.stack.contains(&file.0) {
+            self.error(quoted, format!("circular import: {} is importing this", path.display()));
+            return Vec::new();
+        }
+        if import.names == ImportNames::All {
+            return match seen.contains(&file.0) {
+                true => Vec::new(),
+                false => self.sheet(file, &path, seen),
+            };
+        }
+        let items = self.sheet(file, &path, &mut HashSet::new());
+        vec![Item::Module(Module { names: import.names, items, span: import.span })]
+    }
+
+    /// Where an import has its path.
+    fn quoted(&self, import: &Import) -> Span {
+        let text = span_text(&self.project.texts[import.span.file as usize], import.span);
+        let (Some(start), Some(end)) = (text.find('"'), text.rfind('"')) else {
+            return import.span;
+        };
+        let at = import.span.start;
+        Span { start: at + start, end: at + end + 1, ..import.span }
+    }
 }
 
 /// Resolves an import path: relative to the importing file's directory,
-/// then to the project root.
-fn resolve_path(import_path: &str, from: &Path, root: &Path) -> PathBuf {
-    let path = Path::new(import_path);
-    let from_dir = from.parent().unwrap_or(Path::new("."));
-    let candidate = from_dir.join(path);
-    if candidate.exists() {
-        return candidate;
-    }
-    let root_candidate = root.join(path);
-    if root_candidate.exists() {
-        root_candidate
-    } else {
-        candidate
-    }
+/// then to the project root; as it is written, then with `.ecl`.
+fn resolve_path(import: &str, from: &Path, root: &Path) -> PathBuf {
+    let beside = from.parent().unwrap_or(Path::new(".")).join(import);
+    let in_root = root.join(import);
+    let with_extension = |path: &Path| PathBuf::from(format!("{}.ecl", path.display()));
+    let candidates =
+        [beside.clone(), with_extension(&beside), in_root.clone(), with_extension(&in_root)];
+    candidates.into_iter().find(|path| path.is_file()).unwrap_or(beside)
 }
 
 #[cfg(test)]
