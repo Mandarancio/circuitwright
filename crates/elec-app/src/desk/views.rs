@@ -5,9 +5,11 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2
 use elec_pcb::Layer;
 use elec_view3d::{DrawMode, Viewer};
 
+use super::chat;
 use super::command::Command;
 use super::editor::{self, Highlighter};
 use super::icons::{self, Icon};
+use crate::assistant::Assistant;
 use crate::layout::View;
 use crate::nav::Nav;
 use crate::shell::Shell;
@@ -56,6 +58,7 @@ pub struct Context<'a> {
     pub workbench: &'a mut Workbench,
     pub shell: Option<&'a mut Shell>,
     pub highlighter: &'a Highlighter,
+    pub assistant: &'a mut Assistant,
     /// What the user asked for, done once the frame is drawn.
     pub commands: &'a mut Vec<Command>,
     /// The line of a file being named, when one is.
@@ -152,6 +155,7 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
                 ui.colored_label(theme::WARN, "Older than the code");
             }
         }
+        View::Assistant => chat::controls(ui, context.assistant),
         View::Problems | View::Sheet => {}
     }
 }
@@ -195,6 +199,7 @@ pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Contex
         },
         View::Files => padded(ui, |ui| files(ui, context)),
         View::Problems => padded(ui, |ui| problems(ui, context.workbench)),
+        View::Assistant => chat::show(ui, context.assistant, context.workbench),
         View::Plots | View::Thermal | View::Tests => results(ui, rect, view, context),
     }
 }

@@ -150,8 +150,20 @@ impl Workbench {
     /// while the file is edited: the entry so far is asked first, then
     /// `main.ecl`. Otherwise the open file is an entry itself.
     fn resolve(&self, open: &Path) -> lang::project::ProjectFiles {
+        self.resolve_with(open, &[])
+    }
+
+    /// [`Workbench::resolve`] as if `changes` had been made to the files.
+    fn resolve_with(
+        &self,
+        open: &Path,
+        changes: &[(PathBuf, String)],
+    ) -> lang::project::ProjectFiles {
         let unsaved = |path: &Path| {
-            if same_file(path, open) {
+            if let Some((_, text)) = changes.iter().find(|(changed, _)| same_file(path, changed)) {
+                return Some(text.clone());
+            }
+            if self.open_file.as_deref().is_some_and(|open| same_file(path, open)) {
                 return Some(self.buffer.clone());
             }
             let draft = self.drafts.iter().find(|(draft, _)| same_file(path, draft));
@@ -454,7 +466,7 @@ impl Workbench {
     /// Saves the open file.
     pub fn save(&mut self) -> std::io::Result<()> {
         if let Some(path) = self.open_file.clone() {
-            std::fs::write(&path, &self.buffer)?;
+            write_file(&path, &self.buffer)?;
             self.saved = self.buffer.clone();
             self.rewatch(&path);
         }
@@ -466,12 +478,84 @@ impl Workbench {
         self.save()?;
         while let Some((path, draft)) = self.drafts.first_key_value() {
             let path = path.clone();
-            std::fs::write(&path, &draft.buffer)?;
+            write_file(&path, &draft.buffer)?;
             self.drafts.remove(&path);
         }
         // An import may have been among them.
         self.refresh();
         Ok(())
+    }
+
+    /// The text of a file as the user has it: in the editor, left unsaved, or
+    /// on disk. `None` when there is no such file.
+    pub fn text_of(&self, path: &Path) -> Option<String> {
+        if self.open_file.as_deref().is_some_and(|open| same_file(path, open)) {
+            return Some(self.buffer.clone());
+        }
+        match self.drafts.get(path) {
+            Some(draft) => Some(draft.buffer.clone()),
+            None => std::fs::read_to_string(path).ok(),
+        }
+    }
+
+    /// The errors the project would have with `changes` in it, for people.
+    pub fn check(&self, changes: &[(PathBuf, String)]) -> Vec<String> {
+        let Some((first, _)) = changes.first() else { return Vec::new() };
+        let open = self.open_file.as_ref().filter(|path| has_extension(path, "ecl"));
+        let mut projects = vec![self.resolve_with(open.unwrap_or(first), changes)];
+        // What nothing imports yet has to be sound by itself.
+        for (path, _) in changes {
+            let known = |project: &lang::project::ProjectFiles| {
+                project.files.iter().any(|file| same_file(file, path))
+            };
+            if !projects.iter().any(known) {
+                projects.push(self.resolve_with(path, changes));
+            }
+        }
+        let mut errors = Vec::new();
+        for mut project in projects {
+            if project.diagnostics.is_empty()
+                && let Err(error) = elec_doc::lower_unrouted(&project.document)
+            {
+                project.diagnostics.push(Diagnostic::error(error.span, error.message));
+            }
+            let found = project.diagnostics.iter();
+            for problem in found.filter(|problem| problem.severity == lang::Severity::Error) {
+                let file = problem.span.file as usize;
+                let text = project.texts.get(file).map_or("", String::as_str);
+                let line = lang::LineMap::new(text).line_col(problem.span.start).0;
+                let name = project.files.get(file).map(|path| file_name(path)).unwrap_or_default();
+                errors.push(format!("{name}, line {line}: {}", problem.message));
+            }
+        }
+        errors
+    }
+
+    /// Puts texts in place of what files have, without saving them. `None`
+    /// takes a file that was never saved away again.
+    pub fn replace(&mut self, changes: Vec<(PathBuf, Option<String>)>) {
+        for (path, text) in changes {
+            let open = self.open_file.as_deref().is_some_and(|open| same_file(&path, open));
+            match text {
+                Some(text) if open => self.buffer = text,
+                Some(buffer) => {
+                    let disk = std::fs::read_to_string(&path).ok();
+                    if disk.as_ref() == Some(&buffer) {
+                        self.drafts.remove(&path);
+                    } else {
+                        let saved = disk.unwrap_or_default();
+                        self.drafts.insert(path, Draft { buffer, saved });
+                    }
+                }
+                None if open => {
+                    self.open_file = None;
+                    self.buffer.clear();
+                    self.saved.clear();
+                }
+                None => _ = self.drafts.remove(&path),
+            }
+        }
+        self.refresh();
     }
 
     /// Creates an empty `.ecl` file in the project and opens it.
@@ -650,12 +734,20 @@ fn cannot(what: &str, path: &Path, error: &std::io::Error) -> String {
     format!("cannot {what} {}: {error}", file_name(path))
 }
 
+/// Writes a file, and makes its folder if that is new as well.
+fn write_file(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(path, text)
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
 /// Whether two paths are of one file, however they are written.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b
         || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
             (Ok(a), Ok(b)) => a == b,
@@ -992,8 +1084,16 @@ board "demo" {
         let mut workbench = scratch();
         workbench.set_buffer(BOARD.into());
         assert!(workbench.view3d.wanted());
+        // On a busy computer the tracks come later than the board.
+        let routed = |workbench: &mut Workbench| {
+            while workbench.poll_routing() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        routed(&mut workbench);
         workbench.view3d.settle();
         workbench.set_buffer(format!("{BOARD}\n# a comment\n"));
+        routed(&mut workbench);
         assert!(!workbench.view3d.wanted());
         workbench.set_buffer(BOARD.replace("(30, 10)", "(40, 10)"));
         assert!(workbench.view3d.wanted());

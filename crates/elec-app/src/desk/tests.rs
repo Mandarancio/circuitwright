@@ -327,3 +327,44 @@ fn a_kicad_project_without_code_opens_on_its_sheet() {
     assert!(shows_sheet);
     assert_eq!(active, Some(View::Sheet), "its keys work at once");
 }
+
+/// The view on screen that shows a model's answer to a question typed.
+#[test]
+fn a_question_typed_is_answered_with_a_change_to_take() {
+    use crate::assistant::server::{Server, ollama};
+    let mut window = Window::open();
+    let better = CODE.replace("10k", "22k");
+    let answer = format!("Done.\n```ecl main.ecl\n{better}```\n");
+    let server = Server::new(vec![ollama(&[&answer])]);
+    window.press(Modifiers::COMMAND, EguiKey::I);
+    assert!(window.desk.shows(View::Assistant) && window.desk.assistant.setup, "no model yet");
+    window.desk.assistant.provider.url = server.url.clone();
+    window.desk.assistant.provider.model = "small".into();
+    window.desk.assistant.setup = false;
+    window.press(Modifiers::COMMAND, EguiKey::I);
+    window.frame(vec![Event::Text("Halve the current".into())]);
+    window.press(Modifiers::SHIFT, EguiKey::Enter);
+    assert_eq!(window.desk.assistant.input, "Halve the current\n");
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    assert!(server.asked().len() <= 1 && window.desk.assistant.input.is_empty());
+    let start = std::time::Instant::now();
+    while window.desk.assistant.busy() {
+        assert!(start.elapsed().as_secs() < 20);
+        window.frame(vec![]);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    window.frame(vec![]);
+    let output = window.frame(vec![]);
+    let find = |wanted: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == wanted => {
+                Some(text.pos + text.galley.size() / 2.0)
+            }
+            _ => None,
+        })
+    };
+    let accept = find("Accept").expect("a button to take it");
+    assert_eq!(window.desk.workbench.buffer, CODE);
+    window.drag(accept, accept);
+    assert_eq!(window.desk.workbench.buffer, better);
+}

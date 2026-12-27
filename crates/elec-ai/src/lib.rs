@@ -1,7 +1,13 @@
-//! AI providers, tools, proposals and component sources.
+//! Talking to a language model about a circuit: the servers it runs on
+//! ([`chat`]), what it is told ([`prompt`]), and what is read out of its
+//! answer ([`answer`], [`diff`]).
+//!
+//! Nothing here changes a file. An answer may hold new versions of files;
+//! it is for the user to take them.
 
-// The crate is populated by later stories; this only pins its name.
-#[test]
-fn crate_name_is_stable() {
-    assert_eq!(env!("CARGO_PKG_NAME"), "elec-ai");
-}
+pub mod answer;
+pub mod diff;
+pub mod prompt;
+mod provider;
+
+pub use provider::{Finish, Kind, Message, Provider, Role, chat, models};

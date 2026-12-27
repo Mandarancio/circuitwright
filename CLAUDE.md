@@ -6,7 +6,7 @@ elecagent is an open-source EDA workbench: a Rust/egui desktop app with circuit 
 
 ## Which docs to trust
 
-- `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `elec-lsp`, `elec-plot` and `elec fmt` are not built, `elec-ai` is an empty stub, and the crate renames/merges in its reuse map were not done.
+- `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `elec-lsp`, `elec-plot` and `elec fmt` are not built, and the crate renames/merges in its reuse map were not done.
 - `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `elec-doc/tests/guide.rs` checks both; change them with the language.
 - `docs/features.md`, `tasks/retarget-opensource-eda.md` and `tasks/prd*` predate the rebuild. Their statements that Emacs or Python is the delivery target are superseded.
 
@@ -60,6 +60,7 @@ Emacs tests (from `emacs/elecagent-emacs/`; same pattern for `atopile-emacs`):
 - The 3D view builds a `.glb` with `kicad-cli` on a background thread (`elec-app/src/view3d.rs`) after each change to the board. `elec-view3d` draws it with a software depth-buffer rasteriser, because egui has no depth test. `Board` holds no outline, so a DSL board gets a rectangle around its parts in the PCB and 3D views, but not in Gerbers.
 - SPICE models: a model file becomes an `Item::Models`; `elec-doc/src/models.rs` reads it and `elaborate.rs` picks the model of each part and matches its pins. The choice travels as hidden `Sim.*` fields, and `Lowered::models` has the text of only the models used. Simulate with `spice::emit_with` and that text, or every such part is left out. With models, ngspice runs with `ngbehavior=ltpsa`, for vendors' files are in PSpice's and LTspice's dialects.
 - ngspice knows nodes as `n1`, `n2`, …; only `elec_sim::spice::Emitted` can map them back to nets. Read an operating point with `Emitted::op_point`, not `parse_op`.
+- `elec-ai` talks to a language model over HTTP (Ollama's protocol and OpenAI's) and knows nothing of the window. It sends `docs/language.md` to the model with every question, so that guide is part of the product: keep it short and right. `elec-app/src/assistant.rs` is the talk itself: it describes the project, tries a proposed file with `Workbench::check`, sends it back at most twice when it has errors, and puts it in the editor (`Workbench::replace`, unsaved) only when the user accepts. Tests use the stand-in server in `elec-ai/tests/common`; no test needs a model.
 - DSL `test` blocks are evaluated by `elec-doc/src/tests.rs`. That is product code, not the crate's unit tests.
 
 ### elec-app: state and window

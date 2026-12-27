@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+elec-ai = { path = "../elec-ai" }
 elec-core = { path = "../elec-core" }
 elec-lang = { path = "../elec-lang" }
 elec-doc = { path = "../elec-doc" }
@@ -33,5 +34,6 @@ name = "elec-agent"
 path = "src/main.rs"
 
 [dev-dependencies]
+serde_json = "1"
 glam = "0.30"
 png = "0.17"

@@ -97,6 +97,7 @@ impl Command {
             Command::NextWorkspace => (CTRL, Key::PageDown),
             Command::PreviousWorkspace => (CTRL, Key::PageUp),
             Command::Palette => (CTRL, Key::K),
+            Command::Show(View::Assistant) => (CTRL, Key::I),
             _ => return None,
         };
         Some(KeyboardShortcut::new(modifiers, key))

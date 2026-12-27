@@ -12,6 +12,7 @@
 //!
 //! The rest is by menu, by key or by name; see [`Command`].
 
+mod chat;
 mod command;
 mod editor;
 mod icons;
@@ -33,6 +34,7 @@ use editor::Highlighter;
 use icons::Icon;
 use views::{AreaState, Context};
 
+use crate::assistant::{self, Assistant};
 use crate::key::Key;
 use crate::layout::{AreaId, Axis, Files, Layout, Placed, Side, View};
 use crate::palette::fuzzy_score;
@@ -95,6 +97,7 @@ pub struct Desk {
     /// The layout as it was last read or written.
     stored: Layout,
     ngspice: String,
+    assistant: Assistant,
     highlighter: Highlighter,
     states: HashMap<AreaId, AreaState>,
     /// The area last clicked: what keys and commands are about.
@@ -150,6 +153,7 @@ impl Desk {
             .map(|area| area.0);
         Self {
             workbench,
+            assistant: Assistant::new(files.user.with_file_name(assistant::FILE)),
             stored: layout.clone(),
             layout,
             shell,
@@ -214,6 +218,9 @@ impl Desk {
         }
         if self.workbench.poll_routing() {
             next = Some(Duration::from_millis(30));
+        }
+        if self.assistant.poll(&self.workbench) {
+            next = Some(Duration::from_millis(50));
         }
         if let Some(export) = &self.export {
             match export.try_recv() {
@@ -341,7 +348,10 @@ impl Desk {
             }
             Command::ExportGerbers => self.export_gerbers(),
             Command::ExportGlb => self.export_glb(),
-            Command::Show(view) => self.layout.reveal(view),
+            Command::Show(view) => {
+                self.layout.reveal(view);
+                self.assistant.focus |= view == View::Assistant;
+            }
             Command::Fit => {
                 if let Some((id, view)) = area.and_then(|id| Some((id, self.layout.view(id)?))) {
                     self.states.entry(id).or_default().fit(view);
@@ -768,6 +778,7 @@ impl Desk {
             workbench: &mut self.workbench,
             shell: self.shell.as_mut(),
             highlighter: &self.highlighter,
+            assistant: &mut self.assistant,
             commands,
             new_file: &mut self.new_file,
         };
