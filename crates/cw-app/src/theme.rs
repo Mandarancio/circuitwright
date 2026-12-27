@@ -2,6 +2,7 @@
 //! to egui once and used by everything that paints for itself.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, vec2};
 
@@ -48,12 +49,60 @@ pub fn warm_parts(report: &cw_thermal::ThermalReport) -> HashMap<&str, Color32> 
     parts.filter_map(|part| Some((part.reference.as_str(), tint(part)?))).collect()
 }
 
+/// A font of this computer with the East Asian scripts, if it has one. They
+/// are too large to come with the program.
+fn east_asian() -> Option<Arc<egui::FontData>> {
+    static FOUND: OnceLock<Option<Arc<egui::FontData>>> = OnceLock::new();
+    let find = || {
+        let asked = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}\n%{index}\n%{lang}", "sans-serif:lang=zh-cn"])
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|text| {
+                let mut lines = text.lines();
+                let (file, index, languages) = (lines.next()?, lines.next()?, lines.next()?);
+                // It names some font even when none has the script.
+                let has = languages.split('|').any(|language| language == "zh-cn");
+                // The upper half of the number is of a variable font.
+                has.then_some((file.to_string(), index.parse::<u32>().ok()? & 0xffff))
+            });
+        let usual = [
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/Library/Fonts/Arial Unicode.ttf",
+            "C:\\Windows\\Fonts\\msyh.ttc",
+            "C:\\Windows\\Fonts\\simsun.ttc",
+        ];
+        let usual = usual.into_iter().map(|file| (file.to_string(), 0));
+        asked.into_iter().chain(usual).find_map(|(file, index)| {
+            let bytes = std::fs::read(file).ok()?;
+            // egui panics at a font it cannot read.
+            ab_glyph::FontRef::try_from_slice_and_index(&bytes, index).ok()?;
+            // One for as long as the program runs, so that egui makes no
+            // copies of these megabytes.
+            let mut font = egui::FontData::from_static(Box::leak(bytes.into_boxed_slice()));
+            font.index = index;
+            Some(Arc::new(font))
+        })
+    };
+    FOUND.get_or_init(find).clone()
+}
+
 /// Applies the look to `ctx`.
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     // The font of the code has arrows and signs that the other lacks.
     if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         family.push("Hack".into());
+    }
+    // And neither has Chinese, Japanese or Korean, which names of parts,
+    // notes in the code and answers of the assistant may be in.
+    if let Some(font) = east_asian() {
+        fonts.font_data.insert("East Asian".into(), font);
+        for family in fonts.families.values_mut() {
+            family.push("East Asian".into());
+        }
     }
     ctx.set_fonts(fonts);
     let mut visuals = egui::Visuals::dark();
@@ -108,6 +157,20 @@ pub fn apply(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_window_can_write_chinese_where_the_computer_can() {
+        if super::east_asian().is_none() {
+            return;
+        }
+        let ctx = super::egui::Context::default();
+        super::apply(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            for font in [super::FontId::proportional(13.0), super::FontId::monospace(13.0)] {
+                assert!(ctx.fonts(|fonts| fonts.has_glyphs(&font, "插件 Fiber 光纤 ΩμΔ°")));
+            }
+        });
+    }
+
     #[test]
     fn only_a_warm_part_is_tinted() {
         assert_eq!(super::heat(25.0, 25.0), None);

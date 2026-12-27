@@ -3,8 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use cw_build::Settings;
 use cw_kicad::installed::{self, Origin};
-use cw_parts::{Catalogue, Entry, Filter, Sort, import, online};
+use cw_parts::{Catalogue, Entry, Filter, Sort, easyeda, import, online};
 use serde_json::{Value, json};
 
 use crate::error::CliError;
@@ -15,6 +16,8 @@ pub enum PartCommand {
     Show { id: String },
     Online { text: String },
     Import { from: String, mine: bool },
+    /// The drawings of EasyEDA for a part by its number at LCSC.
+    Fetch { lcsc: u64, mine: bool },
 }
 
 impl PartCommand {
@@ -24,17 +27,18 @@ impl PartCommand {
             Self::Show { .. } => "part show",
             Self::Online { .. } => "part online",
             Self::Import { .. } => "part import",
+            Self::Fetch { .. } => "part fetch",
         }
     }
 
     /// Reads the words after `part`.
     pub fn parse(words: &[&str]) -> Result<Self, String> {
         let [command, rest @ ..] = words else {
-            return Err("part needs search, show, online or import".to_string());
+            return Err("part needs search, show, online, import or fetch".to_string());
         };
         let flag = match *command {
             "search" => "--footprints",
-            "import" => "--mine",
+            "import" | "fetch" => "--mine",
             _ => "",
         };
         let set = rest.contains(&flag);
@@ -44,12 +48,17 @@ impl PartCommand {
         }
         let text = rest.join(" ");
         match (*command, rest.len()) {
-            ("search" | "online" | "show" | "import", 0) => Err(format!("part {command} needs to know what")),
+            ("search" | "online" | "show" | "import" | "fetch", 0) => Err(format!("part {command} needs to know what")),
             ("search", _) => Ok(Self::Search { text, footprints: set }),
             ("online", _) => Ok(Self::Online { text }),
             ("show", 1) => Ok(Self::Show { id: text }),
             ("import", 1) => Ok(Self::Import { from: text, mine: set }),
-            ("show" | "import", _) => Err(format!("part {command} takes one at a time")),
+            ("fetch", 1) => {
+                let lcsc = text.trim_start_matches(['C', 'c']).parse();
+                let lcsc = lcsc.map_err(|_| format!("`{text}` is no number of LCSC, such as C7593"))?;
+                Ok(Self::Fetch { lcsc, mine: set })
+            }
+            ("show" | "import" | "fetch", _) => Err(format!("part {command} takes one at a time")),
             _ => Err(format!("unknown command `part {command}`")),
         }
     }
@@ -82,6 +91,10 @@ fn told(entry: &Entry) -> Value {
         Sort::Footprint => {
             told["pads"] = json!(entry.pins);
             told["model"] = json!(entry.model);
+            if let Some(stand_in) = cw_pcb::library::stand_in(&entry.id) {
+                told["model"] = json!(true);
+                told["model_of"] = json!(stand_in.of);
+            }
         }
     }
     told
@@ -97,6 +110,10 @@ pub fn run(cwd: &Path, project: Option<&Path>, command: &PartCommand) -> Result<
     let root = root(cwd, project);
     installed::use_project(&root);
     match command {
+        PartCommand::Fetch { lcsc, mine } => {
+            let settings = Settings::load().map_err(|error| CliError::new("bad_settings", error.to_string()))?;
+            fetch(&root, settings.easyeda, *lcsc, *mine)
+        }
         PartCommand::Search { text, footprints } => {
             let catalogue = Catalogue::current();
             let sort = if *footprints { Sort::Footprint } else { Sort::Part };
@@ -138,7 +155,7 @@ pub fn run(cwd: &Path, project: Option<&Path>, command: &PartCommand) -> Result<
             Ok(json!({ "found": told.collect::<Vec<_>>() }))
         }
         PartCommand::Import { from, mine } => {
-            let into = if *mine { installed::user_folder() } else { root.join(installed::PROJECT_FOLDER) };
+            let into = folder(&root, *mine);
             let failed = |error| CliError::new("import", error);
             let done = if from.starts_with("https://") || from.starts_with("http://") {
                 let (name, bytes) = online::download(from).map_err(failed)?;
@@ -157,6 +174,34 @@ pub fn run(cwd: &Path, project: Option<&Path>, command: &PartCommand) -> Result<
     }
 }
 
+/// Where parts are kept: for the project, or for all of the user's.
+fn folder(root: &Path, mine: bool) -> PathBuf {
+    if mine { installed::user_folder() } else { root.join(installed::PROJECT_FOLDER) }
+}
+
+fn fetch(root: &Path, accepted: bool, lcsc: u64, mine: bool) -> Result<Value, CliError> {
+    if !accepted {
+        let message = format!(
+            "{}. To accept it, tick it in the application's settings, or write `easyeda = true` in {}",
+            easyeda::NOT_ACCEPTED,
+            Settings::default_path().display()
+        );
+        let details = json!({ "licence": easyeda::TERMS, "source": easyeda::HOMEPAGES });
+        return Err(CliError::new("licence", message).with(details));
+    }
+    let into = folder(root, mine);
+    let done = easyeda::fetch(accepted, lcsc, &into).map_err(|error| CliError::new("fetch", error))?;
+    Ok(json!({
+        "into": into,
+        "part": done.symbol,
+        "footprint": done.footprint,
+        "model": done.model,
+        "copyright": easyeda::CREDIT,
+        "source": easyeda::HOMEPAGES,
+        "licence": easyeda::TERMS,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +213,15 @@ mod tests {
         for bad in [&["search"][..], &["show", "a", "b"], &["buy", "x"], &["search", "--mine", "x"], &[]] {
             assert!(PartCommand::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_drawing_of_easyeda_needs_its_licence() {
+        assert_eq!(PartCommand::parse(&["fetch", "C7593"]), Ok(PartCommand::Fetch { lcsc: 7593, mine: false }));
+        assert!(PartCommand::parse(&["fetch", "NE555"]).is_err());
+        let refused = fetch(Path::new("/nonexistent"), false, 7593, false).unwrap_err();
+        assert_eq!(refused.code, "licence");
+        assert!(refused.details.unwrap()["licence"].as_array().unwrap().len() > 2);
     }
 
     #[test]

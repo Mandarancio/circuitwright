@@ -961,6 +961,53 @@ fn a_part_is_made_from_a_package_and_used() {
     assert!(labels.contains(&"U1".to_string()));
 }
 
+/// Nothing of EasyEDA is fetched before its licence is accepted, and what is
+/// says whose it is.
+#[test]
+fn the_drawings_of_easyeda_need_their_licence() {
+    let Some(mut window) = catalogue() else { return };
+    let offer = cw_parts::online::Offer { name: "NE555DR".into(), package: "SOIC-8".into(), lcsc: 7593, ..Default::default() };
+    let shelf = &mut window.desk.shelf;
+    shelf.online = true;
+    shelf.offers = Some(vec![offer]);
+    window.frame(vec![]);
+    let row = window.find("NE555DR");
+    window.tap(row);
+    let button = window.find("Drawings from EasyEDA");
+    window.tap(button);
+    window.frame(vec![]);
+    window.find("belong to JLCEDA/EasyEDA");
+    let cancel = window.find("Cancel");
+    window.tap(cancel);
+    assert!(!window.desk.shelf.licence && !window.desk.shelf.drawing() && !window.desk.settings.easyeda);
+
+    // In the settings the box is only ticked by accepting.
+    window.desk.preferences = Some(Preferences::default());
+    window.frame(vec![]);
+    window.frame(vec![]);
+    let tick = window.find("I accept its licence");
+    window.tap(tick);
+    window.frame(vec![]);
+    assert!(!window.desk.settings.easyeda);
+    let accept = window.find("I accept these terms");
+    window.tap(accept);
+    window.frame(vec![]);
+    assert!(window.desk.settings.easyeda && window.desk.preferences.is_some());
+    let tick = window.find("I accept its licence");
+    window.tap(tick);
+    assert!(!window.desk.settings.easyeda, "taken back at once");
+    window.desk.preferences = None;
+
+    let fetched = cw_parts::easyeda::Fetched {
+        symbol: "EasyEDA:X".into(),
+        footprint: "EasyEDA:Y".into(),
+        model: false,
+    };
+    window.desk.shelf.drawn(7593, fetched, &window.desk.workbench);
+    window.frame(vec![]);
+    window.find("Copyright JLCEDA/EasyEDA");
+}
+
 #[test]
 fn an_offer_without_a_symbol_asks_for_its_pins() {
     let Some(mut window) = catalogue() else { return };

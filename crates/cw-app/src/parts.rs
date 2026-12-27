@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use cw_core::schematic::Schematic;
 use cw_kicad::installed::{self, Origin};
 use cw_parts::catalogue::Group;
+use cw_parts::easyeda::{self, Fetched};
 use cw_parts::import::Imported;
 use cw_parts::online::{self, Offer};
 use cw_parts::{Catalogue, Draft, Entry, Filter, Sort};
@@ -97,10 +98,23 @@ impl Preview {
         preview
     }
 
-    /// Whether the footprint names a 3D model.
+    /// Whether the footprint has a 3D model that is there.
     pub fn has_model(&self) -> bool {
         let footprints = self.board.iter().flat_map(|board| &board.footprints);
-        footprints.into_iter().any(|footprint| !footprint.models.is_empty())
+        footprints.flat_map(|footprint| &footprint.models).any(cw_pcb::stand_in::there)
+    }
+
+    /// What the 3D model is of: said when it is not the footprint's own.
+    pub fn model_of(&self) -> String {
+        let mut footprints = self.board.iter().flat_map(|board| &board.footprints);
+        let Some(stand_in) = footprints.find_map(|footprint| cw_pcb::library::stand_in(&footprint.library_id)) else {
+            return "3D".into();
+        };
+        let name = stand_in.of.split_once(':').map_or(stand_in.of.as_str(), |id| id.1);
+        match stand_in.alike {
+            true => format!("3D, of a similar package: {name}"),
+            false => format!("3D, of the same package: {name}"),
+        }
     }
 }
 
@@ -353,6 +367,13 @@ pub struct Shelf {
     pub trouble: Option<String>,
     search: Option<Job<Result<Vec<Offer>, String>>>,
     sheet: Option<Job<Option<String>>>,
+    /// Whether the licence of EasyEDA is accepted: the settings have it.
+    pub easyeda: bool,
+    /// Whether that licence is being shown, for the picked part.
+    pub licence: bool,
+    drawing: Option<Job<(u64, Result<Fetched, String>)>>,
+    /// Why the last drawing was not fetched.
+    pub undrawn: Option<String>,
     /// The address of a data sheet to open.
     pub open: Option<String>,
     pub making: Option<Making>,
@@ -380,6 +401,12 @@ impl Shelf {
             match address {
                 Some(address) => self.open = Some(address),
                 None => workbench.message = Some("There is no data sheet for this one".into()),
+            }
+        }
+        if let Some((lcsc, fetched)) = done(&mut self.drawing) {
+            match fetched {
+                Ok(fetched) => self.drawn(lcsc, fetched, workbench),
+                Err(error) => self.undrawn = Some(error),
             }
         }
         let mut brought = None;
@@ -417,6 +444,7 @@ impl Shelf {
         self.reading.is_some()
             || self.search.is_some()
             || self.sheet.is_some()
+            || self.drawing.is_some()
             || self.import.as_ref().is_some_and(importing)
     }
 
@@ -450,6 +478,7 @@ impl Shelf {
 
     pub fn show_offer(&mut self, offer: &Offer) {
         let catalogue = self.catalogue.clone().unwrap_or_else(Catalogue::current);
+        self.undrawn = None;
         self.picked = Some(Picked::offer(&catalogue, offer));
     }
 
@@ -473,6 +502,41 @@ impl Shelf {
     pub fn find_sheet(&mut self, offer: &Offer) {
         let offer = offer.clone();
         self.sheet = Some(Job::start(move || online::datasheet(&offer)));
+    }
+
+    pub fn drawing(&self) -> bool {
+        self.drawing.is_some()
+    }
+
+    /// Fetches the drawings of EasyEDA for the picked part on sale, into the
+    /// project; asks for the licence first where that is not accepted.
+    pub fn draw(&mut self, workbench: &Workbench) {
+        let Some(Picked { subject: Subject::Offer { offer, .. }, .. }) = &self.picked else { return };
+        if !self.easyeda {
+            self.licence = true;
+            return;
+        }
+        let (lcsc, into) = (offer.lcsc, folder(workbench, false));
+        self.undrawn = None;
+        self.drawing = Some(Job::start(move || (lcsc, easyeda::fetch(true, lcsc, &into))));
+    }
+
+    /// Gives the part on sale the drawings that were fetched for it.
+    pub fn drawn(&mut self, lcsc: u64, fetched: Fetched, workbench: &Workbench) {
+        if let Some(picked) = &mut self.picked
+            && let Subject::Offer { offer, draft } = &mut picked.subject
+            && offer.lcsc == lcsc
+        {
+            // The project may have it with another drawing, which stays.
+            if workbench.has_kind(&draft.name) {
+                draft.name += "_easyeda";
+            }
+            draft.symbol = Some(fetched.symbol);
+            draft.pins.clear();
+            draft.footprint = fetched.footprint.clone();
+            picked.footprint = fetched.footprint;
+            picked.look();
+        }
     }
 
     /// Imports files that were dropped on the window.

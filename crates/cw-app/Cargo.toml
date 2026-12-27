@@ -13,6 +13,7 @@ cw-doc = { path = "../cw-doc" }
 cw-netlist = { path = "../cw-netlist" }
 cw-sim = { path = "../cw-sim" }
 cw-thermal = { path = "../cw-thermal" }
+ab_glyph = "0.2"
 egui_extras = { version = "0.32", features = ["syntect"] }
 syntect = "5.3"
 pulldown-cmark = { version = "0.13", default-features = false }

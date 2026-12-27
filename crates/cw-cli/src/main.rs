@@ -60,6 +60,8 @@ parts:
                                    copy KiCad symbols and footprints, or a .zip
                                    of them, to the project's folder library, or
                                    with --mine to the user's own
+  part fetch <C number> [--mine]   copy the drawings of EasyEDA for a part of
+                                   LCSC; its licence is to be accepted first
 
 either kind of project:
   netlist [--format json|sexpr]    the netlist: JSON nets and components, or

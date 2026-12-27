@@ -26,6 +26,8 @@ pub struct Preferences {
     /// What came of the last one.
     word: Option<String>,
     query: String,
+    /// Whether the licence of EasyEDA is shown, to be accepted.
+    licence: bool,
 }
 
 impl Preferences {
@@ -48,7 +50,7 @@ impl Preferences {
             ui.allocate_ui(vec2(560.0, 380.0), |ui| {
                 ui.set_min_height(380.0);
                 match self.tab {
-                    Tab::General => general(ui, settings),
+                    Tab::General => self.licence |= general(ui, settings),
                     Tab::Keys => self.keys(ui, settings, keys),
                 }
             });
@@ -57,6 +59,14 @@ impl Preferences {
                 open = !ui.button("Close").clicked();
             });
         });
+        if self.licence {
+            // Over the settings, which stay.
+            if let Some(accepted) = super::shelf::licence(ctx) {
+                self.licence = false;
+                settings.easyeda |= accepted;
+            }
+            return true;
+        }
         open && !modal.should_close()
     }
 
@@ -162,7 +172,9 @@ impl Preferences {
     }
 }
 
-fn general(ui: &mut Ui, settings: &mut Settings) {
+/// Returns whether the licence of EasyEDA is to be shown.
+fn general(ui: &mut Ui, settings: &mut Settings) -> bool {
+    let mut licence = false;
     let row = |ui: &mut Ui, name: &str, hint: &str, control: &mut dyn FnMut(&mut Ui)| {
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
@@ -210,7 +222,17 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
         let range = -55.0..=150.0;
         ui.add(egui::DragValue::new(&mut settings.ambient_c).range(range).suffix(" °C").speed(0.5));
     });
+    row(ui, "EasyEDA's library", "Fetch symbols, footprints and 3D models for parts on sale", &mut |ui| {
+        // Only turned on by accepting the licence.
+        let mut on = settings.easyeda;
+        if ui.checkbox(&mut on, "I accept its licence").changed() {
+            licence = on;
+            settings.easyeda &= on;
+        }
+        licence |= ui.link("Read it").clicked();
+    });
     ui.weak("The model of the assistant is chosen in its own view.");
     ui.add_space(4.0);
     ui.weak("circuitwright-cli sim and circuitwright-cli test on the command line use these as well.");
+    licence
 }

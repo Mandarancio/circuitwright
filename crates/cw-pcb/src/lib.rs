@@ -15,6 +15,7 @@ pub mod outline;
 pub mod plane;
 pub mod ratsnest;
 pub mod route;
+pub mod stand_in;
 pub mod write;
 
 pub use board::{

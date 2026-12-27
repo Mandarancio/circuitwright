@@ -53,6 +53,7 @@ circuitwright-cli part search dual opamp           # in the libraries on this co
 circuitwright-cli part search soic-8 --footprints
 circuitwright-cli part show Timer:NE555P           # pins, data sheet, footprints that fit
 circuitwright-cli part online ldo 3.3v             # parts on sale, with symbol and footprint
+circuitwright-cli --project blinker part fetch C7593   # its drawings, from EasyEDA
 circuitwright-cli --project blinker part import ~/Downloads/LIB_X.zip
 circuitwright-cli part import --mine https://github.com/a/b/blob/main/X.kicad_sym
 ```
@@ -60,12 +61,20 @@ circuitwright-cli part import --mine https://github.com/a/b/blob/main/X.kicad_sy
 - The libraries are KiCad's, the user's own
   (`~/.local/share/circuitwright/library`, or `$CIRCUITWRIGHT_LIBRARY`) and the
   project's folder `library`. Each has `symbols/`, `footprints/` and `models/`.
+- `model_of` names another footprint whose 3D model is shown for this one,
+  because its own is not on this computer: one with the same pads, or for
+  packages without leads one of the same size.
 - `import` takes `.kicad_sym` and `.kicad_mod` files, folders and `.zip`
   archives. Without `--mine` the parts go to the project. A symbol of the same
   library and name is replaced.
 - `online` sends the words to jlcsearch.tscircuit.com, which lists the parts of
   JLCPCB and LCSC. `symbol` is what the libraries here have for the part, going
   by its number: compare its pins with the data sheet.
+- `fetch` copies the symbol, footprint and 3D model of EasyEDA's library, by the
+  number at LCSC. These are copyright JLCEDA/EasyEDA, whose licence allows
+  commercial designs only within EasyEDA. The command fails with `licence`, and
+  prints the terms, until you accept them: in the application under `Settings`,
+  or with `easyeda = true` in the settings. The number is sent to easyeda.com.
 
 ## Either kind of project
 
@@ -87,6 +96,7 @@ ngspice_path = "ngspice"   # the simulator
 ambient_c = 25.0           # the temperature around the board
 code_size = 13.5           # for the window only, as are the next ones
 scale = 1.0
+easyeda = false            # true: the licence of EasyEDA's library is accepted
 
 [keys]                     # only those that differ from the usual ones
 rename = "F6"

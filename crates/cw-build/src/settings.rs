@@ -65,6 +65,9 @@ pub struct Settings {
     pub code_size: f32,
     /// Whose keys the code editor has.
     pub editing: Editing,
+    /// Whether the user has accepted the licence of EasyEDA's library, which
+    /// lets its drawings be fetched.
+    pub easyeda: bool,
     /// How much larger than usual everything in the window is.
     pub scale: f32,
     /// The keys of the window's commands that are not the usual ones:
@@ -80,6 +83,7 @@ impl Default for Settings {
             ambient_c: cw_thermal::AMBIENT_C,
             code_size: 13.5,
             editing: Editing::default(),
+            easyeda: false,
             scale: 1.0,
             keys: BTreeMap::new(),
         }

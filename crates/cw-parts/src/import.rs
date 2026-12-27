@@ -37,10 +37,10 @@ impl Imported {
 
 /// A file to import: its name without folders, the folder it was in and
 /// what is in it.
-struct File {
-    name: String,
-    folder: String,
-    bytes: Vec<u8>,
+pub(crate) struct File {
+    pub name: String,
+    pub folder: String,
+    pub bytes: Vec<u8>,
 }
 
 fn of_path(path: &Path) -> (String, String) {
@@ -143,7 +143,7 @@ fn library_name(name: &str) -> String {
     if name.is_empty() { "Imported".into() } else { name.into() }
 }
 
-fn keep(files: Vec<File>, called: &str, into: &Path) -> Result<Imported, String> {
+pub(crate) fn keep(files: Vec<File>, called: &str, into: &Path) -> Result<Imported, String> {
     let called = library_name(called);
     let mut done = Imported::default();
     let text = |file: &File| {

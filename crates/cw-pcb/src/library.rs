@@ -7,20 +7,45 @@ use std::sync::Mutex;
 use cw_kicad::installed;
 
 use crate::board::Footprint;
+use crate::stand_in::StandIn;
+
+type Known = HashMap<String, (Footprint, Option<StandIn>)>;
 
 /// The footprint `id`, `Package_DIP:DIP-8_W7.62mm`, at the origin and with
-/// its pads on no net; or why there is none.
+/// its pads on no net; or why there is none. Where its 3D model is not there
+/// it has that of another: see [`stand_in`].
 pub fn footprint(id: &str) -> Result<Footprint, String> {
-    static KNOWN: Mutex<(u64, Option<HashMap<String, Footprint>>)> = Mutex::new((0, None));
+    known(id).map(|known| known.0)
+}
+
+/// Whose 3D model the footprint `id` has, when that is not its own.
+pub fn stand_in(id: &str) -> Option<StandIn> {
+    known(id).ok()?.1
+}
+
+fn known(id: &str) -> Result<(Footprint, Option<StandIn>), String> {
+    static KNOWN: Mutex<(u64, Option<Known>)> = Mutex::new((0, None));
     let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let now = installed::generation();
     if known.0 != now {
         *known = (now, None);
     }
     let known = known.1.get_or_insert_default();
-    if let Some(footprint) = known.get(id) {
-        return Ok(footprint.clone());
+    if let Some(found) = known.get(id) {
+        return Ok(found.clone());
     }
+    let mut footprint = read(id)?;
+    let borrowed = crate::stand_in::find(id, &footprint, |id| read(id).ok());
+    let stand_in = borrowed.map(|(models, stand_in)| {
+        footprint.models = models;
+        stand_in
+    });
+    known.insert(id.to_string(), (footprint.clone(), stand_in.clone()));
+    Ok((footprint, stand_in))
+}
+
+/// Reads a footprint as its file has it.
+fn read(id: &str) -> Result<Footprint, String> {
     let plain = |name: &&str| !name.contains(['/', '\\']);
     let Some((library, name)) = installed::split_id(id).filter(|(_, name)| plain(name)) else {
         return Err(format!("`{id}` is not a footprint of the form `library:name`"));
@@ -49,7 +74,6 @@ pub fn footprint(id: &str) -> Result<Footprint, String> {
             model.path = std::path::absolute(&ours).unwrap_or(ours).to_string_lossy().into_owned();
         }
     }
-    known.insert(id.to_string(), footprint.clone());
     Ok(footprint)
 }
 

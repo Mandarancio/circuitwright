@@ -230,7 +230,7 @@ impl Desk {
         egui::CentralPanel::default().frame(ground).show(ctx, |ui| self.areas(ui, &mut commands));
         self.palette(ctx, &mut commands);
         self.helper.dialogs(ctx, &mut self.workbench);
-        shelf::dialogs(ctx, &mut self.shelf, &mut self.look, &mut self.workbench);
+        shelf::dialogs(ctx, &mut self.shelf, &mut self.look, &mut self.workbench, &mut self.settings);
         if let Some(mut preferences) = self.preferences.take()
             && preferences.ui(ctx, &mut self.settings, &mut self.keys)
         {
@@ -338,7 +338,7 @@ impl Desk {
     /// The commands whose keys were pressed. The rest of the keys go to the
     /// KiCad sheet when it is the active area.
     fn keys(&mut self, ctx: &egui::Context) -> Vec<Command> {
-        let shelf = self.shelf.large || self.shelf.making.is_some() || self.shelf.import.is_some();
+        let shelf = self.shelf.large || self.shelf.licence || self.shelf.making.is_some() || self.shelf.import.is_some();
         let dialog = self.palette.is_some()
             || self.preferences.is_some()
             || self.helper.is_open()

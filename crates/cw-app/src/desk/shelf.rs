@@ -7,6 +7,7 @@ use eframe::egui::{
     Sense, Ui, pos2, vec2,
 };
 use cw_kicad::installed::{self, Origin};
+use cw_parts::easyeda::{self, CREDIT};
 use cw_parts::catalogue::{PROJECT, USER};
 use cw_parts::draft::{FAMILIES, Pin, as_name, pins_from};
 use cw_parts::online::Offer;
@@ -19,6 +20,7 @@ use crate::highlight::Highlight;
 use crate::layout::View;
 use crate::nav::Nav;
 use crate::parts::{Import, Job, Making, Pick, Picked, Preview, Shelf, Subject};
+use crate::settings::Settings;
 use crate::view3d::Source;
 use crate::workbench::Workbench;
 use crate::{canvas, pcb, theme};
@@ -427,13 +429,16 @@ fn detail(ui: &mut Ui, shelf: &mut Shelf, look: &mut Look, workbench: &mut Workb
     };
     look.at(picked.id());
     let mut act = None;
-    about(ui, shelf, &mut picked, workbench, &mut act);
+    let draw = about(ui, shelf, &mut picked, workbench, &mut act);
     if let Some(problem) = &picked.preview.problem {
         ui.colored_label(theme::WARN, problem);
     }
     ui.add_space(4.0);
     previews(ui, &mut picked.preview, look);
     shelf.picked = Some(picked);
+    if draw {
+        shelf.draw(workbench);
+    }
     if let Some(pick) = act
         && shelf.put(pick, workbench)
     {
@@ -441,7 +446,8 @@ fn detail(ui: &mut Ui, shelf: &mut Shelf, look: &mut Look, workbench: &mut Workb
     }
 }
 
-fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbench, act: &mut Option<Pick>) {
+fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbench, act: &mut Option<Pick>) -> bool {
+    let mut draw = false;
     let pick = picked.pick();
     let Picked { subject, footprints, footprint, .. } = picked;
     let mut changed = false;
@@ -529,6 +535,14 @@ fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbe
                     shelf.making = Some(Making::new((**draft).clone()));
                     shelf.large = false;
                 }
+                let theirs = draft.symbol.as_deref().is_some_and(is_easyeda);
+                if shelf.drawing() {
+                    ui.spinner();
+                } else if !theirs {
+                    let button = ui.button("Drawings from EasyEDA");
+                    let hint = "Fetch its symbol, footprint and 3D model into this project, under EasyEDA's licence";
+                    draw = button.on_hover_text(hint).clicked();
+                }
                 if shelf.finding_sheet() {
                     ui.spinner();
                 } else if ui.button("Data sheet").clicked() {
@@ -538,16 +552,24 @@ fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbe
                     ui.ctx().open_url(egui::OpenUrl::new_tab(offer.page()));
                 }
             });
+            if let Some(problem) = &shelf.undrawn {
+                ui.colored_label(theme::WARN, problem);
+            }
             let told = match &draft.symbol {
+                Some(id) if is_easyeda(id) => format!("Drawn as {id}: check it with the data sheet"),
                 Some(id) => format!("Drawn as {id}: check its pins with the data sheet"),
                 None => "No library has a symbol for it".into(),
             };
             ui.weak(told);
+            if draft.symbol.as_deref().is_some_and(is_easyeda) {
+                credit(ui);
+            }
         }
     }
     if changed {
         picked.look();
     }
+    draw
 }
 
 /// The button that puts a part in the code; it can be dragged too.
@@ -627,7 +649,7 @@ fn previews(ui: &mut Ui, preview: &mut Preview, look: &mut Look) {
                 }
             },
         }
-        caption(&inner, rect, "3D");
+        caption(&inner, rect, &preview.model_of());
     }
 }
 
@@ -638,7 +660,9 @@ fn framed(ui: &mut Ui, id: &str, rect: Rect) -> Ui {
 
 fn caption(ui: &Ui, rect: Rect, text: &str) {
     let at = rect.left_top() + vec2(8.0, 6.0);
-    ui.painter().text(at, Align2::LEFT_TOP, text, FontId::proportional(11.5), theme::FAINT);
+    let width = (rect.width() - 16.0).max(40.0);
+    let galley = ui.painter().layout(text.into(), FontId::proportional(11.5), theme::FAINT, width);
+    ui.painter().galley(at, galley, theme::FAINT);
 }
 
 fn word(ui: &Ui, rect: Rect, text: &str) {
@@ -650,7 +674,14 @@ fn word(ui: &Ui, rect: Rect, text: &str) {
 // ---------------------------------------------------------------- dialogs
 
 /// Draws the dialogs that are open: the part in full, a new one, an import.
-pub fn dialogs(ctx: &egui::Context, shelf: &mut Shelf, look: &mut Look, workbench: &mut Workbench) {
+pub fn dialogs(
+    ctx: &egui::Context,
+    shelf: &mut Shelf,
+    look: &mut Look,
+    workbench: &mut Workbench,
+    settings: &mut Settings,
+) {
+    shelf.easyeda = settings.easyeda;
     if let Some(address) = shelf.open.take() {
         ctx.open_url(egui::OpenUrl::new_tab(address));
     }
@@ -668,6 +699,60 @@ pub fn dialogs(ctx: &egui::Context, shelf: &mut Shelf, look: &mut Look, workbenc
     }
     making(ctx, shelf, look, workbench);
     importing(ctx, shelf, workbench);
+    if shelf.licence
+        && let Some(accepted) = licence(ctx)
+    {
+        shelf.licence = false;
+        if accepted {
+            (settings.easyeda, shelf.easyeda) = (true, true);
+            shelf.draw(workbench);
+        }
+    }
+}
+
+/// Shows the licence of EasyEDA's library, and returns what the user
+/// answers.
+pub fn licence(ctx: &egui::Context) -> Option<bool> {
+    let mut answer = None;
+    let modal = egui::Modal::new(Id::new("licence")).show(ctx, |ui| {
+        ui.set_width(520.0);
+        ui.heading("The licence of EasyEDA's library");
+        ui.add_space(4.0);
+        ui.label(format!("The drawings are of the {CREDIT}:"));
+        ui.horizontal(|ui| {
+            for page in easyeda::HOMEPAGES {
+                ui.hyperlink(page);
+            }
+        });
+        ui.add_space(8.0);
+        for term in easyeda::TERMS {
+            ui.add(egui::Label::new(term).wrap());
+            ui.add_space(8.0);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let accept = RichText::new("I accept these terms").color(egui::Color32::WHITE);
+            if ui.add(egui::Button::new(accept).fill(theme::ACCENT.gamma_multiply(0.75))).clicked() {
+                answer = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer.or(modal.should_close().then_some(false))
+}
+
+/// Whether a part or a footprint is of EasyEDA's library.
+fn is_easyeda(id: &str) -> bool {
+    id.split(':').next() == Some(easyeda::LIBRARY)
+}
+
+/// Says whose a drawing is, wherever one is used.
+fn credit(ui: &mut Ui) {
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(format!("Copyright {CREDIT}. Commercial use is only allowed within EasyEDA."));
+        ui.hyperlink_to("easyeda.com", easyeda::HOMEPAGES[0]);
+    });
 }
 
 fn making(ctx: &egui::Context, shelf: &mut Shelf, look: &mut Look, workbench: &mut Workbench) {

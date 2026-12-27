@@ -3,8 +3,8 @@
 //!
 //! The search gives facts: the maker's number, the package, the price. The
 //! symbol and the footprint are then those of the libraries here that fit,
-//! by [`draft_of`]. The drawings of EasyEDA are not taken: their licence
-//! allows them only within that program.
+//! by [`draft_of`]. The drawings of EasyEDA are in [`crate::easyeda`], for
+//! those who accept their licence.
 
 use std::io::Read;
 use std::time::Duration;
@@ -46,7 +46,7 @@ impl Offer {
     }
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .user_agent("circuit-tool/0.1")
@@ -54,7 +54,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn failed(error: ureq::Error) -> String {
+pub(crate) fn failed(error: ureq::Error) -> String {
     match error {
         ureq::Error::StatusCode(404) => "There is nothing at that address".into(),
         ureq::Error::StatusCode(code) => format!("The server refused, with code {code}"),
@@ -84,10 +84,31 @@ fn offers(text: &str) -> Result<Vec<Offer>, String> {
     Ok(offers)
 }
 
-/// A text without the signs of Chinese type, which few fonts here have.
+/// The words the shop leaves in Chinese, in English; a longer one first.
+const WORDS: [(&str, &str); 16] = [
+    ("弯插", "THT, right angle"),
+    ("卧贴", "horizontal"),
+    ("立贴", "vertical"),
+    ("插件", "THT"),
+    ("贴片", "SMD"),
+    ("直插", "THT"),
+    ("直脚", "straight pins"),
+    ("可编程充电电流", "programmable charge current"),
+    ("欠压锁定", "undervoltage lockout"),
+    ("过压保护", "overvoltage protection"),
+    ("恒流充电", "constant current charging"),
+    ("恒压充电", "constant voltage charging"),
+    ("涓流充电", "trickle charging"),
+    ("自动再充电", "automatic recharge"),
+    ("充电终止", "charge termination"),
+    ("软启动", "soft start"),
+];
+
+/// A text without the words and signs of Chinese that the shop leaves in it.
 fn plain(text: &str) -> String {
     let signs = [("℃", "°C"), ("、", ", "), ("；", "; "), ("，", ", "), ("（", "("), ("）", ")"), ("：", ": "), ("～", "~"), ("Ω", "Ω")];
     let text = signs.iter().fold(text.to_string(), |text, sign| text.replace(sign.0, sign.1));
+    let text = WORDS.iter().fold(text, |text, word| text.replace(word.0, word.1));
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -257,6 +278,10 @@ mod tests {
         assert!(offers("<html>").is_err());
         let odd = ANSWER.replace("555 Timers", "0℃~+70℃、555；（x）");
         assert_eq!(offers(&odd).unwrap()[0].description, "0°C~+70°C, 555; (x)");
+        let odd = ANSWER.replace("555 Timers", "插件 Fiber Optical Transceivers ROHS").replace("SOIC-8", "弯插,P=2.5mm");
+        let odd = &offers(&odd).unwrap()[0];
+        assert_eq!(odd.description, "THT Fiber Optical Transceivers ROHS");
+        assert_eq!(odd.package, "THT, right angle,P=2.5mm");
     }
 
     #[test]

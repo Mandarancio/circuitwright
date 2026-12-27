@@ -6,6 +6,7 @@
 
 pub mod catalogue;
 pub mod draft;
+pub mod easyeda;
 pub mod import;
 pub mod online;
 
