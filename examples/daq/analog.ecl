@@ -23,7 +23,8 @@ U8.CS -- a_cs_adc
 U8.SDO -- a_miso
 U8.2 -- a_nreset                       # RST/PD
 
-J4, J5 = "Connector:Screw_Terminal_01x02" pkg="TerminalBlock_Phoenix:TerminalBlock_Phoenix_PT-1,5-2-3.5-H_1x02_P3.50mm_Horizontal"
+
+J4, J5 = "Connector:Conn_Coaxial" pkg="Connector_Coaxial:SMA_Samtec_SMA-J-P-H-ST-EM1_EdgeMount"
 IN1 = frontend.input_filter { in = J4.1, out = U8.AIN_0P, gnd = GNDA }
 IN2 = frontend.input_filter { in = J5.1, out = U8.AIN_1P, gnd = GNDA }
 (J4.2, J5.2, U8.AIN_0GND, U8.AIN_1GND) -- GNDA
@@ -46,7 +47,9 @@ U9.SYNC -- a_cs_dac
 U9.LDAC -- a_ldac
 U9.RESET -- a_nreset
 
-J6, J7 = "Connector:Screw_Terminal_01x02" pkg="TerminalBlock_Phoenix:TerminalBlock_Phoenix_PT-1,5-2-3.5-H_1x02_P3.50mm_Horizontal"
+
+
+J6, J7 = "Connector:Conn_Coaxial" pkg="Connector_Coaxial:SMA_Samtec_SMA-J-P-H-ST-EM1_EdgeMount"
 OUT = frontend.bipolar_output {
     a = U9.VOUTA, b = U9.VOUTB, ref = vref
     vp = a15p, vn = a15n, gnd = GNDA

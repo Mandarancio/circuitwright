@@ -15,7 +15,7 @@ board "daq" {
     }
 
     # USB and 3.3 V
-    place J1 at 24, 5 rotated 180
+    place J1 at 24, 3 rotated 180
     place R1 at 18, 11 rotated 90
     place R2 at 30, 11 rotated 90
     place U1 at 24, 14 rotated 90
@@ -91,11 +91,11 @@ board "daq" {
     place IN1.R1 at 79, 14
     place IN1.C1 at 75.6, 14 rotated 90
     place IN1.D1 at 85, 14
-    place J4 at 93, 14 rotated 90
+    place J4 at 97, 14 rotated 0
     place IN2.R1 at 79, 23
     place IN2.C1 at 77, 19 rotated 90
     place IN2.D1 at 85, 23
-    place J5 at 93, 23 rotated 90
+    place J5 at 97, 23 rotated 0
 
     # Outputs
     place U9 at 65, 36 rotated 180
@@ -110,13 +110,13 @@ board "daq" {
     place OUT.R3 at 73.4, 36.2
     place OUT.R4 at 83.8, 32.4
     place OUT.D1 at 87.3, 35 rotated 90
-    place J6 at 93, 36 rotated 90
+    place J6 at 97, 36 rotated 0
     place OUT.R5 at 85, 40.4
     place OUT.R6 at 79, 43.6
     place OUT.R7 at 79, 45.4
     place OUT.R8 at 83.8, 46
     place OUT.D2 at 87.3, 45 rotated 90
-    place J7 at 93, 46 rotated 90
+    place J7 at 97, 46 rotated 0
 
     route VBUS, v5 0.6mm
     route usb_p, usb_n, mcu_dp, mcu_dm 0.2mm
