@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 *.elc
 out/
+
+# The window layouts that the program keeps beside the examples
+/examples/*/.elec/
