@@ -362,6 +362,30 @@ fn a_click_on_a_name_ties_its_net_together() {
 }
 
 #[test]
+fn the_pointer_is_a_hand_over_what_can_be_clicked() {
+    use egui::CursorIcon::{Default as Arrow, PointingHand, Text};
+    for view in [View::Schematic, View::Pcb] {
+        let mut window = Window::open();
+        let at = place_of(&mut window, view, "R2");
+        let mut over = |at: Pos2| {
+            window.frame(vec![Event::PointerMoved(at)]);
+            window.frame(vec![]).platform_output.cursor_icon
+        };
+        assert_eq!(over(at), PointingHand, "{view:?}");
+    }
+    let mut window = Window::open();
+    let (schematic, editor) = (window.area(View::Schematic).1, window.area(View::Editor).1);
+    let mut over = |at: Pos2| {
+        window.frame(vec![Event::PointerMoved(at)]);
+        window.frame(vec![]).platform_output.cursor_icon
+    };
+    // A corner of the sheet has nothing, the menu of the view is a button.
+    assert_eq!(over(schematic.right_bottom() - vec2(30.0, 30.0)), Arrow);
+    assert_eq!(over(schematic.left_top() + vec2(30.0, HEADER / 2.0)), PointingHand);
+    assert_eq!(over(editor.center()), Text);
+}
+
+#[test]
 fn a_double_click_on_a_part_goes_to_its_code_to_write() {
     for view in [View::Schematic, View::Pcb] {
         let mut window = Window::open();
@@ -485,6 +509,76 @@ fn the_palette_finds_a_command_by_its_letters() {
     window.press(Modifiers::NONE, EguiKey::Enter);
     assert!(window.desk.palette.is_none());
     assert!(window.desk.shows(View::Thermal));
+}
+
+#[test]
+fn files_are_opened_and_switched_by_the_keyboard() {
+    let mut window = Window::open();
+    std::fs::create_dir(window.dir.join("lib")).unwrap();
+    std::fs::write(window.dir.join("lib/usb.ecl"), "# usb\n").unwrap();
+    std::fs::write(window.dir.join("notes.ecl"), "# notes\n").unwrap();
+    let open = |window: &Window| file_name(window.desk.workbench.open_file.as_ref().unwrap());
+    window.desk.workbench.pending_cursor = Some(5);
+    typed(&mut window, "");
+    for _ in 0..4 {
+        window.frame(vec![]);
+    }
+
+    window.press(Modifiers::COMMAND, EguiKey::E);
+    window.frame(vec![Event::Text("usb".into())]);
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    assert!(window.desk.palette.is_none());
+    assert_eq!(open(&window), "usb.ecl");
+    // It has the keyboard, with the cursor at its beginning.
+    for _ in 0..4 {
+        window.frame(vec![]);
+    }
+    typed(&mut window, "x");
+    assert_eq!(window.desk.workbench.buffer, "x# usb\n");
+
+    // Only what was open is in the other list; Enter goes to the last one.
+    window.press(Modifiers::COMMAND | Modifiers::SHIFT, EguiKey::E);
+    let listed = window.desk.found(window.desk.palette.as_ref().expect("open"));
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    for _ in 0..4 {
+        window.frame(vec![]);
+    }
+    assert_eq!(open(&window), "main.ecl");
+    // Where the cursor was.
+    typed(&mut window, "y");
+    assert_eq!(window.desk.workbench.buffer, CODE.replacen("VCC =", "VCC =y", 1));
+
+    // Escape leaves everything, and the keyboard is the editor's again.
+    window.press(Modifiers::COMMAND, EguiKey::E);
+    window.press(Modifiers::NONE, EguiKey::Escape);
+    for _ in 0..4 {
+        window.frame(vec![]);
+    }
+    typed(&mut window, "z");
+    assert_eq!(window.desk.workbench.buffer, CODE.replacen("VCC =", "VCC =yz", 1));
+
+    // What was not saved is still there.
+    window.press(Modifiers::COMMAND | Modifiers::SHIFT, EguiKey::E);
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    assert_eq!((open(&window), &*window.desk.workbench.buffer), ("usb.ecl".into(), "x# usb\n"));
+}
+
+#[test]
+fn helix_picks_a_file_after_a_space() {
+    let mut window = with_modes(crate::settings::Editing::Helix);
+    std::fs::write(window.dir.join("notes.ecl"), "# notes\n").unwrap();
+    typed(&mut window, " f");
+    assert_eq!(window.desk.palette.as_ref().map(|palette| palette.find), Some(Find::File));
+    typed(&mut window, "notes");
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    for _ in 0..4 {
+        window.frame(vec![]);
+    }
+    assert_eq!(window.desk.workbench.buffer, "# notes\n");
+    typed(&mut window, " b");
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    assert_eq!(window.desk.workbench.buffer, CODE);
 }
 
 #[test]

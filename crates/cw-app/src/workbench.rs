@@ -125,6 +125,9 @@ pub struct Workbench {
     saved: String,
     /// The files edited and left without saving.
     drafts: BTreeMap<PathBuf, Draft>,
+    /// The files that were in the editor, the latest first, with the place
+    /// of the cursor when they were left.
+    visited: Vec<(PathBuf, usize)>,
     /// Diagnostics from the last parse of `buffer`.
     pub diagnostics: Vec<Diagnostic>,
     /// The schematic of the last sound parse.
@@ -192,6 +195,7 @@ impl Workbench {
             buffer: String::new(),
             saved: String::new(),
             drafts: BTreeMap::new(),
+            visited: Vec::new(),
             diagnostics: Vec::new(),
             schematic: None,
             drawing: None,
@@ -500,6 +504,7 @@ impl Workbench {
                 }
             },
         };
+        self.visit(&path);
         self.stash();
         self.buffer = draft.buffer;
         self.saved = draft.saved;
@@ -517,6 +522,58 @@ impl Workbench {
             self.set_board(None, None);
         }
         self.refresh();
+    }
+
+    /// Puts `path` first among the files that were open.
+    fn visit(&mut self, path: &Path) {
+        if let (Some((left, cursor)), Some(first)) = (&self.cursor, self.visited.first_mut())
+            && *left == first.0
+        {
+            first.1 = *cursor;
+        }
+        let known = self.visited.iter().position(|(other, _)| same_file(other, path));
+        let cursor = known.map_or(0, |index| self.visited.remove(index).1);
+        self.visited.insert(0, (path.to_path_buf(), cursor));
+    }
+
+    /// The files that were in the editor and still are there, the latest
+    /// first, and then those changed without having been opened.
+    pub fn recent_files(&self) -> Vec<PathBuf> {
+        let there = |path: &&PathBuf| path.is_file() || self.is_dirty(path);
+        let visited = self.visited.iter().map(|(path, _)| path);
+        let mut files: Vec<PathBuf> = visited.filter(there).cloned().collect();
+        for draft in self.drafts.keys() {
+            if !files.iter().any(|file| same_file(file, draft)) {
+                files.push(draft.clone());
+            }
+        }
+        files
+    }
+
+    /// Opens a file to go on writing where the cursor was in it.
+    pub fn resume(&mut self, path: PathBuf) {
+        self.open_path(path.clone());
+        if self.open_file.as_ref() == Some(&path) {
+            let kept = self.visited.iter().find(|(visited, _)| same_file(visited, &path));
+            let here = self.cursor.as_ref().filter(|cursor| cursor.0 == path);
+            let cursor = here.or(kept).map_or(0, |cursor| cursor.1);
+            self.pending_cursor = Some(self.buffer.floor_char_boundary(cursor));
+        }
+    }
+
+    /// Every file of the project, in the order of the tree.
+    pub fn all_files(&self) -> Vec<PathBuf> {
+        fn collect(entries: &[FileEntry], files: &mut Vec<PathBuf>) {
+            for entry in entries {
+                match entry.is_dir {
+                    true => collect(&entry.children, files),
+                    false => files.push(entry.path.clone()),
+                }
+            }
+        }
+        let mut files = Vec::new();
+        collect(&self.tree, &mut files);
+        files
     }
 
     /// Keeps the open file's unsaved text while another file is open.

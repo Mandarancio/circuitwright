@@ -22,6 +22,8 @@ impl Modal {
                     'r' => self.acts.push(Act::Rename),
                     'h' => self.acts.push(Act::Uses),
                     '?' => self.acts.push(Act::Palette),
+                    'f' => self.acts.push(Act::Files),
+                    'b' => self.acts.push(Act::Buffers),
                     'y' => {
                         let (from, to) = self.helix_range(text);
                         self.acts.push(Act::Copy(text[from..to].iter().collect()));

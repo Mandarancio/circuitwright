@@ -18,7 +18,9 @@ Language Server Protocol gets from it:
 
 The application's own editor has the same: `Ctrl+.` completes, `F12` (or
 `Ctrl` and a click) goes to the definition, `Shift+F12` finds the uses, `F2`
-renames and `Ctrl+Shift+I` formats.
+renames and `Ctrl+Shift+I` formats. `Ctrl+E` opens a file of the project by some
+letters of its name, and `Ctrl+Shift+E` lists the files that were open, the last
+one first: `Enter` goes back to it.
 
 With `Settings` → `General` → `Editing` it has the modes and the keys of Vim or
 of Helix. The line below the code shows the mode and what is typed of a command.
@@ -30,6 +32,7 @@ of Helix. The line below the code shows the mode and what is typed of a command.
 - Helix: selections first, with `w` `e` `b` `x` `%` `f` `t` `v` `mi(` `ma"` and
   `g` with `g` `e` `h` `l` `s`; then `d` `c` `y` `p` `R` `r` `>` `<` `J` `u` `U`
   `.` and `Ctrl+C` for a comment. There is one cursor only.
+- Files: `Space` `f` and `Space` `b` in Helix, `:e` and `:ls` in both.
 - Both: `gd` for the definition, `gr` for the uses, `:w` `:wa` `:q` `:wq` and
   `:fmt`. What is yanked goes to the system's clipboard too; `Ctrl+V` pastes that.
 

@@ -89,6 +89,25 @@ fn east_asian() -> Option<Arc<egui::FontData>> {
     FOUND.get_or_init(find).clone()
 }
 
+/// Makes the pointer a hand over what a click does something to: buttons,
+/// tabs and lines of a list. For the end of a frame; what has a pointer of
+/// its own keeps it.
+pub fn point_out(ctx: &egui::Context) {
+    let target = ctx.viewport(|viewport| viewport.hits.click);
+    let button = target.is_some_and(|widget| {
+        // The ground of a window takes clicks as well, to come to the front.
+        let ground = widget.id == widget.layer_id.id.with("move");
+        widget.enabled && !ground && widget.sense.senses_click() && !widget.sense.senses_drag()
+    });
+    if button && ctx.dragged_id().is_none() {
+        ctx.output_mut(|output| {
+            if output.cursor_icon == egui::CursorIcon::Default {
+                output.cursor_icon = egui::CursorIcon::PointingHand;
+            }
+        });
+    }
+}
+
 /// Applies the look to `ctx`.
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();

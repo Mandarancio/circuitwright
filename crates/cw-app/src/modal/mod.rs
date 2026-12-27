@@ -57,6 +57,10 @@ pub enum Act {
     Rename,
     /// The list of all commands.
     Palette,
+    /// The list of the project's files.
+    Files,
+    /// The list of the files that were open.
+    Buffers,
     /// Puts what was yanked in the system's clipboard.
     Copy(String),
     /// Something to tell the user.
@@ -811,6 +815,8 @@ impl Modal {
             "wq" | "x" => &[Act::Save, Act::Quit],
             "wqa" | "xa" => &[Act::SaveAll, Act::Quit],
             "fmt" | "format" => &[Act::Format],
+            "e" | "edit" | "o" | "open" => &[Act::Files],
+            "b" | "buffer" | "buffers" | "ls" => &[Act::Buffers],
             _ => &[Act::Say(format!("There is no command `:{line}`"))],
         };
         self.acts.extend(acts.iter().cloned());

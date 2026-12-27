@@ -429,6 +429,7 @@ fn schematic(
             drawing: &sheet.drawing,
             thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
             lit: &workbench.lit_on(&sheet),
+            clickable: true,
         };
         if let Some(Click { on, twice }) = canvas::show(ui, rect, &scene, &mut state.schematic) {
             match on.and_then(|uuid| sheet.net_of(&uuid)) {
@@ -450,6 +451,7 @@ fn schematic(
         drawing,
         thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
         lit: workbench.lit(),
+        clickable: true,
     };
     let clicked = canvas::show(ui, rect, &scene, &mut state.schematic);
     if let Some(Click { on, twice }) = clicked {
@@ -499,6 +501,7 @@ fn board(
         return;
     };
     let scene = pcb::Scene {
+        clickable: true,
         board,
         layer: state.layer,
         rats: if state.rats { &workbench.pcb.rats } else { &[] },
@@ -673,20 +676,31 @@ fn files(ui: &mut Ui, context: &mut Context) {
     // Opening may read the tree again, which then is the one to keep.
     context.workbench.tree = tree;
     if let Some(path) = open {
-        let view = match path.extension().and_then(|e| e.to_str()) {
-            Some("kicad_pcb") => View::Pcb,
-            Some("glb") => View::View3d,
-            _ => View::Editor,
-        };
-        // The project's own sheet has an editor better than its text.
-        let is_sheet = path.extension().is_some_and(|extension| extension == "kicad_sch")
-            && path.with_extension("kicad_pro").exists();
-        if is_sheet && context.shell.is_some() {
-            context.commands.push(Command::Show(View::Sheet));
-        } else {
-            context.workbench.open_path(path);
-            context.commands.push(Command::Show(view));
-        }
+        open_file(context.workbench, path, context.shell.is_some(), context.commands);
+    }
+}
+
+/// Opens a file in the view that is for it. `sheet` tells whether there is
+/// an editor for the project's KiCad sheet.
+pub fn open_file(
+    workbench: &mut Workbench,
+    path: std::path::PathBuf,
+    sheet: bool,
+    commands: &mut Vec<Command>,
+) {
+    let view = match path.extension().and_then(|e| e.to_str()) {
+        Some("kicad_pcb") => View::Pcb,
+        Some("glb") => View::View3d,
+        _ => View::Editor,
+    };
+    // The project's own sheet has an editor better than its text.
+    let is_sheet = path.extension().is_some_and(|extension| extension == "kicad_sch")
+        && path.with_extension("kicad_pro").exists();
+    if is_sheet && sheet {
+        commands.push(Command::Show(View::Sheet));
+    } else {
+        workbench.resume(path);
+        commands.push(Command::Show(view));
     }
 }
 

@@ -68,6 +68,11 @@ impl Helper {
         self.focus = 3;
     }
 
+    /// The editor gets the keyboard back from a dialog.
+    pub fn focus_editor(&mut self) {
+        self.focus = 3;
+    }
+
     /// Whether the editor should ask for the keyboard in this frame.
     pub fn wants_focus(&mut self) -> bool {
         let wants = self.focus > 0 && !self.is_open();

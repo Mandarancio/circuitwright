@@ -301,7 +301,8 @@ pub fn read_schematic(input: &str) -> Result<SchematicFile, ReadError> {
 /// document must carry [`KICAD10_VERSION`] to be a KiCad 10 file. Items are
 /// written in document order, each with the syntax kicad-cli 10.0.8 writes.
 /// What the model does not keep is written in a fixed form: field positions,
-/// font effects and label shapes (`passive`). A label of kind
+/// font effects and label shapes (`input` for a global one, KiCad's own
+/// default, whose flag points to the wire, else `passive`). A label of kind
 /// [`LabelKind::Power`] is written as the power symbol KiCad expects: library
 /// symbol `power:<text>`, one pin `1` whose UUID is the label's with its top
 /// bit flipped, and the references in [`SchematicFile::power_references`] or,
@@ -824,8 +825,10 @@ fn item_node(item: &Item, file: &SchematicFile, power: &mut usize) -> Sexp {
 fn label_node(label: &Label, head: &str) -> Sexp {
     let mut node = vec![sym(head)];
     node.push(string(&label.text));
-    if head != "label" {
-        node.push(list([sym("shape"), sym("passive")]));
+    match label.kind {
+        LabelKind::Global => node.push(list([sym("shape"), sym("input")])),
+        LabelKind::Hierarchical => node.push(list([sym("shape"), sym("passive")])),
+        LabelKind::Local | LabelKind::Power => {}
     }
     node.push(at_node(label.at.x, label.at.y, label.rotation));
     // It reads away from its point, and never upside down.

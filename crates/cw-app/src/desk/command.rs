@@ -9,6 +9,10 @@ pub enum Command {
     /// The dialog with the latest projects.
     Projects,
     NewFile,
+    /// The list of the project's files.
+    OpenFile,
+    /// The list of the files that were in the editor, the latest first.
+    SwitchFile,
     Save,
     SaveAll,
     Quit,
@@ -47,7 +51,7 @@ impl Command {
     /// The commands of the palette, in its order.
     pub fn all() -> Vec<Command> {
         use Command::*;
-        let mut all = vec![Simulate, Build, Projects, Save, SaveAll, NewFile];
+        let mut all = vec![Simulate, Build, Projects, OpenFile, SwitchFile, Save, SaveAll, NewFile];
         all.extend([ExportGerbers, ExportGlb]);
         all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
         all.extend([NewPart, ImportParts]);
@@ -97,6 +101,8 @@ impl Command {
         match self {
             Command::Projects => "Open or create a project…".into(),
             Command::NewFile => "New file…".into(),
+            Command::OpenFile => "Open a file…".into(),
+            Command::SwitchFile => "Switch to a recent file…".into(),
             Command::Save => "Save".into(),
             Command::SaveAll => "Save all".into(),
             Command::Quit => "Quit".into(),
@@ -135,6 +141,8 @@ impl Command {
         let (modifiers, key) = match self {
             Command::Projects => (CTRL, Key::O),
             Command::NewFile => (CTRL, Key::N),
+            Command::OpenFile => (CTRL, Key::E),
+            Command::SwitchFile => (CTRL_SHIFT, Key::E),
             Command::Save => (CTRL, Key::S),
             Command::SaveAll => (CTRL_SHIFT, Key::S),
             Command::Quit => (CTRL, Key::Q),

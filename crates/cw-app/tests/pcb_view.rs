@@ -52,6 +52,7 @@ fn render(
             egui::CentralPanel::default().show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
                 let scene = cw_app::pcb::Scene {
+                    clickable: true,
                     board,
                     layer: cw_pcb::Layer::Fcu,
                     rats: &rats,
@@ -150,6 +151,7 @@ fn layer_toggle_draws_the_opposite_layer_dimmed() {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
                 let scene = cw_app::pcb::Scene {
+                    clickable: true,
                     board: &board,
                     layer: cw_pcb::Layer::Bcu,
                     rats: &rats,
@@ -184,6 +186,7 @@ fn drawn_in(board: &cw_pcb::Board, layer: cw_pcb::Layer, ink: egui::Color32) -> 
             egui::CentralPanel::default().show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
                 let scene = cw_app::pcb::Scene {
+                    clickable: true,
                     board,
                     layer,
                     rats: &[],

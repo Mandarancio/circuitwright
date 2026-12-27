@@ -27,6 +27,7 @@ mod tests;
 mod views;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
@@ -91,9 +92,28 @@ enum Leaving {
     Switch,
 }
 
+/// What the palette is open to find.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Find {
+    #[default]
+    Command,
+    /// A file of the project.
+    File,
+    /// A file that was in the editor.
+    Recent,
+}
+
+/// Something found with the palette.
+#[derive(Debug, Clone, PartialEq)]
+enum Found {
+    Command(Command),
+    File(PathBuf),
+}
+
 /// The palette's state while it is open.
 #[derive(Debug, Default)]
 struct Palette {
+    find: Find,
     query: String,
     index: usize,
 }
@@ -241,6 +261,7 @@ impl Desk {
             self.perform(command, ctx);
         }
         self.keep_layout(ctx);
+        theme::point_out(ctx);
     }
 
     /// Takes in what happened outside the window since the last frame.
@@ -374,6 +395,10 @@ impl Desk {
     pub fn perform(&mut self, command: Command, ctx: &egui::Context) {
         let area = self.active();
         let split = |layout: &mut Layout, axis| area.and_then(|id| layout.split(id, axis, 0.5));
+        if matches!(command, Command::Palette | Command::OpenFile | Command::SwitchFile) {
+            // Or it would take the keys meant for the palette.
+            self.helper.close_list();
+        }
         match command {
             Command::Projects => self.wants_projects = true,
             Command::NewFile => {
@@ -460,6 +485,17 @@ impl Desk {
                 self.replace_layout(Layout::factory(self.shell.is_some()));
             }
             Command::Palette => self.palette = Some(Palette::default()),
+            Command::OpenFile => {
+                self.workbench.rescan();
+                self.palette = Some(Palette { find: Find::File, ..Palette::default() });
+            }
+            Command::SwitchFile => {
+                // On the one before this, so that Enter goes back to it.
+                let recent = self.workbench.recent_files();
+                let here = recent.first().is_some_and(|f| self.workbench.open_file.as_ref() == Some(f));
+                let index = usize::from(here && recent.len() > 1);
+                self.palette = Some(Palette { find: Find::Recent, index, ..Palette::default() });
+            }
             Command::Settings => self.preferences = Some(Preferences::default()),
         }
     }
@@ -637,7 +673,7 @@ impl Desk {
         ui.menu_button("File", |ui| {
             items(ui, &self.keys, &[Projects], commands);
             ui.separator();
-            items(ui, &self.keys, &[NewFile, Save, SaveAll], commands);
+            items(ui, &self.keys, &[NewFile, OpenFile, SwitchFile, Save, SaveAll], commands);
             ui.separator();
             items(ui, &self.keys, &[Build, ExportGerbers, ExportGlb], commands);
             ui.separator();
@@ -1115,13 +1151,7 @@ impl Desk {
         let Some(mut palette) = self.palette.take() else {
             return;
         };
-        let mut found: Vec<(i64, Command)> = Command::all()
-            .into_iter()
-            .filter(|command| *command != Command::Show(View::Sheet) || self.shell.is_some())
-            .filter_map(|command| Some((fuzzy_score(&palette.query, &command.label())?, command)))
-            .collect();
-        // Equal scores stay in the list's own order.
-        found.sort_by_key(|(score, _)| -score);
+        let found = self.found(&palette);
         let mut step = 0;
         let (mut chosen, mut open) = (None, true);
         ctx.input_mut(|input| {
@@ -1143,7 +1173,11 @@ impl Desk {
         let shown = window.show(ctx, |ui| {
             ui.set_width(420.0);
             let field = egui::TextEdit::singleline(&mut palette.query)
-                .hint_text("Find a command")
+                .hint_text(match palette.find {
+                    Find::Command => "Find a command",
+                    Find::File => "Open a file",
+                    Find::Recent => "Switch to a recent file",
+                })
                 .desired_width(f32::INFINITY);
             let field = ui.add(field);
             field.request_focus();
@@ -1152,8 +1186,13 @@ impl Desk {
             }
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for (index, (_, command)) in found.iter().enumerate() {
-                    let row = item(ui, &self.keys, *command, index == palette.index);
+                for (index, found) in found.iter().enumerate() {
+                    let row = match found {
+                        Found::Command(command) => {
+                            item(ui, &self.keys, *command, index == palette.index)
+                        }
+                        Found::File(path) => self.file_item(ui, path, index == palette.index),
+                    };
                     if row.clicked() {
                         chosen = Some(index);
                     }
@@ -1162,15 +1201,76 @@ impl Desk {
                     }
                 }
                 if found.is_empty() {
-                    ui.weak("No command by that name");
+                    ui.weak(match palette.find {
+                        Find::Command => "No command by that name",
+                        Find::File | Find::Recent => "No file by that name",
+                    });
                 }
             });
         });
-        if let Some((_, command)) = chosen.and_then(|index| found.get(index)) {
-            commands.push(*command);
-        } else if open && !shown.should_close() {
-            self.palette = Some(palette);
+        match chosen.and_then(|index| found.get(index)) {
+            Some(Found::Command(command)) => commands.push(*command),
+            Some(Found::File(path)) => {
+                let sheet = self.shell.is_some();
+                views::open_file(&mut self.workbench, path.clone(), sheet, commands);
+            }
+            None if open && !shown.should_close() => self.palette = Some(palette),
+            // Back to where the user was writing.
+            None => {
+                if self.active().and_then(|id| self.layout.view(id)) == Some(View::Editor) {
+                    self.helper.focus_editor();
+                }
+            }
         }
+    }
+
+    /// What the palette lists, the best first.
+    fn found(&self, palette: &Palette) -> Vec<Found> {
+        let score = |text: &str| fuzzy_score(&palette.query, text);
+        let mut found: Vec<((i64, usize), Found)> = match palette.find {
+            Find::Command => Command::all()
+                .into_iter()
+                .filter(|command| *command != Command::Show(View::Sheet) || self.shell.is_some())
+                .filter_map(|command| Some(((-score(&command.label())?, 0), Found::Command(command))))
+                .collect(),
+            Find::File | Find::Recent => {
+                let files = match palette.find {
+                    Find::File => self.workbench.all_files(),
+                    _ => self.workbench.recent_files(),
+                };
+                let ranked = files.into_iter().filter_map(|path| {
+                    let shown = self.within(&path);
+                    let score = score(&shown.to_string_lossy())?;
+                    // Of two as good, not the one deep in a folder.
+                    let depth = if palette.query.is_empty() { 0 } else { shown.components().count() };
+                    Some(((-score, depth), Found::File(path)))
+                });
+                ranked.collect()
+            }
+        };
+        // Equal ones stay in the list's own order.
+        found.sort_by_key(|(rank, _)| *rank);
+        found.into_iter().map(|(_, found)| found).collect()
+    }
+
+    /// A path as from the project's folder.
+    fn within<'a>(&self, path: &'a Path) -> &'a Path {
+        path.strip_prefix(&self.workbench.root).unwrap_or(path)
+    }
+
+    /// A file in a list, with its folder.
+    fn file_item(&self, ui: &mut Ui, path: &Path, picked: bool) -> egui::Response {
+        let folder = self.within(path).parent().map(|folder| folder.to_string_lossy().into_owned());
+        let mut notes: Vec<String> = folder.filter(|f| !f.is_empty()).into_iter().collect();
+        if self.workbench.is_dirty(path) {
+            notes.push("not saved".into());
+        }
+        let mut button = egui::Button::selectable(picked, file_name(path))
+            .min_size(vec2(ui.available_width().max(220.0), 22.0));
+        if !notes.is_empty() {
+            button = button.shortcut_text(notes.join(", "));
+        }
+        ui.add(button)
     }
 
     /// The question before unsaved changes are dropped.

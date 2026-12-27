@@ -235,6 +235,8 @@ fn the_programs_commands_are_asked_for() {
             (":wa<enter>", Act::SaveAll),
             (":q<enter>", Act::Quit),
             (":fmt<enter>", Act::Format),
+            (":e<enter>", Act::Files),
+            (":ls<enter>", Act::Buffers),
             ("gd", Act::Definition),
             ("gr", Act::Uses),
         ] {
@@ -246,6 +248,15 @@ fn the_programs_commands_are_asked_for() {
         let mut editor = Editor::new(style, "|abc");
         editor.press(":nonsense<enter>");
         assert!(matches!(&editor.acts[..], [Act::Say(_)]));
+    }
+}
+
+#[test]
+fn helix_picks_files_after_a_space() {
+    for (written, act) in [(" f", Act::Files), (" b", Act::Buffers)] {
+        let mut editor = Editor::new(Style::Helix, "|abc");
+        editor.press(written);
+        assert_eq!(editor.acts, [act]);
     }
 }
 

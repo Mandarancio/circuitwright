@@ -37,6 +37,8 @@ pub struct Scene<'a> {
     /// table's swatches use.
     pub thermal: Option<&'a cw_thermal::ThermalReport>,
     pub lit: &'a Highlight,
+    /// Whether a click does anything, which the pointer then shows.
+    pub clickable: bool,
 }
 
 /// Draws the schematic in `rect` and returns the item clicked.
@@ -58,6 +60,13 @@ pub fn show(
         drawing.hit(at, tolerance).map(|hit| hit.item)
     });
     let clicked = on.map(|on| Click { on, twice: response.double_clicked() });
+    if let Some(pointer) = response.hover_pos().filter(|_| scene.clickable && !response.dragged()) {
+        let tolerance = f64::from(HIT_TOLERANCE) / f64::from(scale);
+        let hit = drawing.hit(nav.to_document(rect, pointer), tolerance);
+        if hit.is_some_and(|hit| leads_somewhere(scene.schematic, hit.item)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
     if clicked.as_ref().is_some_and(|click| click.twice && click.on.is_none()) {
         nav.fit();
         ui.ctx().request_repaint();
@@ -207,6 +216,17 @@ pub fn show(
         }
     }
     clicked
+}
+
+/// Whether a click on `item` picks something: a part or a net.
+fn leads_somewhere(schematic: &Schematic, item: uuid::Uuid) -> bool {
+    schematic.items.iter().any(|other| match other {
+        Item::Symbol(symbol) => symbol.uuid == item,
+        Item::Wire(wire) => wire.uuid == item,
+        Item::Junction(dot) => dot.uuid == item,
+        Item::Label(label) => label.uuid == item,
+        _ => false,
+    })
 }
 
 /// The piece of a line that is in `rect`: zoomed in, the rest would be a

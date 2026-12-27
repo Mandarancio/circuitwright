@@ -81,6 +81,7 @@ impl Host {
             self.chosen(choice);
             ctx.request_repaint();
         }
+        theme::point_out(ctx);
         if let Some(title) = self.title.take() {
             ctx.send_viewport_cmd(ViewportCommand::Title(title));
         }

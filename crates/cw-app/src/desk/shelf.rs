@@ -289,7 +289,8 @@ fn groups(ui: &mut Ui, shelf: &mut Shelf) {
 /// A row of a list: a name, what it is and something short at the right.
 fn row(ui: &mut Ui, rect: Rect, picked: bool, texts: [&str; 3], sense: Sense) -> egui::Response {
     let id = ui.id().with(("row", texts[0], rect.top().to_bits()));
-    let response = ui.interact(rect, id, sense);
+    // Told here, for one that can be dragged too is not just a button.
+    let response = ui.interact(rect, id, sense).on_hover_cursor(egui::CursorIcon::PointingHand);
     if picked || response.hovered() {
         let strength = if picked { 0.35 } else { 0.12 };
         ui.painter().rect_filled(rect, 4.0, theme::ACCENT.gamma_multiply(strength));
@@ -684,13 +685,13 @@ fn previews(ui: &mut Ui, preview: &mut Preview, look: &mut Look) {
     let nothing_lit = Highlight::default();
     if let (Some(rect), Some((schematic, drawing))) = (sheet, &preview.sheet) {
         let mut inner = framed(ui, "symbol", rect);
-        let scene = canvas::Scene { schematic, drawing, thermal: None, lit: &nothing_lit };
+        let scene = canvas::Scene { schematic, drawing, thermal: None, lit: &nothing_lit, clickable: false };
         canvas::show(&mut inner, rect, &scene, &mut look.symbol);
         caption(&inner, rect, "Symbol");
     }
     if let (Some(rect), Some(board)) = (footprint, &preview.board) {
         let mut inner = framed(ui, "pads", rect);
-        let scene = pcb::Scene { board, layer: Layer::Fcu, rats: &[], thermal: None, lit: &nothing_lit, body: true };
+        let scene = pcb::Scene { board, layer: Layer::Fcu, rats: &[], thermal: None, lit: &nothing_lit, body: true, clickable: false };
         pcb::show(&mut inner, rect, &scene, &mut look.footprint);
         caption(&inner, rect, "Footprint");
     }

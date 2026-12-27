@@ -77,6 +77,8 @@ pub struct Scene<'a> {
     /// Whether a board that states no outline is drawn with the body its 3D
     /// model gets around the parts: one from the code is.
     pub body: bool,
+    /// Whether a click does anything, which the pointer then shows.
+    pub clickable: bool,
 }
 
 /// The grid of the board, in millimetres.
@@ -116,8 +118,7 @@ pub fn show(
         painter.add(PathShape::closed_line(rim, egui::Stroke::new(1.0, SILK.gamma_multiply(0.5))));
     }
 
-    let on = response.clicked().then(|| {
-        let pointer = response.interact_pointer_pos()?;
+    let part_at = |pointer: egui::Pos2| {
         board
             .footprints
             .iter()
@@ -128,7 +129,12 @@ pub fn show(
                 area(a).total_cmp(&area(b))
             })
             .map(|f| f.reference.clone())
-    });
+    };
+    let on = response.clicked().then(|| part_at(response.interact_pointer_pos()?));
+    let hover = response.hover_pos().filter(|_| scene.clickable && !response.dragged());
+    if hover.and_then(part_at).is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let clicked = on.map(|on| Click { on, twice: response.double_clicked() });
 
     // The farthest first, and the chosen one over all.

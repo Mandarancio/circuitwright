@@ -171,7 +171,7 @@ impl Flag<'_> {
                 Area::new((-half, way.1), (half, 4 * way.1))
             }
             Self::Sign(sign) => Area::new(way, times(way, 2 + length(&sign.name))),
-            Self::Name(name, _) => Area::new(way, times(way, 1 + length(name))),
+            Self::Name(name, _) => Area::new(way, times(way, 2 + length(name))),
         }
     }
 

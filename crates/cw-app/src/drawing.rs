@@ -30,6 +30,9 @@ pub const NO_CONNECT_ARM: f64 = 0.762;
 /// The space between a text box and what it sits beside.
 pub const TEXT_GAP: f64 = 0.381;
 
+/// How far the tip of a label's flag is from its body.
+const FLAG_TIP: f64 = 0.889;
+
 /// How wide a character of text is, as a share of its height: an estimate,
 /// for extents and hit tests.
 const CHARACTER_WIDTH: f64 = 0.65;
@@ -481,12 +484,12 @@ impl Drawing {
         }
         let (angle, along) = reading(label.rotation);
         let at = xy(label.at);
-        // an outlined label keeps its outline's edge on the anchor
+        // an outlined label keeps the tip of its outline on the anchor
         let outset = if label.kind == LabelKind::Local {
             Xy::ZERO
         } else {
             Xy(angle.to_radians().cos(), -angle.to_radians().sin())
-                * TEXT_GAP
+                * (FLAG_TIP + TEXT_GAP)
                 * if along == Align::Start { 1.0 } else { -1.0 }
         };
         let text = Text {
@@ -501,14 +504,10 @@ impl Drawing {
         };
         let mut element = self.begin(label.uuid, Part::Item, Ink::Label(label.kind));
         if label.kind != LabelKind::Local {
-            element.path(
-                outline(&text.corners(), TEXT_GAP)
-                    .into_iter()
-                    .map(Xy::point),
-                true,
-                SYMBOL_WIDTH,
-                None,
-            );
+            // a flag that points to what it names, as KiCad draws an input
+            let mut points = outline(&text.corners(), TEXT_GAP).to_vec();
+            points.insert(if along == Align::Start { 0 } else { 2 }, at);
+            element.path(points.into_iter().map(Xy::point), true, SYMBOL_WIDTH, None);
         }
         element.primitive(Primitive::Text(text));
         self.push(element);
@@ -1711,6 +1710,22 @@ mod tests {
                 element.primitives.len(),
                 if kind == LabelKind::Local { 1 } else { 2 }
             );
+        }
+
+        // The flag has its tip at the label's point and its body past it.
+        for (degrees, way) in [(0.0, (1.0, 0.0)), (90.0, (0.0, -1.0)), (180.0, (-1.0, 0.0)), (270.0, (0.0, 1.0))] {
+            let mut document = Schematic::new("circuitwright");
+            let label = Label::new(LabelKind::Global, "DATA", point(0.0, 0.0), Degrees(degrees));
+            document.items.push(Item::Label(label));
+            let drawing = Drawing::new(&document, &[]);
+            let Primitive::Path { points, closed: true, .. } = &drawing.elements()[0].primitives[0] else {
+                panic!("no outline")
+            };
+            let mut far: Vec<f64> = points.iter().map(|p| p.x.0 * way.0 + p.y.0 * way.1).collect();
+            far.sort_by(f64::total_cmp);
+            assert_eq!(far.len(), 5);
+            assert!(far[0].abs() < 1e-9 && (far[1] - FLAG_TIP).abs() < 1e-9, "{degrees}: {far:?}");
+            assert!((far[2] - far[1]).abs() < 1e-9 && far[3] > 3.0, "{degrees}: {far:?}");
         }
     }
 

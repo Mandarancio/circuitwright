@@ -177,6 +177,8 @@ impl Modes {
             Act::Uses => Command::FindUses,
             Act::Rename => Command::Rename,
             Act::Palette => Command::Palette,
+            Act::Files => Command::OpenFile,
+            Act::Buffers => Command::SwitchFile,
             Act::Copy(text) => return ui.ctx().copy_text(text),
             Act::Say(text) => {
                 workbench.message = Some(text);
