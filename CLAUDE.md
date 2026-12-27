@@ -6,7 +6,7 @@ Circuitwright is an open-source EDA workbench: a Rust/egui desktop app with circ
 
 ## Which docs to trust
 
-- `tasks/rebuild-plan.md` is the current plan (branch `rebuild`, milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `cw-plot` is not built, and the crate renames/merges in its reuse map were not done.
+- `tasks/rebuild-plan.md` is the current plan (milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `cw-plot` is not built, and the crate renames/merges in its reuse map were not done.
 - `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `cw-doc/tests/guide.rs` checks both; change them with the language.
 - `docs/cli.md` is the guide to the `circuitwright-cli` command.
 - `docs/assistants.md` is the guide to the MCP server and the skill in `skills/circuitwright`.
