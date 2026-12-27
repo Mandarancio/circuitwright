@@ -23,6 +23,7 @@ pub mod sim;
 pub mod key;
 pub mod keymap;
 pub use cw_build::settings;
+pub mod parts;
 pub mod pcb;
 pub mod welcome;
 pub mod workbench;

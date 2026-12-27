@@ -18,6 +18,7 @@ cw-pcb = { path = "../cw-pcb" }
 cw-sim = { path = "../cw-sim" }
 cw-thermal = { path = "../cw-thermal" }
 cw-netlist = { path = "../cw-netlist" }
+cw-parts = { path = "../cw-parts" }
 serde_json = "1"
 uuid = "1"
 

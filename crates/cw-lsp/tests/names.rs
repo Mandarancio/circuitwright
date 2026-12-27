@@ -213,7 +213,7 @@ fn each_block_has_its_own_words() {
 fn nothing_comes_in_comments_strings_and_numbers() {
     let at = |code: &str| labels(&[("main.ecl", code)]);
     assert_eq!(at("R1 = 1k  # a|\n"), [""; 0]);
-    assert_eq!(at("R1 = 1k pkg=\"R|\n"), [""; 0]);
+    assert_eq!(at("R1 = 1k mpn=\"R|\n"), [""; 0]);
     assert_eq!(at("R1 = 1|\n"), [""; 0]);
     let files = [("main.ecl", "import \"|\n"), ("lib/f.ecl", ""), ("d.lib", ""), ("notes.txt", "")];
     assert_eq!(labels(&files), ["d.lib", "lib/f.ecl"]);
@@ -405,4 +405,87 @@ fn the_cursor_in_a_circuit_is_on_all_its_uses() {
     assert_eq!(all("circuit low", "circuit l|ow"), ["F1_C1", "F1_R1", "F2_C1", "F2_R1"]);
     assert_eq!(all("F2.b --", "F2.|b --"), all("F2.b -- R9", "F2.b -|- R9"));
     assert_eq!(all(" output b", " output |b").len(), 2);
+}
+
+// ---------------------------------------------------------------- libraries
+
+/// Whether KiCad's libraries are here, without which there is none to know.
+fn libraries() -> bool {
+    cw_kicad::installed::symbol("Timer:NE555P").is_ok()
+}
+
+#[test]
+fn library_parts_are_offered_after_an_equals_sign() {
+    if !libraries() {
+        return;
+    }
+    let of = |code: &str| labels(&[("main.ecl", code)]);
+    assert_eq!(of("U1 = \"ne555p|")[0], "Timer:NE555P");
+    assert_eq!(of("U1 = \"Timer:NE555|\"\nR1 = 1k\n")[0], "Timer:NE555D");
+    assert_eq!(of("U1 = \"timer:ne555p|")[0], "Timer:NE555P");
+    // What it is, not only what it is called.
+    assert!(of("U1 = \"dual timer|").iter().any(|label| label.contains("556")));
+    // Without the quotes they come after what the design has.
+    let plain = of("U1 = ne555|");
+    assert!(plain.contains(&"\"Timer:NE555P\"".to_string()), "{plain:?}");
+    assert!(of("U1 = |").iter().all(|label| !label.starts_with('"')), "not all there is");
+    assert_eq!(of("part t {\n    symbol \"NE555P|")[0], "Timer:NE555P");
+    // Text is no part.
+    assert!(of("test \"ne555|").is_empty());
+}
+
+#[test]
+fn footprints_are_offered_and_those_that_fit_come_first() {
+    if !libraries() {
+        return;
+    }
+    let of = |code: &str| labels(&[("main.ecl", code)]);
+    assert_eq!(of("U1 = \"Timer:NE555P\" pkg=\"|\"")[0], "Package_DIP:DIP-8_W7.62mm");
+    let resistors = of("R1 = resistor 10k pkg=\"|\"");
+    assert!(resistors.len() > 10 && resistors.iter().all(|label| label.contains(":R_")), "{resistors:?}");
+    assert_eq!(of("part t {\n    pins 1 A, 2 B\n    footprint \"soic-8|")[0], "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm");
+}
+
+#[test]
+fn the_pins_of_a_library_part_are_known() {
+    if !libraries() {
+        return;
+    }
+    let pins = labels(&[("main.ecl", "U1 = \"Timer:NE555P\"\nU1.|")]);
+    assert!(pins.contains(&"TRIG".to_string()) && pins.contains(&"VCC".to_string()), "{pins:?}");
+    let own = "part timer {\n    symbol \"Timer:NE555P\"\n}\nU1 = timer\nU1.|";
+    assert_eq!(labels(&[("main.ecl", own)]), pins);
+    let code = "part timer { symbol \"Timer:NE555P\" }\nU1 = timer\nU1.TR|IG -- GND\n";
+    assert!(hover(&[("main.ecl", code)]).starts_with("Pin 2 `TRIG` of `U1`"));
+    // One of the names of a pin with several, without quotes.
+    let pins = labels(&[("main.ecl", "U1 = \"RF_Module:ESP32-WROOM-32E\"\nU1.|")]);
+    assert!(pins.contains(&"TXD0".to_string()), "{pins:?}");
+}
+
+#[test]
+fn a_library_name_tells_what_it_is() {
+    if !libraries() {
+        return;
+    }
+    let text = hover(&[("main.ecl", "U1 = \"Timer:NE5|55P\"\n")]);
+    for part in ["Timer:NE555P", "555 compatible", "TRIG", "DIP-8_W7.62mm", "](http"] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    let text = hover(&[("main.ecl", "R1 = resistor 1k pkg=\"Resistor_SMD:R_06|03_1608Metric\"\n")]);
+    assert!(text.contains("2 pads") && text.contains("Resistor SMD 0603"), "{text}");
+    assert_eq!(hover(&[("main.ecl", "test \"a:|b\" { }\n")]), "none");
+}
+
+#[test]
+fn a_new_part_gets_a_free_name_and_a_line_among_the_others() {
+    let files = Files::new(&[("main.ecl", "|VCC = 5V\nR1 = 1k  # one\nU1 = \"Timer:NE555P\"\n\nVCC -- R1 -- GND\n")]);
+    let project = files.0.open();
+    assert_eq!(project.free_name("U"), "U2");
+    assert_eq!(project.free_name("R"), "R2");
+    assert_eq!(project.free_name("SW"), "SW1");
+    let text = std::fs::read_to_string(&files.1).unwrap();
+    assert_eq!(&text[project.room_for_part(0)..], "\nVCC -- R1 -- GND\n");
+    // Without parts it is before what connects them, or at the end.
+    let files = Files::new(&[("main.ecl", "|VCC = 5V")]);
+    assert_eq!(files.0.open().room_for_part(0), 8);
 }

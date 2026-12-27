@@ -12,9 +12,11 @@ use super::helper::Helper;
 use super::icons::{self, Icon};
 use super::keys::Keys;
 use super::modes::Modes;
+use super::shelf::{self, Look};
 use crate::assistant::Assistant;
 use crate::layout::View;
 use crate::nav::{Click, Nav};
+use crate::parts::Shelf;
 use crate::shell::Shell;
 use crate::workbench::{FileEntry, Workbench, file_name};
 use crate::{canvas, pcb, sim, theme};
@@ -29,6 +31,7 @@ pub struct AreaState {
     rats: bool,
     heat: bool,
     viewer: Viewer,
+    look: Look,
 }
 
 impl Default for AreaState {
@@ -40,6 +43,7 @@ impl Default for AreaState {
             rats: true,
             heat: true,
             viewer: Viewer::default(),
+            look: Look::default(),
         }
     }
 }
@@ -51,6 +55,7 @@ impl AreaState {
             View::Schematic => self.schematic.fit(),
             View::Pcb => self.pcb.fit(),
             View::View3d => self.viewer.fit(),
+            View::Parts => self.look.fit(),
             _ => {}
         }
     }
@@ -65,6 +70,7 @@ pub struct Context<'a> {
     pub modes: &'a mut Modes,
     pub keys: &'a Keys,
     pub assistant: &'a mut Assistant,
+    pub shelf: &'a mut Shelf,
     /// What the user asked for, done once the frame is drawn.
     pub commands: &'a mut Vec<Command>,
     /// The line of a file being named, when one is.
@@ -162,6 +168,7 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             }
         }
         View::Assistant => chat::controls(ui, context.assistant),
+        View::Parts => shelf::controls(ui, context.shelf),
         View::Problems | View::Sheet => {}
     }
 }
@@ -211,6 +218,7 @@ pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Contex
         View::Assistant => {
             chat::show(ui, context.assistant, context.workbench, context.highlighter);
         }
+        View::Parts => shelf::show(ui, context.shelf, &mut state.look, context.workbench),
         View::Plots | View::Thermal | View::Tests => results(ui, rect, view, context),
     }
 }

@@ -1,0 +1,17 @@
+[package]
+name = "cw-parts"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cw-kicad = { path = "../cw-kicad" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+cw-doc = { path = "../cw-doc" }
+cw-lang = { path = "../cw-lang" }
+cw-pcb = { path = "../cw-pcb" }
+uuid = { version = "1", features = ["v4"] }

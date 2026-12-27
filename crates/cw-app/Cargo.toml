@@ -17,6 +17,7 @@ egui_extras = { version = "0.32", features = ["syntect"] }
 syntect = "5.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 cw-kicad = { path = "../cw-kicad" }
+cw-parts = { path = "../cw-parts" }
 cw-pcb = { path = "../cw-pcb" }
 cw-view3d = { path = "../cw-view3d" }
 toml = "0.9"

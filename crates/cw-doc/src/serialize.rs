@@ -137,6 +137,13 @@ fn known(lib_id: &str) -> Option<String> {
     if lib_id.starts_with("elec-part:") {
         return None;
     }
+    // KiCad's own are written by name where they are at hand.
+    if !lib_id.starts_with("elec-seed:")
+        && crate::elaborate::kind_of(id).is_none()
+        && cw_kicad::installed::symbol(lib_id).is_ok()
+    {
+        return Some(format!("\"{lib_id}\""));
+    }
     let pins = id.strip_prefix("Conn_01x").and_then(|pins| pins.parse::<usize>().ok());
     match pins {
         Some(pins) if pins != 2 => Some(format!("connector {pins}")),
@@ -172,7 +179,11 @@ fn part_line(symbol: &SymbolInstance) -> String {
     let id = symbol.lib_id.rsplit(':').next().unwrap_or("R");
     let kind = known(&symbol.lib_id).unwrap_or_else(|| word(id));
     let mut line = format!("{} = {kind}", word(&reference));
-    if let Some(value) = prop(symbol, "Value").filter(|value| !value.is_empty() && *value != kind) {
+    if let Some(value) = prop(symbol, "Value").filter(|value| {
+        // The name of a library symbol is its value.
+        let named = kind.trim_matches('"').split_once(':').map_or("", |kind| kind.1);
+        !value.is_empty() && *value != kind && *value != named
+    }) {
         line.push_str(&format!(" {}", quoted(&value)));
     }
     for property in symbol

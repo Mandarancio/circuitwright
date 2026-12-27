@@ -9,6 +9,7 @@ mod code;
 mod error;
 mod fmt;
 mod netlist;
+mod part;
 mod project;
 mod symbol;
 
@@ -20,6 +21,7 @@ use serde_json::{Value, json};
 
 use apply::ChangeSetSource;
 use cw_build::export::Extras;
+use part::PartCommand;
 use project::BoardCommand;
 use symbol::SymbolCommand;
 
@@ -46,6 +48,18 @@ circuit code:
                                    files are not, and fail if there are any
   lsp                              serve an editor on stdin and stdout by the
                                    Language Server Protocol
+
+parts:
+  part search <words> [--footprints]
+                                   look in the libraries of KiCad, the user and
+                                   the project
+  part show <library:name>         its pins, data sheet and footprints
+  part online <words>              look among the parts of JLCPCB and LCSC; the
+                                   words are sent to jlcsearch.tscircuit.com
+  part import <file|https://…> [--mine]
+                                   copy KiCad symbols and footprints, or a .zip
+                                   of them, to the project's folder library, or
+                                   with --mine to the user's own
 
 either kind of project:
   netlist [--format json|sexpr]    the netlist: JSON nets and components, or
@@ -181,6 +195,8 @@ enum Command {
     Nets,
     /// The project's components as JSON.
     Components,
+    /// The catalogue; `--project` adds the project's own library.
+    Part(PartCommand),
     /// Lay out `.ecl` files, or only say which are not.
     Format {
         check: bool,
@@ -208,6 +224,7 @@ impl Command {
             Self::Netlist { .. } => "netlist",
             Self::Nets => "nets",
             Self::Components => "components",
+            Self::Part(command) => command.name(),
             Self::Format { .. } => "fmt",
         }
     }
@@ -265,6 +282,7 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
         Command::Netlist { format } => netlist::netlist(cwd, line.project.as_deref(), *format),
         Command::Nets => netlist::nets(cwd, line.project.as_deref()),
         Command::Components => netlist::components(cwd, line.project.as_deref()),
+        Command::Part(command) => part::run(cwd, project, command),
         Command::Format { check, files } => fmt::fmt(cwd, *check, files),
     };
     match result {
@@ -359,6 +377,7 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
         }
         ["nets"] => Ok(Command::Nets),
         ["components"] => Ok(Command::Components),
+        ["part", words @ ..] => PartCommand::parse(words).map(Command::Part),
         ["fmt", options @ ..] => {
             let check = options.contains(&"--check");
             let files = options.iter().filter(|option| **option != "--check");

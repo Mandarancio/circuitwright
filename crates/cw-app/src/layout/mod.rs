@@ -36,6 +36,8 @@ pub enum View {
     Thermal,
     Tests,
     Problems,
+    /// The catalogue of the libraries.
+    Parts,
     /// The talk with a language model.
     Assistant,
     /// The KiCad schematic editor.
@@ -44,7 +46,7 @@ pub enum View {
 
 impl View {
     /// Every view, as the view menu lists them.
-    pub const ALL: [View; 11] = [
+    pub const ALL: [View; 12] = [
         View::Editor,
         View::Schematic,
         View::Pcb,
@@ -53,6 +55,7 @@ impl View {
         View::Thermal,
         View::Tests,
         View::Problems,
+        View::Parts,
         View::Assistant,
         View::Files,
         View::Sheet,
@@ -69,6 +72,7 @@ impl View {
             View::Thermal => "Thermal",
             View::Tests => "Tests",
             View::Problems => "Problems",
+            View::Parts => "Parts",
             View::Assistant => "Assistant",
             View::Sheet => "KiCad Sheet",
         }
@@ -325,6 +329,15 @@ impl Layout {
                             split(Columns, 0.5, area(Pcb), area(View3d)),
                         ),
                     ),
+                ),
+            ),
+            workspace(
+                "Parts",
+                split(
+                    Columns,
+                    0.64,
+                    area(Parts),
+                    split(Rows, 0.6, area(Schematic), area(Editor)),
                 ),
             ),
             workspace(

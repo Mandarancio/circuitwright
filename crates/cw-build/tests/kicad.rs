@@ -51,6 +51,29 @@ fn kicad_reads_small_designs() {
     code_agrees("part", "part ne { left 1 A, 2 B }\nU1 = ne\nU1.A -- out -- U1.B\n");
 }
 
+/// Symbols right from KiCad's libraries: with several units, with pins at one
+/// point, with bars over names and with pins off the grid.
+#[test]
+fn kicad_reads_parts_of_its_libraries() {
+    if cw_kicad::installed::symbol("Timer:NE555P").is_err() {
+        return;
+    }
+    code_agrees(
+        "timer",
+        "VCC = 5V\nU1 = \"Timer:NE555P\"\nR1 = 1k\nR2 = 10k\nC1 = 1uF\nVCC -- (U1.VCC, U1.RST)\nU1.GND -- GND\n\
+         VCC -- R1 -- U1.DISCH -- R2 -- cap -- C1 -- GND\ncap -- (U1.THRES, U1.TRIG)\nU1.OUT -- out\n",
+    );
+    code_agrees(
+        "units",
+        "VCC = 5V\nU1 = \"Amplifier_Operational:LM358\"\nR1 = 1k\nVCC -- U1.8\nU1.4 -- GND\nU1.1 -- U1.2\n\
+         in -- U1.3\nU1.7 -- R1 -- U1.6\nU1.5 -- in\n",
+    );
+    code_agrees(
+        "stacked",
+        "VCC = 3.3V\nU1 = \"RF_Module:ESP32-WROOM-32E\"\nR1 = 10k\nVCC -- U1.VDD\nU1.GND -- GND\nVCC -- R1 -- U1.EN\n",
+    );
+}
+
 #[test]
 fn kicad_reads_the_examples() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");

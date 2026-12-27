@@ -47,6 +47,7 @@ impl Design {
     /// [`Design::open`] without the board's tracks, which take time.
     pub fn open_unrouted(entry: &Path) -> Self {
         let root = entry.parent().unwrap_or(Path::new("."));
+        cw_kicad::installed::use_project(root);
         let files = project::resolve_with(entry, root, &|_| None);
         let (lowered, problems) = cw_doc::lower_project(&files);
         Self { files, lowered, problems }

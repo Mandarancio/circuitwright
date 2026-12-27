@@ -9,6 +9,7 @@ use cw_lang::ast::is_model_file;
 use cw_lang::lexer::{Token, lex};
 
 use crate::index::{Kind, Made, SHEET};
+use crate::library;
 use crate::project::{Project, clean, same_file};
 
 /// What a completion is.
@@ -20,6 +21,9 @@ pub enum Sort {
     Keyword,
     Property,
     File,
+    /// A symbol or a footprint of a library. These are found by more than
+    /// how they are called, so what is typed may not be in the label.
+    Library,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +70,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("part", "top", "pins at the top"),
     ("part", "bottom", "pins at the bottom"),
     ("part", "pins", "pins anywhere: `pins 1 OUT, 2 IN`"),
+    ("part", "symbol", "a library's drawing and pins: `symbol \"Timer:NE555P\"`"),
     ("part", "footprint", "KiCad's name of it: `footprint \"Package_DIP:DIP-8_W7.62mm\"`"),
     ("part", "model", "how it is simulated: `model \"lm358.lib\" LM358 (3, 2, 8, 4, 1)`"),
     ("on board", "at", "the position, in mm: `at 10, 5`"),
@@ -127,8 +132,14 @@ impl Project {
             let quote = line_start + open.span.start + 1;
             let import = matches!(line_tokens.first(), Some(Token::Ident { name, .. }) if name == "import")
                 || matches!(line_tokens.first(), Some(Token::Ident { name, .. }) if name == "model");
-            let found = if import { self.importable(file) } else { Vec::new() };
-            return (quote, found);
+            if import {
+                return (quote, self.importable(file));
+            }
+            let line = &text[line_start..quote - 1];
+            let found = library::quoted(line).map(|kind| {
+                library::completions(kind, text.get(quote..offset).unwrap_or_default(), line)
+            });
+            return (quote, found.unwrap_or_default());
         }
         if in_comment(&before[line_start..]) {
             return (start, Vec::new());
@@ -146,9 +157,18 @@ impl Project {
         let mut found = self.fitting(blocks.last(), line, before, scope);
         // The word itself is a name as well, for being there.
         let typed = &text[start..offset];
+        if matches!(line, [Token::Ident { name, .. }, Token::Eq] if name != "param")
+            && blocks.last().is_none_or(|block| block.word == "circuit")
+        {
+            found.extend(library::named(typed));
+        }
         let own = |c: &Completion| c.label == typed && matches!(c.sort, Sort::Name(Kind::Net));
         found.retain(|completion| !own(completion));
-        found.sort_by_key(|c| (rank(c.sort), c.label.to_lowercase()));
+        // Those of a library are in the order they fit already.
+        found.sort_by_cached_key(|c| match c.sort {
+            Sort::Library => (rank(c.sort), String::new()),
+            sort => (rank(sort), c.label.to_lowercase()),
+        });
         found.dedup_by(|a, b| a.label == b.label);
         (start, found)
     }
@@ -368,12 +388,16 @@ impl Project {
                 return things.map(|(name, symbol)| self.called(name, *symbol)).collect();
             }
             let pins = self.index.pins(owner).unwrap_or_default();
-            let plain = |name: &str| !name.is_empty() && name.chars().all(is_letter);
+            let plain = |name: &&str| !name.is_empty() && name.chars().all(is_letter);
             return pins
                 .into_iter()
-                .map(|(number, name)| match plain(&name) && name != number {
-                    true => (name, format!("pin {number}")),
-                    false => (number, if name == "~" { "pin".into() } else { format!("pin {name}") }),
+                // Of `TXD0/IO1` either name does.
+                .map(|(number, name)| match name.split('/').find(plain).map(str::to_string) {
+                    Some(one) if one != number => {
+                        let all = if one == name { String::new() } else { format!(", {name}") };
+                        (one, format!("pin {number}{all}"))
+                    }
+                    _ => (number, if name == "~" { "pin".into() } else { format!("pin {name}") }),
                 })
                 .map(|(label, detail)| Completion { label, sort: Sort::Name(Kind::Pin), detail })
                 .collect();
@@ -459,6 +483,7 @@ fn rank(sort: Sort) -> u8 {
         Sort::Builtin => 3,
         Sort::Keyword => 4,
         Sort::File => 5,
+        Sort::Library => 6,
     }
 }
 

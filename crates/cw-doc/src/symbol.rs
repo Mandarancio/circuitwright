@@ -97,9 +97,53 @@ pub(crate) fn connector(lib_id: &str, count: usize) -> LibSymbol {
     symbol
 }
 
-/// Half the width and the height of the box of a symbol made here, in
-/// cells; `None` for the small ones of the library, which are not filled.
+/// Whether a symbol is from a library, neither made here nor one of the
+/// language's own.
+pub(crate) fn from_library(symbol: &LibSymbol) -> bool {
+    !symbol.lib_id.starts_with("elec-")
+}
+
+/// A symbol whose pins are off the grid, drawn as a box with the same pins.
+pub(crate) fn redrawn(symbol: &LibSymbol) -> LibSymbol {
+    let pins = symbol.pins.iter().map(|pin| {
+        let side = match (pin.at.rotation.0.round() as i64).rem_euclid(360) {
+            0 => Side::Left,
+            180 => Side::Right,
+            270 => Side::Top,
+            _ => Side::Bottom,
+        };
+        (pin.number.clone(), pin.name.clone(), side)
+    });
+    boxed(&symbol.lib_id, &pins.collect::<Vec<_>>())
+}
+
+/// The numbers of the pins that are at the same point, for each such point.
+pub(crate) fn stacks(symbol: &LibSymbol) -> Vec<Vec<String>> {
+    let mut places: Vec<((i64, i64), Vec<String>)> = Vec::new();
+    for pin in &symbol.pins {
+        let key = |v: f64| (v * 1000.0).round() as i64;
+        let at = (key(pin.at.position.x.0), key(pin.at.position.y.0));
+        match places.iter_mut().find(|place| place.0 == at) {
+            Some(place) => place.1.push(pin.number.clone()),
+            None => places.push((at, vec![pin.number.clone()])),
+        }
+    }
+    places.into_iter().map(|place| place.1).filter(|pins| pins.len() > 1).collect()
+}
+
+/// Half the width and the height of the box of a symbol made here or of a
+/// library, in cells; `None` for the small ones of the language, which are
+/// not filled.
 pub(crate) fn box_of(symbol: &LibSymbol) -> Option<(i32, i32)> {
+    if from_library(symbol) {
+        let (min, max) = cw_kicad::installed::extent(symbol)?;
+        // The ends of the pins are outside.
+        let half = |axis: usize| {
+            let far = min[axis].abs().max(max[axis].abs());
+            ((far / GRID).ceil() as i32 - 2).max(1)
+        };
+        return Some((half(0), half(1)));
+    }
     let Graphic { shape: Shape::Rectangle { end, .. }, fill: Fill::Background, .. } =
         symbol.graphics.first()?
     else {
@@ -111,7 +155,7 @@ pub(crate) fn box_of(symbol: &LibSymbol) -> Option<(i32, i32)> {
 
 /// Whether the pins of a symbol are to its left and right, as a diode's.
 pub(crate) fn lies(symbol: &LibSymbol) -> bool {
-    box_of(symbol).is_none()
+    (box_of(symbol).is_none() || from_library(symbol))
         && symbol.pins.len() == 2
         && symbol.pins.iter().all(|pin| pin.at.position.y.0 == 0.0 && pin.at.position.x.0 != 0.0)
 }

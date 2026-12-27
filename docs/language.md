@@ -31,9 +31,27 @@ too. `connector 4` has four pins; without a number it has two.
 Values are written as engineers write them: `10k`, `4k7`, `2R2`, `1M`, `100nF`,
 `10µH`, `1e-6`, `5%`. A capital `M` is mega and a small `m` is milli.
 
+## Parts of the libraries
+
+Any symbol of KiCad's libraries is a part, by its name in quotes:
+
+```ecl
+VCC = 5V
+U1 = "Timer:NE555P"
+U2 = "Amplifier_Operational:LM358" pkg="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
+Y1 = "Device:Crystal" 16MHz
+
+VCC -- (U1.VCC, U1.RST, U2.8)
+(U1.GND, U2.4) -- GND
+```
+
+It has the pins, the drawing and the usual footprint of the library. A pin with
+several names, `TXD0/IO1`, goes by any of them. The libraries must be installed;
+those in the project's folder `library/` and the user's own are found too.
+
 ## Your own parts
 
-A part the language does not know is defined by its pins:
+A part no library has is defined by its pins:
 
 ```ecl
 part ne555 {
@@ -53,6 +71,15 @@ are on the symbol. `pins 1 OUT, 2 IN, …` leaves that open: the pins then go do
 the left and up the right, as on a chip. A name with other characters than
 letters, digits and `_` goes in quotes, `3 "IN+"`, and its pin is used by number.
 Pins of the same name are reached together: `U1.GND` is all of them.
+
+In place of its pins a part can name a library's symbol:
+
+```ecl
+part timer {
+    symbol "Timer:NE555P"
+    footprint "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
+}
+```
 
 A `footprint` is one of KiCad's libraries, which must be installed. Without one
 the board shows simple pads. A single part may have another, as in

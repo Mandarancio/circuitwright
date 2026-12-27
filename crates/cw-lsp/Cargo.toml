@@ -5,8 +5,10 @@ edition.workspace = true
 
 [dependencies]
 cw-doc = { path = "../cw-doc" }
+cw-kicad = { path = "../cw-kicad" }
 cw-lang = { path = "../cw-lang" }
 cw-netlist = { path = "../cw-netlist" }
+cw-parts = { path = "../cw-parts" }
 cw-thermal = { path = "../cw-thermal" }
 lsp-server = "0.10"
 # The last with paths in its `Url`.

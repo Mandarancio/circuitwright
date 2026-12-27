@@ -60,6 +60,8 @@ pub(crate) enum Made {
     Param(ParamValue, usize),
     /// The kind's pins: number, name and symbol.
     Pins(Vec<(String, String, usize)>),
+    /// The kind is a symbol of a library.
+    Library(String),
 }
 
 #[derive(Debug, Clone)]
@@ -279,6 +281,7 @@ impl Index {
                 Made::Pins(pins) => {
                     Some(pins.iter().map(|pin| (pin.0.clone(), pin.1.clone())).collect())
                 }
+                Made::Library(id) => cw_doc::kind_pins(id, None),
                 _ => None,
             },
             _ => None,
@@ -473,7 +476,10 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        self.index.symbols[symbol].made = Made::Pins(pins);
+        self.index.symbols[symbol].made = match &part.symbol {
+            Some((id, _)) => Made::Library(id.clone()),
+            None => Made::Pins(pins),
+        };
     }
 
     /// The part, supply or instance an assignment makes.

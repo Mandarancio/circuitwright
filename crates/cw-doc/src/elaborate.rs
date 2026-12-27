@@ -222,6 +222,9 @@ impl<'a> Elaborator<'a> {
                 }
             }
         }
+        for part in 0..this.parts.len() {
+            this.join_stacked(part);
+        }
         this.check();
         Ok(this)
     }
@@ -301,6 +304,19 @@ impl<'a> Elaborator<'a> {
 
     /// Draws a kind of part.
     fn chip(&mut self, part: &PartDef, scope: usize) -> Result<Chip> {
+        if let Some((id, span)) = &part.symbol {
+            if let Some(pin) = part.pins.first() {
+                return fail(pin.span, "the symbol has its own pins: leave these out");
+            }
+            let chip = self.library_chip(id, *span)?;
+            return Ok(Chip {
+                name: Some(part.name.name.clone()),
+                footprint: part.footprint.clone().or(chip.footprint),
+                model: part.model.clone(),
+                scope: Some(scope),
+                ..chip
+            });
+        }
         if part.pins.is_empty() {
             return fail(part.name.span, format!("the part `{}` has no pins", part.name.name));
         }
@@ -344,6 +360,31 @@ impl<'a> Elaborator<'a> {
         };
         self.with_symbol(symbol);
         Ok(chip)
+    }
+
+    /// A part as a library has it: `Timer:NE555P`.
+    fn library_chip(&mut self, id: &str, span: Span) -> Result<Chip> {
+        let found = cw_kicad::installed::symbol(id)
+            .map_err(|why| LowerError { span, message: why })?;
+        if found.info.power || found.symbol.pins.is_empty() {
+            let message = match found.info.power {
+                true => "is the sign of a supply, which is written `VCC = 5V`",
+                false => "has no pins to connect",
+            };
+            return fail(span, format!("`{id}` {message}"));
+        }
+        let mut symbol = found.symbol;
+        if !cw_kicad::installed::on_grid(&symbol) {
+            symbol = symbol::redrawn(&symbol);
+        }
+        self.with_symbol(symbol);
+        Ok(Chip {
+            name: id.split_once(':').map(|(_, name)| name.to_string()),
+            symbol: id.to_string(),
+            footprint: Some(found.info.footprint).filter(|footprint| footprint.contains(':')),
+            model: None,
+            scope: None,
+        })
     }
 
     fn with_symbol(&mut self, symbol: LibSymbol) {
@@ -469,7 +510,10 @@ impl<'a> Elaborator<'a> {
                     };
                     return self.supply(name, &name.name, Some(volts), assign.span, scope);
                 }
-                let chip = self.chip_named(&kind.name, scope);
+                let chip = match kind.name.contains(':') {
+                    true => Some(self.library_chip(&kind.name, kind.span)?),
+                    false => self.chip_named(&kind.name, scope),
+                };
                 let seeded = || Some(Chip::seeded(symbol_of(&kind.name)?));
                 let Some(mut chip) = chip.or_else(seeded) else {
                     return self.unknown_kind(kind, scope);
@@ -669,6 +713,23 @@ impl<'a> Elaborator<'a> {
             span: assign.span,
         });
         Ok(())
+    }
+
+    /// Library symbols put pins that belong together, such as several `GND`,
+    /// at one point of the sheet: to use one of them is to use them all.
+    fn join_stacked(&mut self, part: usize) {
+        let id = &self.parts[part].symbol;
+        let Some(lib) = self.library.iter().find(|lib| lib.lib_id == *id) else { return };
+        for stack in symbol::stacks(lib) {
+            if !stack.iter().any(|pin| self.pins.contains_key(&(part, pin.clone()))) {
+                continue;
+            }
+            let first = self.pin(part, &stack[0]);
+            for other in &stack[1..] {
+                let other = self.pin(part, other);
+                self.join(first, other);
+            }
+        }
     }
 
     // ------------------------------------------------------------ models
@@ -1118,7 +1179,7 @@ impl<'a> Elaborator<'a> {
         let id = &self.parts[part].symbol;
         let symbol = self.library.iter().find(|symbol| symbol.lib_id == *id);
         let pins = symbol.iter().flat_map(|symbol| &symbol.pins);
-        let mut pins: Vec<_> = pins.map(|pin| (pin.number.clone(), pin.name.clone())).collect();
+        let mut pins: Vec<_> = pins.map(|pin| (pin.number.clone(), plain_name(&pin.name))).collect();
         pins.sort_by_cached_key(|pin| symbol::number_key(&pin.0));
         pins
     }
@@ -1506,9 +1567,24 @@ pub fn kinds() -> impl Iterator<Item = &'static str> {
     (0..KINDS.len()).filter(move |index| first(*index)).map(|index| KINDS[index].0)
 }
 
-/// The numbers and names of the pins of a kind the language has; `count` is
-/// that of `connector 4`.
+/// A pin's name without KiCad's sign for a line above it: `~{RESET}`.
+fn plain_name(name: &str) -> String {
+    match name.contains("~{") {
+        true => name.replace("~{", "").replace('}', ""),
+        false => name.to_string(),
+    }
+}
+
+/// The numbers and names of the pins of a kind the language has, or of a
+/// library symbol, `Timer:NE555P`; `count` is that of `connector 4`.
 pub fn kind_pins(kind: &str, count: Option<usize>) -> Option<Vec<(String, String)>> {
+    if kind.contains(':') {
+        let found = cw_kicad::installed::symbol(kind).ok()?;
+        let pins = found.symbol.pins.iter();
+        let mut pins: Vec<_> = pins.map(|pin| (pin.number.clone(), plain_name(&pin.name))).collect();
+        pins.sort_by_cached_key(|pin| symbol::number_key(&pin.0));
+        return Some(pins);
+    }
     let id = symbol_of(kind)?;
     if let (CONNECTOR, Some(count)) = (id.as_str(), count) {
         return Some((1..=count.min(200)).map(|n| (n.to_string(), n.to_string())).collect());
@@ -1541,7 +1617,13 @@ pub fn pin_called(pins: &[(String, String)], name: &str) -> Vec<usize> {
         same.collect::<Vec<_>>()
     };
     let found = called(name);
-    if found.is_empty() { called(short) } else { found }
+    let found = if found.is_empty() { called(short) } else { found };
+    if !found.is_empty() {
+        return found;
+    }
+    // One of the names of a pin with several: `TXD0/IO1`.
+    let among = |pin: &usize| pins[*pin].1.split('/').any(|part| part.eq_ignore_ascii_case(name));
+    (0..pins.len()).filter(among).take(1).collect()
 }
 
 /// The word for the parts drawn as `symbol`.

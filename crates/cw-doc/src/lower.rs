@@ -239,10 +239,15 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
 /// The parts and the nets, before the sheet is laid out.
 fn draw(circuit: &Elaborator) -> Schematic {
     let mut schematic = Schematic::new("circuitwright");
+    // So far apart that no pin is where another part is.
+    let reach = circuit.library.iter().filter_map(cw_kicad::installed::extent);
+    let reach = reach.flat_map(|(min, max)| [min[0], min[1], max[0], max[1]]);
+    let reach = reach.fold(0.0, |most: f64, at| most.max(at.abs()));
+    let apart = |least: f64| least.max(((2.0 * reach) / 25.4).ceil() * 25.4 + 25.4);
     let place = |index: usize| Placement {
         position: Point {
-            x: Millimetres(12.7 + STEP * (index % 4) as f64),
-            y: Millimetres(12.7 + ROW * index as f64),
+            x: Millimetres(12.7 + apart(STEP) * (index % 4) as f64),
+            y: Millimetres(12.7 + apart(ROW) * index as f64),
         },
         rotation: Degrees(0.0),
         mirror: None,
@@ -304,6 +309,9 @@ fn draw(circuit: &Elaborator) -> Schematic {
                 End::Rail(rail) => Some(rails[*rail].at.position),
             })
             .collect();
+        let mut ends = ends;
+        // Pins at one point need no wire.
+        ends.dedup();
         // The names of a supplied net are second to its supply's.
         let rail = net.ends.iter().find_map(|end| match end {
             End::Rail(rail) => Some(&circuit.rails[*rail].net),

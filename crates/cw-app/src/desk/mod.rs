@@ -18,6 +18,7 @@ mod editor;
 mod helper;
 mod modes;
 mod rich;
+mod shelf;
 mod icons;
 mod keys;
 mod preferences;
@@ -47,6 +48,7 @@ use crate::key::Key;
 use crate::layout::{AreaId, Axis, Files, Layout, Placed, Side, View};
 use crate::palette::fuzzy_score;
 use crate::settings::Settings;
+use crate::parts::{Import, Making, Shelf};
 use crate::shell::Shell;
 use crate::theme;
 use crate::workbench::{Workbench, file_name};
@@ -116,6 +118,9 @@ pub struct Desk {
     keys: Keys,
     preferences: Option<Preferences>,
     assistant: Assistant,
+    shelf: Shelf,
+    /// How the dialogs of the catalogue show a part.
+    look: shelf::Look,
     highlighter: Highlighter,
     helper: Helper,
     modes: modes::Modes,
@@ -180,6 +185,8 @@ impl Desk {
         Self {
             workbench,
             assistant: Assistant::new(files.user.with_file_name(assistant::FILE)),
+            shelf: Shelf::default(),
+            look: shelf::Look::default(),
             stored: layout.clone(),
             layout,
             shell,
@@ -223,6 +230,7 @@ impl Desk {
         egui::CentralPanel::default().frame(ground).show(ctx, |ui| self.areas(ui, &mut commands));
         self.palette(ctx, &mut commands);
         self.helper.dialogs(ctx, &mut self.workbench);
+        shelf::dialogs(ctx, &mut self.shelf, &mut self.look, &mut self.workbench);
         if let Some(mut preferences) = self.preferences.take()
             && preferences.ui(ctx, &mut self.settings, &mut self.keys)
         {
@@ -253,6 +261,16 @@ impl Desk {
             }
 
         let mut next = None;
+        let shelf = self.shows(View::Parts);
+        if shelf || self.shelf.making.is_some() || self.shelf.import.is_some() {
+            let files = shelf::dropped_files(ctx);
+            if !files.is_empty() {
+                self.shelf.bring(files, &self.workbench);
+            }
+            if self.shelf.poll(&mut self.workbench) {
+                next = Some(Duration::from_millis(40));
+            }
+        }
         if self.workbench.sim.poll() {
             next = Some(Duration::from_millis(30));
         }
@@ -320,7 +338,11 @@ impl Desk {
     /// The commands whose keys were pressed. The rest of the keys go to the
     /// KiCad sheet when it is the active area.
     fn keys(&mut self, ctx: &egui::Context) -> Vec<Command> {
-        let dialog = self.palette.is_some() || self.preferences.is_some() || self.helper.is_open();
+        let shelf = self.shelf.large || self.shelf.making.is_some() || self.shelf.import.is_some();
+        let dialog = self.palette.is_some()
+            || self.preferences.is_some()
+            || self.helper.is_open()
+            || shelf;
         if dialog || self.asking() || self.covered {
             return Vec::new();
         }
@@ -388,7 +410,12 @@ impl Desk {
                 let shown = self.layout.areas().into_iter().find(|area| area.1 == view);
                 self.active = shown.map(|area| area.0).or(self.active);
                 self.assistant.focus |= view == View::Assistant;
+                self.shelf.focus |= view == View::Parts;
             }
+            Command::NewPart => {
+                self.shelf.making = Some(Making::fresh());
+            }
+            Command::ImportParts => self.shelf.import = Some(Import::default()),
             Command::Fit => {
                 if let Some((id, view)) = area.and_then(|id| Some((id, self.layout.view(id)?))) {
                     self.states.entry(id).or_default().fit(view);
@@ -623,6 +650,11 @@ impl Desk {
             ui.separator();
             items(ui, &self.keys, &[Complete, Rename, Format], commands);
         });
+        ui.menu_button("Parts", |ui| {
+            items(ui, &self.keys, &[Show(View::Parts)], commands);
+            ui.separator();
+            items(ui, &self.keys, &[NewPart, ImportParts], commands);
+        });
         ui.menu_button("View", |ui| {
             let views: Vec<Command> = self.views().map(Show).collect();
             items(ui, &self.keys, &views, commands);
@@ -774,6 +806,9 @@ impl Desk {
             self.area(ui, id, view, rect, commands);
         }
         self.dragging(ui);
+        if let Some(pick) = shelf::dropping(ui, &self.placed.areas) {
+            self.shelf.put(pick, &mut self.workbench);
+        }
         // Forget the areas that are gone, in every workspace.
         if self.states.len() > 64 {
             let alive: std::collections::HashSet<AreaId> = self
@@ -893,6 +928,7 @@ impl Desk {
             modes: &mut self.modes,
             keys: &self.keys,
             assistant: &mut self.assistant,
+            shelf: &mut self.shelf,
             commands,
             new_file: &mut self.new_file,
         };

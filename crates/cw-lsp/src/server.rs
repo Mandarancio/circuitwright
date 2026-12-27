@@ -10,7 +10,7 @@ use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response
 use lsp_types::notification::{self, Notification as _};
 use lsp_types::request::{self, Request as _};
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionOptions, CompletionParams, CompletionResponse,
+    CompletionItem, CompletionItemKind, CompletionList, CompletionOptions, CompletionParams, CompletionResponse,
     CompletionTextEdit, Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentFormattingParams,
     DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams, DocumentSymbol,
@@ -292,6 +292,10 @@ impl Server {
         let text = project.text(file);
         let (start, found) = project.complete(file, text, offset);
         let place = range(text, start, offset);
+        // Editors look for what is typed in the label. The parts of a library
+        // are found by other words too, and there are more than are sent.
+        let library = found.iter().any(|completion| completion.sort == Sort::Library);
+        let typed = text[start..offset].to_string();
         let items = found.into_iter().enumerate().map(|(index, completion)| CompletionItem {
             kind: Some(match completion.sort {
                 Sort::Name(kind) => completion_kind(kind),
@@ -299,8 +303,10 @@ impl Server {
                 Sort::Keyword => CompletionItemKind::KEYWORD,
                 Sort::Property => CompletionItemKind::PROPERTY,
                 Sort::File => CompletionItemKind::FILE,
+                Sort::Library => CompletionItemKind::MODULE,
             }),
             detail: Some(completion.detail).filter(|detail| !detail.is_empty()),
+            filter_text: (completion.sort == Sort::Library).then(|| typed.clone()),
             // In the order they are here, not by the alphabet.
             sort_text: Some(format!("{index:04}")),
             text_edit: Some(CompletionTextEdit::Edit(TextEdit {
@@ -310,7 +316,11 @@ impl Server {
             label: completion.label,
             ..CompletionItem::default()
         });
-        json!(CompletionResponse::Array(items.collect()))
+        let items: Vec<CompletionItem> = items.collect();
+        match library {
+            true => json!(CompletionResponse::List(CompletionList { is_incomplete: true, items })),
+            false => json!(CompletionResponse::Array(items)),
+        }
     }
 
     fn hover(&mut self, params: HoverParams) -> Value {

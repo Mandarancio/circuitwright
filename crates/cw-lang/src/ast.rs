@@ -343,6 +343,8 @@ pub enum PinDirection {
 pub struct PartDef {
     pub name: Ident,
     pub pins: Vec<PartPin>,
+    /// The library symbol it is, in place of pins: `Timer:NE555P`.
+    pub symbol: Option<(String, Span)>,
     /// KiCad's name of its footprint, `Package_DIP:DIP-8_W7.62mm`.
     pub footprint: Option<String>,
     pub model: Option<ModelRef>,

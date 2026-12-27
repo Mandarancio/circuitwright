@@ -42,6 +42,7 @@ impl Project {
     /// Reads the design that begins with `entry`; see
     /// [`project::resolve_with`].
     pub fn open(entry: &Path, root: &Path, unsaved: &dyn Fn(&Path) -> Option<String>) -> Self {
+        cw_kicad::installed::use_project(root);
         Self::new(project::resolve_with(entry, root, unsaved))
     }
 

@@ -21,6 +21,10 @@ use crate::sch::{
 };
 use crate::sexpr::Sexp;
 
+/// How far a pin's name is from the end of the pin when a file does not say:
+/// 20 mil.
+const PIN_NAME_OFFSET: f64 = 0.508;
+
 /// Parses the entry `(symbol "<lib_id>" ...)` of a `.kicad_sym` file into a
 /// [`LibSymbol`].
 ///
@@ -55,9 +59,9 @@ pub fn parse(entry: &[Sexp]) -> Option<LibSymbol> {
                 .iter()
                 .find(|node| head(node) == Some("offset"))
                 .map(|node| pub_number(items(node), 1).unwrap_or(0.0))
-                .unwrap_or(0.0)
+                .unwrap_or(PIN_NAME_OFFSET)
         })
-        .unwrap_or(0.0);
+        .unwrap_or(PIN_NAME_OFFSET);
     Some(LibSymbol {
         lib_id,
         power,
@@ -277,6 +281,8 @@ mod hidden_tests {
             let parsed = crate::sexpr::parse(&format!("(symbol \"R\" {form})")).unwrap();
             let symbol = super::parse(crate::sch::items(&parsed[0])).unwrap();
             assert_eq!(symbol.pin_names, shown, "{form}");
+            let offset = if form.contains("offset 0") { 0.0 } else { 0.508 };
+            assert_eq!(symbol.pin_name_offset.0, offset, "{form}");
         }
     }
 }

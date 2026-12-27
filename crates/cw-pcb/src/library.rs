@@ -1,56 +1,61 @@
-//! KiCad's footprint libraries, where they are installed.
+//! The footprints of the libraries on this computer: see
+//! [`cw_kicad::installed`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Mutex;
 
-use crate::board::Footprint;
+use cw_kicad::installed;
 
-/// The folders with `.pretty` libraries: what the environment says, as for
-/// KiCad itself, then the usual places.
-fn folders() -> Vec<PathBuf> {
-    let set = ["KICAD10_FOOTPRINT_DIR", "KICAD_FOOTPRINT_DIR"];
-    let usual = [
-        "/usr/share/kicad/footprints",
-        "/usr/local/share/kicad/footprints",
-        "/Applications/KiCad/KiCad.app/Contents/SharedSupport/footprints",
-        "C:\\Program Files\\KiCad\\10.0\\share\\kicad\\footprints",
-    ];
-    let set = set.iter().filter_map(std::env::var_os).map(PathBuf::from);
-    set.chain(usual.iter().map(PathBuf::from)).filter(|folder| folder.is_dir()).collect()
-}
+use crate::board::Footprint;
 
 /// The footprint `id`, `Package_DIP:DIP-8_W7.62mm`, at the origin and with
 /// its pads on no net; or why there is none.
 pub fn footprint(id: &str) -> Result<Footprint, String> {
-    static KNOWN: Mutex<Option<HashMap<String, Footprint>>> = Mutex::new(None);
+    static KNOWN: Mutex<(u64, Option<HashMap<String, Footprint>>)> = Mutex::new((0, None));
     let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let known = known.get_or_insert_default();
+    let now = installed::generation();
+    if known.0 != now {
+        *known = (now, None);
+    }
+    let known = known.1.get_or_insert_default();
     if let Some(footprint) = known.get(id) {
         return Ok(footprint.clone());
     }
-    let plain = |name: &str| !name.is_empty() && !name.contains(['/', '\\']) && name != "..";
-    let Some((library, name)) = id.split_once(':').filter(|(a, b)| plain(a) && plain(b)) else {
+    let plain = |name: &&str| !name.contains(['/', '\\']);
+    let Some((library, name)) = installed::split_id(id).filter(|(_, name)| plain(name)) else {
         return Err(format!("`{id}` is not a footprint of the form `library:name`"));
     };
-    let folders = folders();
+    let folders = installed::footprint_folders();
     if folders.is_empty() {
         return Err("KiCad's footprint libraries are not installed".into());
     }
-    let file = format!("{library}.pretty/{name}.kicad_mod");
-    let text = folders
-        .iter()
-        .find_map(|folder| std::fs::read_to_string(folder.join(&file)).ok())
+    let read = |library: &str| {
+        let file = format!("{library}.pretty/{name}.kicad_mod");
+        let mut folders = folders.iter();
+        folders.find_map(|(_, folder)| Some((folder, std::fs::read_to_string(folder.join(&file)).ok()?)))
+    };
+    let (folder, text) = read(library)
+        .or_else(|| read(installed::plain_library(library)))
         .ok_or_else(|| format!("there is no footprint `{id}`"))?;
-    let footprint = crate::load::footprint(&text)
+    let mut footprint = crate::load::footprint(&text)
         .ok_or_else(|| format!("the footprint `{id}` cannot be read"))?;
+    // The models that were imported are beside the footprints, wherever
+    // their maker had them.
+    let models = folder.with_file_name("models");
+    for model in &mut footprint.models {
+        let name = model.path.rsplit(['/', '\\']).next().unwrap_or_default();
+        let ours = models.join(name);
+        if !name.is_empty() && ours.is_file() {
+            model.path = std::path::absolute(&ours).unwrap_or(ours).to_string_lossy().into_owned();
+        }
+    }
     known.insert(id.to_string(), footprint.clone());
     Ok(footprint)
 }
 
 /// Whether KiCad's footprints are there at all.
 pub fn installed() -> bool {
-    !folders().is_empty()
+    !installed::footprint_folders().is_empty()
 }
 
 #[cfg(test)]

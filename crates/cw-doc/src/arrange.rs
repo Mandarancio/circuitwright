@@ -45,9 +45,21 @@ struct Part {
     item: usize,
     /// The pins' numbers and their cells from the symbol's position.
     pins: Vec<(String, Cell)>,
+    /// The ways that lead from the pins away from the body.
+    ways: Vec<Cell>,
     kind: Kind,
     /// Half the width and height of a big part's box.
     size: Option<(i32, i32)>,
+    /// The columns within that box that are free from top to bottom: those
+    /// between the units of a symbol.
+    gaps: Vec<i32>,
+}
+
+impl Part {
+    /// Whether it may be turned over, for a chain to go through it.
+    fn turns(&self) -> bool {
+        self.size.is_none() || self.pins.len() == 2
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,14 +199,34 @@ fn parts(schematic: &Schematic, library: &[LibSymbol]) -> Vec<Part> {
                 let turned = symbol.at.rotation.0 == 90.0;
                 (pin.number.clone(), if turned { (y, -x) } else { (x, y) })
             });
+            let ways = lib.iter().flat_map(|lib| &lib.pins).map(|pin| {
+                let quarter = (pin.at.rotation.0 / 90.0).round() as i32;
+                let turned = i32::from(symbol.at.rotation.0 == 90.0);
+                // A pin's line leads into the body.
+                [(-1, 0), (0, 1), (1, 0), (0, -1)][(quarter + turned).rem_euclid(4) as usize]
+            });
+            let turned = symbol.at.rotation.0 == 90.0;
+            let size = lib.and_then(box_of).map(|(x, y)| if turned { (y, x) } else { (x, y) });
             let kind = match symbol.lib_id.rsplit(':').next() {
                 Some("GND") => Kind::Ground,
                 Some("PWR_FLAG") => Kind::Supply,
                 _ => Kind::Part,
             };
-            Part { item, pins: pins.collect(), kind, size: lib.and_then(box_of) }
+            let gaps = lib.filter(|_| size.is_some() && !turned).map(gaps).unwrap_or_default();
+            Part { item, pins: pins.collect(), ways: ways.collect(), kind, size, gaps }
         })
         .collect()
+}
+
+/// The columns of a symbol that nothing is in, with something on both sides.
+fn gaps(lib: &LibSymbol) -> Vec<i32> {
+    let spans = cw_kicad::installed::spans(lib);
+    let cells = |(from, to): &(f64, f64)| ((from / GRID).floor() as i32, (to / GRID).ceil() as i32);
+    let spans: Vec<(i32, i32)> = spans.iter().map(cells).collect();
+    let first = spans.iter().map(|span| span.0).min().unwrap_or(0);
+    let last = spans.iter().map(|span| span.1).max().unwrap_or(0);
+    let free = |x: &i32| !spans.iter().any(|(from, to)| (*from..=*to).contains(x));
+    (first..=last).filter(free).collect()
 }
 
 /// A point as something to look up.
@@ -216,7 +248,8 @@ fn anchors(
         anchors.insert(key(symbol.at.position), Anchor::Centre(index));
         for (pin, (number, _)) in part.pins.iter().enumerate() {
             if let Some(at) = cw_netlist::pin_at(symbol, library, number) {
-                anchors.insert(key(at), Anchor::Pin(index, pin));
+                // Several at one point are one: the first.
+                anchors.entry(key(at)).or_insert(Anchor::Pin(index, pin));
             }
         }
     }
@@ -265,8 +298,10 @@ fn stated(nets: &BTreeMap<Anchor, usize>, parts: &[Part], schematic: &Schematic)
     for (anchor, net) in nets {
         if let Anchor::Pin(part, pin) = anchor {
             let Item::Symbol(symbol) = &schematic.items[parts[*part].item] else { continue };
-            let pin = parts[*part].pins[*pin].0.clone();
-            pins.entry(*net).or_default().insert((symbol.uuid, pin));
+            let at = parts[*part].pins[*pin].1;
+            let there = parts[*part].pins.iter().filter(|pin| pin.1 == at);
+            let there = there.map(|pin| (symbol.uuid, pin.0.clone()));
+            pins.entry(*net).or_default().extend(there);
         }
     }
     pins.into_values().collect()
@@ -342,11 +377,18 @@ fn lay_out(
     for (index, part) in parts.iter().enumerate() {
         router.part(at[index], part);
         for i in 0..part.pins.len() {
-            if part.size.is_none() {
-                router.way_out(at[index], pin(index, i));
+            match part.size {
+                None => router.way_out(at[index], pin(index, i)),
+                Some(size) => {
+                    let (x, y) = part.ways[i];
+                    let way = (x, if flipped[index] { -y } else { y });
+                    router.way_from(at[index], size, &part.gaps, pin(index, i), way);
+                }
             }
-            // A pin on no wire is a net of its own, not to be touched.
-            let net = nets.get(&Anchor::Pin(index, i)).copied();
+            // A pin on no wire is a net of its own, not to be touched. The
+            // first of those at a point speaks for all.
+            let first = part.pins.iter().position(|pin| pin.1 == part.pins[i].1).unwrap_or(i);
+            let net = nets.get(&Anchor::Pin(index, first)).copied();
             router.terminal(pin(index, i), net);
         }
         if part.kind != Kind::Part {
@@ -470,7 +512,7 @@ fn place(parts: &[Part], nets: &BTreeMap<Anchor, usize>) -> (Vec<(usize, usize)>
                     }
                     rank[*next] = rank[part].map(|rank| rank + 1);
                     parent[*next] = Some(part);
-                    flipped[*next] = parts[*next].size.is_none() && pin.is_some_and(|pin| parts[*next].pins[pin].1.1 > 0);
+                    flipped[*next] = parts[*next].turns() && pin.is_some_and(|pin| parts[*next].pins[pin].1.1 > 0);
                     queue.push_back(*next);
                 }
             }
@@ -478,7 +520,7 @@ fn place(parts: &[Part], nets: &BTreeMap<Anchor, usize>) -> (Vec<(usize, usize)>
     }
     // A part on its own from ground up stands on it.
     for part in 0..count {
-        if parent[part].is_none() && parts[part].kind == Kind::Part && parts[part].size.is_none() {
+        if parent[part].is_none() && parts[part].kind == Kind::Part && parts[part].turns() {
             let top = parts[part].pins.iter().position(|pin| pin.1.1 < 0);
             let net = top.and_then(|pin| nets.get(&Anchor::Pin(part, pin)));
             flipped[part] = net.is_some_and(|net| grounded.contains(net));
@@ -584,7 +626,7 @@ impl Router {
             for dy in -high - 1..=high + 1 {
                 for dx in -wide - 1..=wide + 1 {
                     if let Some(index) = self.index((x + dx, y + dy)) {
-                        self.solid[index] = true;
+                        self.solid[index] = !part.gaps.contains(&dx);
                     }
                 }
             }
@@ -627,6 +669,21 @@ impl Router {
                 self.solid[index] = false;
             }
             at = (at.0 + step.0, at.1 + step.1);
+        }
+    }
+
+    /// Lets wires out to a pin whose end is within the box around a part of
+    /// `size`: the way its line comes from, as far as one of the `gaps`.
+    fn way_from(&mut self, centre: Cell, size: (i32, i32), gaps: &[i32], pin: Cell, way: Cell) {
+        let mut at = pin;
+        while (at.0 - centre.0).abs() <= size.0 + 1 && (at.1 - centre.1).abs() <= size.1 + 1 {
+            if let Some(index) = self.index(at) {
+                self.solid[index] = false;
+            }
+            if gaps.contains(&(at.0 - centre.0)) {
+                break;
+            }
+            at = (at.0 + way.0, at.1 + way.1);
         }
     }
 

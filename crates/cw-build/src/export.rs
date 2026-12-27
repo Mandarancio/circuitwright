@@ -189,11 +189,12 @@ fn pin_label(sheet: &SchematicFile, part: &str, number: &str) -> String {
     let pins = lib.map_or(&[][..], |lib| lib.pins.as_slice());
     let name = pins.iter().find(|pin| pin.number == number).map_or("", |pin| pin.name.as_str());
     let alike = pins.iter().filter(|pin| pin.name == name).count();
-    match name {
+    // A slash is for the path of a sheet.
+    match name.replace('/', "{slash}").as_str() {
         "" | "~" => format!("{part}-Pad{number}"),
-        _ if name == number => format!("{part}-Pad{number}"),
-        _ if alike > 1 => format!("{part}-{name}-Pad{number}"),
-        _ => format!("{part}-{name}"),
+        name if name == number => format!("{part}-Pad{number}"),
+        name if alike > 1 => format!("{part}-{name}-Pad{number}"),
+        name => format!("{part}-{name}"),
     }
 }
 

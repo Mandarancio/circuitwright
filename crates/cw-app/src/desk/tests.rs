@@ -824,3 +824,213 @@ fn without_modes_letters_are_letters() {
     typed(&mut window, "dd");
     assert!(window.desk.workbench.buffer.starts_with("ddVCC"));
 }
+
+// ---------------------------------------------------------------- the parts
+
+/// A window on the catalogue beside the schematic, with the libraries read;
+/// `None` where KiCad's are not installed.
+fn catalogue() -> Option<Window> {
+    cw_kicad::installed::symbol("Timer:NE555P").ok()?;
+    let mut window = Window::open();
+    window.desk.perform(Command::Show(View::Parts), &window.ctx.clone());
+    window.settle();
+    Some(window)
+}
+
+impl Window {
+    /// Frames until no other thread is at anything for the catalogue.
+    fn settle(&mut self) {
+        for _ in 0..600 {
+            self.frame(vec![]);
+            let busy = self.desk.shelf.poll(&mut self.desk.workbench);
+            if !busy && self.desk.shelf.catalogue.is_some() {
+                self.frame(vec![]);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the catalogue never settled");
+    }
+
+    /// Where something with this word on it is.
+    fn find(&mut self, word: &str) -> Pos2 {
+        fn within(shape: &egui::Shape, word: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text().contains(word) => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| within(shape, word)),
+                _ => None,
+            }
+        }
+        let shapes = self.frame(vec![]).shapes;
+        let found = shapes.iter().rev().find_map(|clipped| {
+            within(&clipped.shape, word).filter(|at| clipped.clip_rect.contains(*at))
+        });
+        found.unwrap_or_else(|| panic!("no {word:?} on screen"))
+    }
+
+    fn tap(&mut self, at: Pos2) {
+        self.drag(at, at);
+    }
+}
+
+#[test]
+fn a_part_is_found_and_dragged_onto_the_schematic() {
+    let Some(mut window) = catalogue() else { return };
+    // Other tests have libraries of their own.
+    window.desk.shelf.filter.origin = Some(cw_kicad::installed::Origin::KiCad);
+    window.frame(vec![Event::Text("ne555p".into())]);
+    window.settle();
+    let first = window.desk.shelf.found[0];
+    let catalogue = window.desk.shelf.catalogue.clone().unwrap();
+    assert_eq!(catalogue.entries[first].id, "Timer:NE555P");
+
+    let row = window.find("NE555P");
+    window.tap(row);
+    let picked = window.desk.shelf.picked.as_ref().unwrap();
+    assert_eq!(picked.id(), "Timer:NE555P");
+    assert_eq!(picked.preview.problem, None);
+    assert!(picked.preview.sheet.is_some() && picked.preview.has_model());
+
+    let sheet = window.area(View::Schematic).1.center();
+    window.drag(row, sheet);
+    assert!(window.desk.workbench.buffer.contains("U1 = \"Timer:NE555P\"\n"), "{}", window.desk.workbench.buffer);
+    assert!(!window.desk.workbench.outdated());
+    assert_eq!(window.desk.workbench.selected.as_deref(), Some("U1"));
+    // Let go elsewhere it does nothing.
+    let before = window.desk.workbench.buffer.clone();
+    window.drag(row, window.header(View::Parts));
+    assert_eq!(window.desk.workbench.buffer, before);
+}
+
+#[test]
+fn enter_shows_the_part_in_full_and_escape_closes_that() {
+    let Some(mut window) = catalogue() else { return };
+    window.frame(vec![Event::Text("lm358".into())]);
+    window.settle();
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    assert!(window.desk.shelf.large);
+    let button = window.find("Add to the code");
+    window.tap(button);
+    assert!(!window.desk.shelf.large, "{button} {:?}", window.desk.workbench.message);
+    assert!(window.desk.workbench.buffer.contains("LM358"));
+    window.desk.shelf.large = true;
+    window.frame(vec![]);
+    window.press(Modifiers::NONE, EguiKey::Escape);
+    assert!(!window.desk.shelf.large);
+}
+
+#[test]
+fn a_resistor_is_written_as_the_language_has_it() {
+    let Some(mut window) = catalogue() else { return };
+    let shelf = &mut window.desk.shelf;
+    let entries = &shelf.catalogue.as_ref().unwrap().entries;
+    let index = entries.iter().position(|entry| entry.id == "Device:R").unwrap();
+    shelf.show(index);
+    let pick = shelf.picked.as_ref().unwrap().pick().unwrap();
+    assert!(shelf.put(pick, &mut window.desk.workbench));
+    assert!(window.desk.workbench.buffer.contains("R3 = resistor 10k\n"));
+}
+
+#[test]
+fn a_part_is_made_from_a_package_and_used() {
+    let Some(mut window) = catalogue() else { return };
+    let ctx = window.ctx.clone();
+    window.desk.perform(Command::NewPart, &ctx);
+    window.frame(vec![]);
+    let catalogue = window.desk.shelf.catalogue.clone().unwrap();
+    let making = window.desk.shelf.making.as_mut().unwrap();
+    making.draft.name = "sensor".into();
+    making.family = 1;
+    making.repackage(&catalogue);
+    assert!(making.draft.footprint.contains("SOIC-8"));
+    making.draft.pins[0].name = "VDD".into();
+    making.look();
+    assert!(making.preview.sheet.is_some() && making.preview.board.is_some(), "{:?}", making.preview.problem);
+    let create = window.find("Create");
+    window.tap(create);
+    assert!(window.desk.shelf.making.is_none());
+    let workbench = &window.desk.workbench;
+    assert!(workbench.buffer.contains("import \"parts.ecl\"") && workbench.buffer.contains("U1 = sensor\n"));
+    assert!(!workbench.outdated(), "{:?}", workbench.diagnostics);
+    let labels: Vec<String> = {
+        let end = workbench.buffer.len();
+        workbench.completions(end).unwrap().1.into_iter().map(|c| c.label).collect()
+    };
+    assert!(labels.contains(&"U1".to_string()));
+}
+
+#[test]
+fn an_offer_without_a_symbol_asks_for_its_pins() {
+    let Some(mut window) = catalogue() else { return };
+    let offer = |name: &str, package: &str| cw_parts::online::Offer {
+        name: name.into(),
+        package: package.into(),
+        ..Default::default()
+    };
+    let shelf = &mut window.desk.shelf;
+    shelf.online = true;
+    shelf.offers = Some(vec![offer("NE555DR", "SOIC-8"), offer("QQZ99118", "TSSOP-16")]);
+    window.frame(vec![]);
+    let row = window.find("NE555DR");
+    window.tap(row);
+    let button = window.find("Add to the code");
+    window.tap(button);
+    let text = &window.desk.workbench.buffer;
+    assert!(text.contains("U1 = ne555dr\n"), "{text}");
+    assert!(!window.desk.workbench.outdated(), "{:?}", window.desk.workbench.diagnostics);
+    // A second one is of the same kind.
+    let button = window.find("Add another");
+    window.tap(button);
+    assert!(window.desk.workbench.buffer.contains("U2 = ne555dr\n"));
+
+    let row = window.find("QQZ99118");
+    window.tap(row);
+    let button = window.find("Name its pins");
+    window.tap(button);
+    assert_eq!(window.desk.shelf.making.as_ref().unwrap().draft.pins.len(), 16);
+    window.frame(vec![]);
+}
+
+#[test]
+fn an_imported_part_is_shown_and_can_be_used() {
+    let Some(mut window) = catalogue() else { return };
+    // One of KiCad's own, as somebody else's file.
+    let folder = cw_kicad::installed::symbol_folders().pop().unwrap().1;
+    let file = window.dir.join("Theirs.kicad_sym");
+    std::fs::copy(folder.join("Timer.kicad_sym"), &file).unwrap();
+    window.desk.shelf.bring(vec![file], &window.desk.workbench);
+    window.settle();
+    assert!(window.desk.shelf.import.is_none(), "{:?}", window.desk.shelf.import);
+    assert!(window.dir.join("library/symbols/Theirs.kicad_sym").is_file());
+    let picked = window.desk.shelf.picked.as_ref().unwrap();
+    assert!(picked.id().starts_with("Theirs:"));
+    let pick = picked.pick().unwrap();
+    assert!(window.desk.shelf.put(pick, &mut window.desk.workbench));
+    assert!(!window.desk.workbench.outdated(), "{:?}", window.desk.workbench.diagnostics);
+    // What is no part says so in the dialog.
+    let bad = window.dir.join("bad.kicad_sym");
+    std::fs::write(&bad, "hello").unwrap();
+    window.desk.shelf.bring(vec![bad], &window.desk.workbench);
+    window.settle();
+    assert!(window.desk.shelf.import.as_ref().unwrap().problem.is_some());
+}
+
+#[test]
+fn a_library_part_is_completed_in_the_editor() {
+    let Some(mut window) = catalogue() else { return };
+    let ctx = window.ctx.clone();
+    window.desk.workbench.set_buffer("VCC = 5V\nU1 = \"".into());
+    window.desk.workbench.pending_cursor = Some(window.desk.workbench.buffer.len());
+    window.desk.perform(Command::Show(View::Editor), &ctx);
+    window.frame(vec![]);
+    window.frame(vec![]);
+    for letter in ["t", "i", "m", "e", "r", ":", "5", "5", "5", "p"] {
+        window.frame(vec![Event::Text(letter.into())]);
+    }
+    assert!(window.desk.helper.offered().contains(&"Timer:NE555P"), "{:?}", window.desk.helper.offered());
+    window.press(Modifiers::NONE, EguiKey::Tab);
+    let text = &window.desk.workbench.buffer;
+    assert!(text.contains("U1 = \"Timer:"), "{text}");
+}

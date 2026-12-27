@@ -829,6 +829,7 @@ impl Parser {
         let mut pins = Vec::new();
         let mut model = None;
         let mut footprint = None;
+        let mut symbol = None;
         let done = self.block("part", |parser| {
             let side = match parser.peek_word().as_deref() {
                 Some("left") => Some(Side::Left),
@@ -836,6 +837,11 @@ impl Parser {
                 Some("top") => Some(Side::Top),
                 Some("bottom") => Some(Side::Bottom),
                 Some("pin" | "pins") => None,
+                Some("symbol") => {
+                    parser.advance();
+                    symbol = parser.expect_str("the symbol's name, as in `symbol \"Timer:NE555P\"`");
+                    return symbol.is_some();
+                }
                 Some("footprint") => {
                     parser.advance();
                     let name = parser.expect_str("the footprint's name, in quotes");
@@ -847,7 +853,7 @@ impl Parser {
                     return model.is_some();
                 }
                 _ => {
-                    let known = "`left`, `right`, `top`, `bottom`, `pins`, `footprint` or `model`";
+                    let known = "`left`, `right`, `top`, `bottom`, `pins`, `symbol`, `footprint` or `model`";
                     parser.expected(known);
                     return false;
                 }
@@ -864,7 +870,7 @@ impl Parser {
         });
         if done {
             let span = self.since(start);
-            items.push(Item::Part(PartDef { name, pins, footprint, model, span }));
+            items.push(Item::Part(PartDef { name, pins, symbol, footprint, model, span }));
         }
         done
     }
@@ -1006,6 +1012,26 @@ impl Parser {
 
     fn parse_value_expr(&mut self) -> Option<ValueExpr> {
         let start = self.peek().span();
+        // A symbol of a library, by its name: `"Timer:NE555P"`.
+        if let Token::Str { value: name, span } = self.peek()
+            && is_library_id(&name)
+        {
+            self.advance();
+            let kind = Ident { name, span };
+            let named = matches!(self.peek(), Token::Ident { .. });
+            let (value, label) = match self.peek() {
+                Token::Ident { .. } if matches!(self.peek_at(1), Token::Eq) => (None, None),
+                _ if !named && !matches!(self.peek(), Token::Number { .. } | Token::Str { .. }) => {
+                    (None, None)
+                }
+                _ => match self.parse_part_value()? {
+                    ParamValue::Num(value) => (Some(value), None),
+                    label => (None, Some(label)),
+                },
+            };
+            let props = self.parse_props()?;
+            return Some(ValueExpr::Part { kind, value, label, props, span: self.since(span) });
+        }
         if let (Token::Number { .. } | Token::Str { .. }, Some(start)) = (self.peek(), start) {
             let value = self.parse_part_value()?;
             let props = self.parse_props()?;
@@ -1170,6 +1196,11 @@ impl Parser {
             }
         }
     }
+}
+
+/// Whether `text` is the name of something in a library, `library:name`.
+pub fn is_library_id(text: &str) -> bool {
+    text.split_once(':').is_some_and(|(library, name)| !library.is_empty() && !name.is_empty())
 }
 
 #[cfg(test)]

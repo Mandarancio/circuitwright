@@ -46,6 +46,27 @@ To check a project on each change, in CI for instance:
 circuitwright-cli --project board check && circuitwright-cli --project board test
 ```
 
+## Parts
+
+```sh
+circuitwright-cli part search dual opamp           # in the libraries on this computer
+circuitwright-cli part search soic-8 --footprints
+circuitwright-cli part show Timer:NE555P           # pins, data sheet, footprints that fit
+circuitwright-cli part online ldo 3.3v             # parts on sale, with symbol and footprint
+circuitwright-cli --project blinker part import ~/Downloads/LIB_X.zip
+circuitwright-cli part import --mine https://github.com/a/b/blob/main/X.kicad_sym
+```
+
+- The libraries are KiCad's, the user's own
+  (`~/.local/share/circuitwright/library`, or `$CIRCUITWRIGHT_LIBRARY`) and the
+  project's folder `library`. Each has `symbols/`, `footprints/` and `models/`.
+- `import` takes `.kicad_sym` and `.kicad_mod` files, folders and `.zip`
+  archives. Without `--mine` the parts go to the project. A symbol of the same
+  library and name is replaced.
+- `online` sends the words to jlcsearch.tscircuit.com, which lists the parts of
+  JLCPCB and LCSC. `symbol` is what the libraries here have for the part, going
+  by its number: compare its pins with the data sheet.
+
 ## Either kind of project
 
 `netlist [--format json|sexpr]`, `nets` and `components` read the circuit from

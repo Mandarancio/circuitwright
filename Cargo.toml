@@ -6,6 +6,7 @@ members = [
     "crates/cw-netlist",
     "crates/cw-sim",
     "crates/cw-pcb",
+    "crates/cw-parts",
     "crates/cw-ai",
     "crates/cw-lang",
     "crates/cw-doc",
@@ -23,8 +24,13 @@ version = "0.1.0"
 edition = "2024"
 
 # The rasteriser and the sheet's layout run while the user drags and types:
-# too slow unoptimised, even to work on the rest.
+# too slow unoptimised, even to work on the rest. So is a look through all
+# of KiCad's libraries.
+[profile.dev.package.cw-kicad]
+opt-level = 2
 [profile.dev.package.cw-view3d]
+opt-level = 2
+[profile.dev.package.cw-parts]
 opt-level = 2
 [profile.dev.package.cw-pcb]
 opt-level = 2

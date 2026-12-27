@@ -23,6 +23,10 @@ pub enum Command {
     FindUses,
     Rename,
     Format,
+    /// The dialog that makes a part.
+    NewPart,
+    /// The dialog that brings parts from files or the net.
+    ImportParts,
     Show(View),
     Fit,
     SplitRight,
@@ -46,6 +50,7 @@ impl Command {
         let mut all = vec![Simulate, Build, Projects, Save, SaveAll, NewFile];
         all.extend([ExportGerbers, ExportGlb]);
         all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
+        all.extend([NewPart, ImportParts]);
         all.extend(View::ALL.map(Show));
         all.extend([
             Fit,
@@ -104,6 +109,8 @@ impl Command {
             Command::FindUses => "Find uses".into(),
             Command::Rename => "Rename…".into(),
             Command::Format => "Format the code".into(),
+            Command::NewPart => "New part…".into(),
+            Command::ImportParts => "Import parts…".into(),
             Command::Show(view) => format!("Show {}", view.name()),
             Command::Fit => "Fit view".into(),
             Command::SplitRight => "Split area right".into(),
@@ -147,6 +154,7 @@ impl Command {
             Command::Palette => (CTRL, Key::K),
             Command::Settings => (CTRL, Key::Comma),
             Command::Build => (CTRL, Key::B),
+            Command::Show(View::Parts) => (CTRL, Key::P),
             Command::Show(View::Assistant) => (CTRL, Key::I),
             _ => return None,
         };

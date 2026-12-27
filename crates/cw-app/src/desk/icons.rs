@@ -106,6 +106,13 @@ pub fn paint(painter: &egui::Painter, centre: Pos2, size: f32, icon: Icon, colou
             line(&[(0.0, -0.25), (0.0, 0.25)]);
             dot(0.0, 0.5, 0.1);
         }
+        Icon::View(View::Parts) => {
+            frame(-0.45, -0.75, 0.45, 0.75);
+            for y in [-0.45, 0.0, 0.45] {
+                line(&[(-0.85, y), (-0.45, y)]);
+                line(&[(0.45, y), (0.85, y)]);
+            }
+        }
         Icon::View(View::Assistant) => {
             line(&[(-0.3, 0.5), (-0.85, 0.5), (-0.85, -0.65), (0.85, -0.65), (0.85, 0.5)]);
             line(&[(0.85, 0.5), (0.15, 0.5), (-0.3, 0.9), (-0.3, 0.5)]);

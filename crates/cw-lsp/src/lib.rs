@@ -9,6 +9,7 @@ mod complete;
 mod describe;
 mod focus;
 pub mod index;
+mod library;
 mod project;
 mod rename;
 pub mod server;

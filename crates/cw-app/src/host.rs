@@ -144,7 +144,12 @@ impl Host {
         let folder = file.parent().unwrap_or(Path::new(".")).to_path_buf();
         let files =
             Files { user: self.config.join("layout.toml"), ..Files::of(&folder) };
+        if let Some(left) = self.root.as_deref().and_then(Path::parent) {
+            cw_kicad::installed::leave_project(left);
+        }
         let mut workbench = Workbench::open(folder);
+        // Read now, so that the first search or completion has it.
+        std::thread::spawn(cw_parts::Catalogue::current);
         // The file named, not only the project it is in.
         if file.extension().is_some_and(|extension| extension == "ecl") {
             workbench.open_path(file.clone());

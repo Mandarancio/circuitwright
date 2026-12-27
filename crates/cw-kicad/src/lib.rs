@@ -2,6 +2,7 @@
 pub mod erc;
 pub mod gerber;
 pub mod glb;
+pub mod installed;
 pub mod library;
 pub mod library_symbol;
 pub mod project;

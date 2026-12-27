@@ -5,6 +5,7 @@ use cw_lang::ast::PinDirection;
 
 use crate::complete::word;
 use crate::index::{Kind, Made, SHEET, Target};
+use crate::library;
 use crate::project::Project;
 
 /// What to show for the name in `span`, as Markdown.
@@ -68,6 +69,15 @@ impl Project {
         let letter = |c: char| c.is_alphanumeric() || c == '_';
         let before = text.get(..offset)?;
         let line = &before[before.rfind('\n').map_or(0, |end| end + 1)..];
+        if let Some(open) = line.rfind('"').filter(|_| line.matches('"').count() % 2 == 1) {
+            // In quotes: the name of something in a library.
+            let kind = library::quoted(&line[..open])?;
+            let start = offset - (line.len() - open) + 1;
+            let end = offset + text[offset..].find(['"', '\n'])?;
+            let about = library::describe(kind, &text[start..end])?;
+            let span = Span::new(start, end).in_file(file);
+            return Some(Hover { span, text: about, about: None });
+        }
         if line.contains(['#', '"']) {
             return None;
         }
@@ -153,6 +163,7 @@ impl Project {
             Kind::PartKind => {
                 let pins = match &known.made {
                     Made::Pins(pins) => pins.iter().map(|p| (p.0.clone(), p.1.clone())).collect(),
+                    Made::Library(id) => cw_doc::kind_pins(id, None).unwrap_or_default(),
                     _ => Vec::new(),
                 };
                 format!("**{}** — a kind of part\n\nPins: {}", known.name, list(&pins))
@@ -289,7 +300,7 @@ fn nest(mut entries: Vec<Entry>) -> Vec<Entry> {
     roots
 }
 
-fn list(pins: &[(String, String)]) -> String {
+pub(crate) fn list(pins: &[(String, String)]) -> String {
     let shown = |(number, name): &(String, String)| match name.as_str() {
         "" | "~" => format!("`{number}`"),
         name if name == number => format!("`{number}`"),

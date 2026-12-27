@@ -234,7 +234,10 @@ impl Helper {
         // A list that is open stays while its word is edited.
         let stays = self.offer.as_ref().is_some_and(|offer| {
             let word = workbench.buffer.get(offer.start..cursor);
-            word.is_some_and(|word| !word.is_empty() && word.chars().all(letter))
+            // The names of a library have more in them than letters.
+            let library = offer.all.first().is_some_and(|c| c.sort == Sort::Library);
+            let fits = |c| letter(c) || library && !"\"\n".contains(c);
+            word.is_some_and(|word| !word.is_empty() && word.chars().all(fits))
         });
         self.offer = None;
         if !(begins || asked || stays) {
@@ -242,7 +245,9 @@ impl Helper {
         }
         let Some((start, all)) = workbench.completions(cursor) else { return };
         let word = workbench.buffer[start..cursor].to_lowercase();
-        let begins = |c: &Completion| c.label.to_lowercase().starts_with(&word);
+        // What a library has was looked for by more than its name.
+        let found = |c: &Completion| c.sort == Sort::Library;
+        let begins = |c: &Completion| found(c) || c.label.to_lowercase().starts_with(&word);
         let has = |c: &Completion| c.label.to_lowercase().contains(&word) && !begins(c);
         let of = |fits: &dyn Fn(&Completion) -> bool| -> Vec<usize> {
             (0..all.len()).filter(|at| fits(&all[*at])).collect()
@@ -446,7 +451,7 @@ fn colour(sort: Sort) -> Color32 {
     match sort {
         Sort::Name(Kind::Net | Kind::Supply | Kind::Ground | Kind::Alias) => theme::GOOD,
         Sort::Name(Kind::Pin | Kind::Port(_)) => theme::WARN,
-        Sort::Name(_) => theme::ACCENT,
+        Sort::Name(_) | Sort::Library => theme::ACCENT,
         Sort::Builtin | Sort::Property => theme::PICKED,
         Sort::Keyword | Sort::File => theme::FAINT,
     }

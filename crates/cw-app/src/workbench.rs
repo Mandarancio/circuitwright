@@ -23,6 +23,43 @@ use crate::highlight::Highlight;
 /// and nothing flickers.
 const AT_ONCE: Duration = Duration::from_millis(30);
 
+/// The file of the project that new parts are written to.
+pub const PARTS_FILE: &str = "parts.ecl";
+
+/// How a file imports [`PARTS_FILE`] of the folder `root`.
+fn way_to(from: &Path, root: &Path) -> String {
+    let inner = from.parent().and_then(|folder| folder.strip_prefix(root).ok());
+    let up = inner.map_or(0, |inner| inner.components().count());
+    format!("{}{PARTS_FILE}", "../".repeat(up))
+}
+
+/// `text` with one more import, after those it has, or else below the
+/// remarks it begins with.
+fn with_import(text: &str, file: &str) -> String {
+    let import = format!("import \"{file}\"\n");
+    let mut at = 0;
+    let mut end = 0;
+    let mut remarks = true;
+    let mut imports = false;
+    for line in text.split_inclusive('\n') {
+        end += line.len();
+        let trimmed = line.trim();
+        if trimmed.starts_with("import ") {
+            (at, imports, remarks) = (end, true, false);
+        } else if remarks && trimmed.starts_with('#') {
+            at = end;
+        } else {
+            remarks = false;
+        }
+    }
+    let (before, after) = text.split_at(at);
+    let first = if before.is_empty() || before.ends_with('\n') { "" } else { "\n" };
+    // Apart from the remarks above it and the code below.
+    let above = if !imports && !before.is_empty() { "\n" } else { "" };
+    let below = if imports || after.trim().is_empty() || after.starts_with('\n') { "" } else { "\n" };
+    format!("{before}{first}{above}{import}{below}{after}")
+}
+
 /// One entry in the file tree.
 #[derive(Debug, Clone)]
 pub struct FileEntry {
@@ -142,6 +179,7 @@ impl Workbench {
 
     /// Opens the project at `root` on the file it begins with.
     pub fn open(root: PathBuf) -> Self {
+        cw_kicad::installed::use_project(&root);
         let mut workbench = Self::empty(root);
         workbench.rescan();
         if let Some(path) = cw_build::find::entry(&workbench.root) {
@@ -687,6 +725,78 @@ impl Workbench {
         self.pending_cursor = Some(place.start.min(self.buffer.len()));
     }
 
+    // ----- parts of the libraries -------------------------------------------
+
+    /// The code file a new part goes to: the open one, or else the first of
+    /// the project.
+    fn file_for_parts(&self) -> Option<PathBuf> {
+        let open = self.open_file.clone().filter(|_| self.open_is_ecl());
+        open.or_else(|| cw_build::find::entry(&self.root))
+    }
+
+    /// Writes a new part into the code, without saving it: `value` is what
+    /// it is, `"Timer:NE555P"`, and `letters` what its name begins with.
+    /// Returns the name it got.
+    pub fn add_part(&mut self, letters: &str, value: &str) -> Result<String, String> {
+        let path = self.file_for_parts().ok_or("Open or make a file of code first")?;
+        if self.open_file.as_ref() != Some(&path) {
+            self.open_path(path);
+        }
+        let (names, file) = self.names().ok_or("Open or make a file of code first")?;
+        let name = names.free_name(letters);
+        let at = names.room_for_part(file).min(self.buffer.len());
+        let before = if at > 0 && !self.buffer[..at].ends_with('\n') { "\n" } else { "" };
+        let mut text = self.buffer.clone();
+        text.insert_str(at, &format!("{before}{name} = {value}\n"));
+        self.set_buffer(text);
+        self.select(Some(name.clone()));
+        self.pending_show = Some(at + before.len());
+        self.message = Some(format!("Added {name}; connect it in the code"));
+        Ok(name)
+    }
+
+    /// Whether the design defines a kind of part of this name.
+    pub fn has_kind(&self, name: &str) -> bool {
+        let items = self.document.iter().flat_map(|document| &document.items);
+        items.into_iter().any(|item| matches!(item, lang::ast::Item::Part(part) if part.name.name == name))
+    }
+
+    /// Writes a new kind of part, `part … { }`, into the project's file of
+    /// parts and imports that where parts are used, without saving either.
+    pub fn add_kind(&mut self, name: &str, code: &str) -> Result<(), String> {
+        let path = self.file_for_parts().ok_or("Open or make a file of code first")?;
+        let parts = self.root.join(PARTS_FILE);
+        let known = self.text_of(&parts).unwrap_or_default();
+        let defined = |text: &str| {
+            let (document, _, _) = lang::parse(text);
+            document.items.iter().any(|item| matches!(item, lang::ast::Item::Part(part) if part.name.name == name))
+        };
+        let user = self.text_of(&path).unwrap_or_default();
+        if defined(&known) || defined(&user) {
+            return Err(format!("There is a part {name} already"));
+        }
+        let gap = if known.trim().is_empty() { "" } else { "\n" };
+        let mut text = known;
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text += &format!("{gap}{code}");
+        // By itself, so that a mistake elsewhere is no matter here.
+        let (document, problems, _) = lang::parse(&text);
+        if let Some(problem) = problems.first() {
+            return Err(problem.message.clone());
+        }
+        cw_doc::lower_unrouted(&document).map_err(|error| error.message)?;
+        let mut changes = vec![(parts.clone(), Some(text))];
+        let imported = self.sources.iter().any(|source| same_file(&source.path, &parts));
+        if !imported && !same_file(&path, &parts) {
+            changes.push((path.clone(), Some(with_import(&user, &way_to(&path, &self.root)))));
+        }
+        self.replace(changes);
+        self.message = Some(format!("{name} is in {PARTS_FILE}, not saved yet"));
+        Ok(())
+    }
+
     /// A path as the file tree writes it, for one that may write it
     /// otherwise.
     fn known(&self, path: &Path) -> PathBuf {
@@ -1138,6 +1248,46 @@ board "demo" {
         workbench.set_buffer(BOARD.into());
         settle(&mut workbench);
         assert_eq!(workbench.pcb.board.as_ref().unwrap().footprints.len(), 2);
+    }
+
+    #[test]
+    fn a_part_is_added_among_the_others_and_shown() {
+        let (dir, mut workbench) = open_project("VCC = 5V\nR1 = 1k\n\nVCC -- R1 -- GND\n");
+        assert_eq!(workbench.add_part("R", "resistor 10k").unwrap(), "R2");
+        assert_eq!(workbench.buffer, "VCC = 5V\nR1 = 1k\nR2 = resistor 10k\n\nVCC -- R1 -- GND\n");
+        assert!(workbench.dirty() && !workbench.outdated(), "{:?}", workbench.diagnostics);
+        assert!(references(&workbench).contains(&"R2".to_string()));
+        assert_eq!(workbench.selected.as_deref(), Some("R2"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_kind_goes_to_the_file_of_parts_which_is_imported_once() {
+        let (dir, mut workbench) = open_project("# Mine\nVCC = 5V\nR1 = 1k\nVCC -- R1 -- GND\n");
+        workbench.add_kind("chip", "part chip {\n    pins 1 A, 2 B\n}\n").unwrap();
+        assert!(workbench.buffer.starts_with("# Mine\n\nimport \"parts.ecl\"\n\nVCC"), "{}", workbench.buffer);
+        workbench.add_kind("other", "part other {\n    pins 1 A\n}\n").unwrap();
+        assert_eq!(workbench.buffer.matches("import").count(), 1);
+        assert_eq!(workbench.add_part("U", "chip").unwrap(), "U1");
+        assert!(!workbench.outdated(), "{:?}", workbench.diagnostics);
+        assert!(references(&workbench).contains(&"U1".to_string()));
+        // Nothing is on the disk until the user saves.
+        assert!(!dir.join(PARTS_FILE).exists());
+        workbench.save_all().unwrap();
+        let text = std::fs::read_to_string(dir.join(PARTS_FILE)).unwrap();
+        assert_eq!(text.matches("part ").count(), 2);
+        let again = workbench.add_kind("chip", "part chip {\n    pins 1 A\n}\n");
+        assert!(again.unwrap_err().contains("already"));
+        assert!(workbench.add_kind("bad", "part bad {\n    nonsense\n}\n").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_import_joins_the_others() {
+        assert_eq!(with_import("", "p.ecl"), "import \"p.ecl\"\n");
+        assert_eq!(with_import("R1 = 1k\n", "p.ecl"), "import \"p.ecl\"\n\nR1 = 1k\n");
+        assert_eq!(with_import("import \"a.ecl\"\nR1 = 1k", "p.ecl"), "import \"a.ecl\"\nimport \"p.ecl\"\nR1 = 1k");
+        assert_eq!(way_to(Path::new("/x/lib/a.ecl"), Path::new("/x")), "../parts.ecl");
     }
 
     #[test]

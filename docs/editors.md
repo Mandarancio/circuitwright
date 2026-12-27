@@ -4,10 +4,15 @@
 Language Server Protocol gets from it:
 
 - completion of parts, nets, pins, ports, kinds and keywords;
+- the parts and footprints of the libraries, in quotes: after `U1 = "`,
+  `symbol "`, `footprint "` and `pkg="`. They are found by name and by what they
+  do, `"dual opamp`, and the footprints that fit the part come first. Three
+  letters without a quote, `U1 = ne5`, find them as well;
 - the definition and all uses of a name, across files;
 - renaming in every file of the project. A name that would change what the
   circuit means, for instance join two nets, is refused;
-- what a name is: a part with its nets, a circuit with its ports;
+- what a name is: a part with its nets, a circuit with its ports, a library part
+  with its pins, footprint and data sheet;
 - errors and warnings as you type;
 - the outline of a file and its formatting.
 

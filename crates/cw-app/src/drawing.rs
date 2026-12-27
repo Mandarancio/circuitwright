@@ -987,8 +987,10 @@ impl Element {
             );
         }
         if lib.pin_names && !pin.name.is_empty() {
+            // `~{RESET}` is active when it is low.
+            let name = pin.name.replace("~{", "~").replace('}', "");
             self.text(
-                &pin.name,
+                if pin.name.contains("~{") { &name } else { &pin.name },
                 root + along * lib.pin_name_offset.0,
                 angle,
                 Anchor {
