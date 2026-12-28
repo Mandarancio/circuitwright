@@ -1,6 +1,8 @@
 //! The schematic view: what the code means, drawn with the seeded symbol
 //! bodies.
 
+use std::collections::BTreeSet;
+
 use eframe::egui;
 use egui::epaint::{PathShape, TextShape};
 use cw_core::schematic::{Item, Schematic};
@@ -39,6 +41,28 @@ pub struct Scene<'a> {
     pub lit: &'a Highlight,
     /// Whether a click does anything, which the pointer then shows.
     pub clickable: bool,
+}
+
+/// Where a symbol is on its sheet.
+fn extent(symbol: &cw_core::schematic::SymbolInstance, drawing: &Drawing) -> Bounds {
+    drawing
+        .elements()
+        .iter()
+        .find(|element| element.item == symbol.uuid && element.ink == Ink::Symbol)
+        .map(|element| element.bounds)
+        .filter(|bounds| !bounds.is_empty())
+        .unwrap_or_else(|| Bounds::around(symbol.at.position, 2.54, 2.54))
+}
+
+/// The box around those of `parts`, by reference, that are on the sheet.
+pub fn place(schematic: &Schematic, drawing: &Drawing, parts: &BTreeSet<String>) -> Bounds {
+    let symbols = schematic.items.iter().filter_map(|item| match item {
+        Item::Symbol(symbol) => Some(symbol),
+        _ => None,
+    });
+    symbols
+        .filter(|symbol| parts.contains(&cw_thermal::reference_of(symbol)))
+        .fold(Bounds::EMPTY, |all, symbol| all.union(extent(symbol, drawing)))
 }
 
 /// Draws the schematic in `rect` and returns the item clicked.
@@ -90,13 +114,7 @@ pub fn show(
         if colour.is_none() && !picked {
             continue;
         }
-        let extent = drawing
-            .elements()
-            .iter()
-            .find(|element| element.item == symbol.uuid && element.ink == Ink::Symbol)
-            .map(|element| element.bounds)
-            .filter(|bounds| !bounds.is_empty())
-            .unwrap_or_else(|| Bounds::around(symbol.at.position, 2.54, 2.54));
+        let extent = extent(symbol, drawing);
         let body = egui::Rect::from_two_pos(at_point(extent.min), at_point(extent.max));
         if let Some(colour) = colour {
             painter.rect_filled(body.expand(3.0), 4.0, *colour);

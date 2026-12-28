@@ -7,7 +7,7 @@
 //! not (a line half typed), the last sound ones stay, so no view goes blank
 //! in the middle of a word.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -169,9 +169,19 @@ pub struct Workbench {
     nets: Option<(cw_netlist::Netlist, cw_doc::Meanings)>,
     /// Where the cursor was last, in which file, and what is there.
     cursor: Option<(PathBuf, usize)>,
+    /// Whether the user has put it there, and not a view.
+    cursor_by_hand: bool,
     focus: cw_lsp::Focus,
     /// What the views point out.
     lit: Highlight,
+    /// The parts that the views are to look at: those the user picked last,
+    /// in a view or with the cursor.
+    aim: BTreeSet<String>,
+    /// How many times the user picked some.
+    aims: u64,
+    /// Whether the user has moved on from them, for the same ones to count
+    /// as picked again.
+    aim_left: bool,
     /// The last simulation run.
     pub sim: crate::sim::SimState,
     /// The board under the PCB views.
@@ -216,6 +226,10 @@ impl Workbench {
             cursor: None,
             focus: Default::default(),
             lit: Highlight::default(),
+            aim: BTreeSet::new(),
+            aims: 0,
+            aim_left: false,
+            cursor_by_hand: false,
             sim: Default::default(),
             pcb: Default::default(),
             view3d: Default::default(),
@@ -1056,6 +1070,31 @@ impl Workbench {
         // Until the cursor is there.
         self.focus = Default::default();
         self.light();
+        self.aim_left = true;
+        self.take_aim();
+    }
+
+    /// The parts that the views are to look at, and a number that is another
+    /// one each time the user picks some.
+    pub fn aim(&self) -> (u64, &BTreeSet<String>) {
+        (self.aims, &self.aim)
+    }
+
+    /// Notes what the user has just picked. The parts of what the cursor is
+    /// on count, and the part of a pin.
+    fn take_aim(&mut self) {
+        let parts: BTreeSet<String> = match &self.selected {
+            Some(part) => BTreeSet::from([part.clone()]),
+            None if !self.focus.parts.is_empty() => self.focus.parts.clone(),
+            None => self.focus.pins.iter().map(|pin| pin.0.clone()).collect(),
+        };
+        if parts.is_empty() {
+            self.aim_left = true;
+        } else if self.aim_left || parts != self.aim {
+            self.aim = parts;
+            self.aims += 1;
+            self.aim_left = false;
+        }
     }
 
     /// The net that a wire, a junction or a name on the whole sheet is of.
@@ -1137,9 +1176,14 @@ impl Workbench {
         let Some(open) = self.open_file.clone() else { return };
         let here = Some((open, offset));
         if self.cursor == here {
+            // They went there by a command, such as to a definition.
+            if by_hand && !std::mem::replace(&mut self.cursor_by_hand, true) {
+                self.take_aim();
+            }
             return;
         }
         self.cursor = here;
+        self.cursor_by_hand = by_hand;
         self.look();
         if by_hand && self.selected.as_ref().is_some_and(|part| !self.focus.parts.contains(part)) {
             self.selected = None;
@@ -1147,6 +1191,9 @@ impl Workbench {
         }
         if by_hand && self.selected_net.take().is_some() {
             self.light();
+        }
+        if by_hand {
+            self.take_aim();
         }
     }
 

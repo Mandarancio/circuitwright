@@ -965,6 +965,8 @@ impl Desk {
             keys: &self.keys,
             assistant: &mut self.assistant,
             shelf: &mut self.shelf,
+            follow: self.settings.follow,
+            zoom: self.settings.follow_zoom,
             commands,
             new_file: &mut self.new_file,
         };

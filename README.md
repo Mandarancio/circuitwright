@@ -51,8 +51,9 @@ instead of a long wire. Click a name, and dashed lines show where it goes on.
 - **Circuit code:** reusable circuits with parameters, modules over several
   files, your own parts, and tests of voltages, currents and values.
 - **Views side by side:** code, schematic, PCB, 3D, plots, thermal and more, in
-  areas that you split and arrange. A part picked in one is lit in the others.
-  The schematic shows the whole circuit, one file, or one circuit in use.
+  areas that you split and arrange. A part picked in one, or in the
+  code, is lit in the others, which move to it. The schematic shows the whole
+  circuit, one file, or one circuit in use.
 - **Board:** standard sizes for DIN rail cases, enclosures and add-on boards,
   mounting holes, planes, more than two layers, and an autorouter for all nets
   together, with differential pairs and equal lengths, around the tracks that you

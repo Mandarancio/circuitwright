@@ -1,7 +1,10 @@
 //! What is in an area: the controls its view has in the header, and the
 //! view itself.
 
+use std::collections::BTreeSet;
+
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
+use cw_core::geometry::Point;
 use cw_pcb::Layer;
 use cw_view3d::{DrawMode, Viewer};
 
@@ -36,6 +39,42 @@ pub struct AreaState {
     heat: bool,
     viewer: Viewer,
     look: Look,
+    /// How far the schematic, the PCB and the 3D view follow what is picked.
+    follows: [Follow; 3],
+}
+
+/// How much of a sheet is to be seen around a part, in millimetres each way,
+/// for a capacitor to come with what it is connected to.
+const SHEET_ROOM: f64 = 70.0;
+/// How much of a board is.
+const BOARD_ROOM: f64 = 15.0;
+
+/// How far a view follows the parts that the user picks.
+#[derive(Debug, Clone, Copy, Default)]
+struct Follow {
+    /// The number of the pick it went to last; see [`Workbench::aim`].
+    seen: u64,
+    /// Until when it keeps still, in seconds.
+    still: f64,
+}
+
+impl Follow {
+    /// Whether the view is to set out for the parts picked as number `aim`.
+    fn sets_out(&mut self, ui: &Ui, aim: u64) -> bool {
+        let wait = self.still - ui.input(|input| input.time);
+        if self.seen != aim && wait > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return false;
+        }
+        std::mem::replace(&mut self.seen, aim) != aim
+    }
+
+    /// After a click in the view itself: the second of a double click is to
+    /// find the part where the first did.
+    fn clicked(&mut self, ui: &Ui) {
+        let twice = ui.ctx().options(|options| options.input_options.max_double_click_delay);
+        self.still = ui.input(|input| input.time) + twice + 0.05;
+    }
 }
 
 impl Default for AreaState {
@@ -50,6 +89,7 @@ impl Default for AreaState {
             heat: true,
             viewer: Viewer::default(),
             look: Look::default(),
+            follows: Default::default(),
         }
     }
 }
@@ -67,6 +107,20 @@ impl AreaState {
     }
 }
 
+#[cfg(test)]
+impl AreaState {
+    /// The middle and the scale of the schematic and of the PCB, and the
+    /// camera's target.
+    pub fn looks(&self) -> [[f64; 3]; 3] {
+        let flat = |nav: &Nav| {
+            let centre = nav.viewport().centre();
+            [centre.x.0, centre.y.0, f64::from(nav.scale())]
+        };
+        let target = self.viewer.camera.target;
+        [flat(&self.schematic), flat(&self.pcb), target.to_array().map(f64::from)]
+    }
+}
+
 /// What the views draw from and act on.
 pub struct Context<'a> {
     pub workbench: &'a mut Workbench,
@@ -77,6 +131,10 @@ pub struct Context<'a> {
     pub keys: &'a Keys,
     pub assistant: &'a mut Assistant,
     pub shelf: &'a mut Shelf,
+    /// Whether the drawings move to the part that is picked.
+    pub follow: bool,
+    /// Whether they also zoom.
+    pub zoom: bool,
     /// What the user asked for, done once the frame is drawn.
     pub commands: &'a mut Vec<Command>,
     /// The line of a file being named, when one is.
@@ -337,6 +395,11 @@ fn back_to_code(ui: &mut Ui, file: &str, workbench: &mut Workbench) {
 
 /// Draws `view` over all of `ui`.
 pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Context) {
+    if !context.follow {
+        state.schematic.stay();
+        state.pcb.stay();
+        state.viewer.stay();
+    }
     let rect = ui.max_rect();
     match view {
         View::Editor if context.workbench.open_file.is_none() => {
@@ -347,9 +410,9 @@ pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Contex
             let Context { workbench, highlighter, helper, modes, commands, .. } = context;
             editor::show(ui, workbench, highlighter, helper, modes, commands)
         },
-        View::Schematic => schematic(ui, rect, state, context.workbench, context.commands),
-        View::Pcb => board(ui, rect, state, context.workbench, context.commands),
-        View::View3d => model(ui, rect, state, context.workbench, context.commands),
+        View::Schematic => schematic(ui, rect, state, context),
+        View::Pcb => board(ui, rect, state, context),
+        View::View3d => model(ui, rect, state, context),
         View::Sheet => match &mut context.shell {
             Some(shell) => crate::view::ui_inside(shell, ui),
             None => empty(ui, rect, "No KiCad project", "Open a .kicad_pro to edit its sheet"),
@@ -402,14 +465,25 @@ fn note(ui: &Ui, rect: Rect, text: &str, colour: Color32) {
 
 const OLDER: &str = "Showing the last version without problems";
 
-fn schematic(
-    ui: &mut Ui,
-    rect: Rect,
-    state: &mut AreaState,
-    workbench: &mut Workbench,
-    commands: &mut Vec<Command>,
-) {
-    let (Some(schematic), Some(_)) = (&workbench.schematic, &workbench.drawing) else {
+/// The part of the circuit to show for all of `parts` to be on the sheet:
+/// the one that is `shown` when it has them, or else the smallest that does.
+/// `None` is the whole circuit.
+fn sheet_with(
+    sections: &[cw_doc::Section],
+    shown: Option<&cw_doc::Subsheet>,
+    parts: &BTreeSet<String>,
+) -> Option<cw_doc::Subsheet> {
+    let shown = shown?;
+    let all = |section: &&cw_doc::Section| parts.iter().all(|part| section.parts.contains(part));
+    let having = || sections.iter().filter(all);
+    let section = having().find(|section| section.part == *shown);
+    section.or_else(|| having().min_by_key(|section| section.parts.len())).map(|s| s.part.clone())
+}
+
+fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Context) {
+    let Context { workbench, commands, follow, zoom, .. } = context;
+    let room = zoom.then_some(SHEET_ROOM);
+    let (Some(schematic), Some(drawing)) = (&workbench.schematic, &workbench.drawing) else {
         ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
         if workbench.outdated() {
             empty(ui, rect, "Nothing to draw yet", "Fix the problems in the code");
@@ -423,7 +497,21 @@ fn schematic(
         empty(ui, rect, "An empty circuit", "Add a part in the code, such as  R1 = res \"10k\"");
         return;
     }
+    let (aim, parts) = workbench.aim();
+    let sent = state.follows[0].sets_out(ui, aim) && *follow;
+    // Parts that are no longer there are on no sheet.
+    if sent && !canvas::place(schematic, drawing, parts).is_empty() {
+        let part = sheet_with(&workbench.sections, state.part.as_ref(), parts);
+        if part != state.part {
+            state.part = part;
+            state.schematic.fit();
+        }
+    }
     if let Some(sheet) = state.part.clone().and_then(|part| workbench.sheet(&part)) {
+        if *follow {
+            let place = canvas::place(&sheet.schematic, &sheet.drawing, workbench.aim().1);
+            state.schematic.follow(ui, rect, (place, sheet.drawing.bounds()), sent, room);
+        }
         let scene = canvas::Scene {
             schematic: &sheet.schematic,
             drawing: &sheet.drawing,
@@ -436,6 +524,7 @@ fn schematic(
                 Some(net) => workbench.select_net(net),
                 None => {
                     let on = on.and_then(|uuid| sheet.reference_of(&uuid));
+                    state.follows[0].clicked(ui);
                     pick(workbench, Click { on, twice }, commands);
                 }
             }
@@ -446,6 +535,10 @@ fn schematic(
         return;
     }
     let (Some(schematic), Some(drawing)) = (&workbench.schematic, &workbench.drawing) else { return };
+    if *follow {
+        let place = canvas::place(schematic, drawing, workbench.aim().1);
+        state.schematic.follow(ui, rect, (place, drawing.bounds()), sent, room);
+    }
     let scene = canvas::Scene {
         schematic,
         drawing,
@@ -459,6 +552,7 @@ fn schematic(
             Some(net) => workbench.select_net(net),
             None => {
                 let on = on.and_then(|uuid| workbench.reference_of(&uuid));
+                state.follows[0].clicked(ui);
                 pick(workbench, Click { on, twice }, commands);
             }
         }
@@ -480,13 +574,9 @@ fn pick(workbench: &mut Workbench, click: Click<String>, commands: &mut Vec<Comm
     }
 }
 
-fn board(
-    ui: &mut Ui,
-    rect: Rect,
-    state: &mut AreaState,
-    workbench: &mut Workbench,
-    commands: &mut Vec<Command>,
-) {
+fn board(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Context) {
+    let Context { workbench, commands, follow, zoom, .. } = context;
+    let room = zoom.then_some(BOARD_ROOM);
     let Some(board) = &workbench.pcb.board else {
         ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
         match &workbench.pcb.load_error {
@@ -509,7 +599,14 @@ fn board(
         lit: workbench.lit(),
         body: workbench.pcb.file.is_none(),
     };
+    let (aim, parts) = workbench.aim();
+    let sent = state.follows[1].sets_out(ui, aim);
+    if *follow {
+        let places = (pcb::place(board, parts), pcb::extent(&scene));
+        state.pcb.follow(ui, rect, places, sent, room);
+    }
     if let Some(click) = pcb::show(ui, rect, &scene, &mut state.pcb) {
+        state.follows[1].clicked(ui);
         pick(workbench, click, commands);
     }
     if workbench.outdated() && workbench.pcb.file.is_none() {
@@ -517,13 +614,9 @@ fn board(
     }
 }
 
-fn model(
-    ui: &mut Ui,
-    rect: Rect,
-    state: &mut AreaState,
-    workbench: &mut Workbench,
-    commands: &mut Vec<Command>,
-) {
+fn model(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Context) {
+    let Context { workbench, commands, follow, zoom, .. } = context;
+    let room = zoom.then_some(BOARD_ROOM as f32);
     let mut click = None;
     let view3d = &workbench.view3d;
     match view3d.model() {
@@ -531,6 +624,16 @@ fn model(
             state.viewer.set_model(model);
             let board = workbench.pcb.board.as_ref().filter(|_| view3d.file().is_none());
             state.viewer.point_out(workbench.lit().in_3d(board, view3d.copper()));
+            let (aim, parts) = workbench.aim();
+            let sent = state.follows[2].sets_out(ui, aim);
+            let place = board.map(|board| pcb::place(board, parts)).filter(|place| !place.is_empty());
+            if let Some(place) = place.filter(|_| *follow) {
+                // The model has the board's x and y, as its x and z.
+                let (low, high) = view3d.copper();
+                let corner = |at: Point, y| glam::vec3(at.x.0 as f32, y, at.y.0 as f32);
+                let place = (corner(place.min, low), corner(place.max, high));
+                state.viewer.follow(place, sent, room);
+            }
             let is_part = |name: &str| {
                 board.is_some_and(|board| board.footprints.iter().any(|f| f.reference == name))
             };
@@ -558,6 +661,7 @@ fn model(
         egui::Spinner::new().size(16.0).paint_at(ui, at);
     }
     if let Some((on, twice)) = click {
+        state.follows[2].clicked(ui);
         pick(workbench, Click { on, twice }, commands);
     }
 }
@@ -730,4 +834,36 @@ fn file_entry(
             icons::dot(ui, theme::ACCENT).on_hover_text("Not saved");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_doc::Subsheet;
+
+    #[test]
+    fn the_sheet_shown_changes_only_for_a_part_that_is_not_on_it() {
+        let section = |part, depth, parts: &[&str]| cw_doc::Section {
+            part,
+            name: String::new(),
+            depth,
+            parts: parts.iter().map(|part| part.to_string()).collect(),
+        };
+        let (file, usage) = (Subsheet::File, |name: &str| Subsheet::Use(name.into()));
+        let sections = [
+            section(file(0), 0, &["U1", "F1_R1", "F2_R1"]),
+            section(usage("F1_"), 1, &["F1_R1"]),
+            section(usage("F2_"), 1, &["F2_R1"]),
+            section(file(1), 0, &["J1"]),
+        ];
+        let with = |shown: Option<Subsheet>, parts: &[&str]| {
+            let parts = parts.iter().map(|part| part.to_string()).collect();
+            sheet_with(&sections, shown.as_ref(), &parts)
+        };
+        assert_eq!(with(None, &["F1_R1"]), None);
+        assert_eq!(with(Some(file(0)), &["F1_R1"]), Some(file(0)));
+        assert_eq!(with(Some(usage("F1_")), &["F2_R1"]), Some(usage("F2_")));
+        assert_eq!(with(Some(usage("F1_")), &["J1"]), Some(file(1)));
+        assert_eq!(with(Some(file(1)), &["J1", "U1"]), None);
+    }
 }

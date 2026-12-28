@@ -10,7 +10,7 @@ pub mod model;
 pub mod raster;
 pub mod viewer;
 
-pub use camera::Camera;
+pub use camera::{Camera, eased};
 pub use model::{Lit, Model, Triangle};
 pub use viewer::Viewer;
 

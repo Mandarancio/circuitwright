@@ -68,6 +68,13 @@ impl Window {
         self.ctx.run(input, |ctx| self.desk.ui(ctx))
     }
 
+    /// Lets every movement come to its end.
+    fn rest(&mut self) {
+        for _ in 0..50 {
+            self.frame(vec![]);
+        }
+    }
+
     fn press(&mut self, modifiers: Modifiers, key: EguiKey) {
         self.frame(vec![Event::Key {
             key,
@@ -297,8 +304,111 @@ fn clicking_a_part_on_the_board_picks_it_everywhere() {
     assert_eq!(window.desk.workbench.selected.as_deref(), Some("R1"));
 }
 
+/// Where the middle of the sheet and of the board is in their views, how
+/// large they are drawn, and where the camera looks.
+fn looks(window: &Window) -> [[f64; 3]; 3] {
+    let of = |view, which: usize| window.desk.states[&window.area(view).0].looks()[which];
+    [of(View::Schematic, 0), of(View::Pcb, 1), of(View::View3d, 2)]
+}
+
+/// A window with the three drawings beside the code.
+fn drawings() -> Window {
+    let mut window = Window::open();
+    let mut layout = Layout::single(View::Editor);
+    let editor = layout.areas()[0].0;
+    for view in [View::Schematic, View::Pcb, View::View3d] {
+        let area = layout.split(editor, Axis::Columns, 0.5).unwrap();
+        layout.set_view(area, view);
+    }
+    window.desk.layout = layout;
+    window.rest();
+    window
+}
+
+#[test]
+fn the_drawings_follow_the_cursor_in_the_code() {
+    let mut window = drawings();
+    let before = looks(&window);
+    let at = |name: &str| CODE.find(name).unwrap() + 1;
+    window.desk.workbench.cursor_at(at("R2 ="), true);
+    window.rest();
+    let after = looks(&window);
+    // R2 is at 30, 10 on the board.
+    assert!((after[1][0] - 30.0).abs() < 0.01 && (after[1][1] - 10.0).abs() < 0.01, "{after:?}");
+    // Both are large enough as they are in a window with two parts.
+    assert_eq!([after[0][2], after[1][2]], [before[0][2], before[1][2]]);
+    assert_ne!(after[0][..2], before[0][..2]);
+    // The other name for the same part, a net and back to the part again.
+    window.desk.workbench.cursor_at(at("R2 at"), true);
+    window.rest();
+    assert_eq!(looks(&window), after);
+    window.desk.workbench.cursor_at(at("GND ="), true);
+    window.rest();
+    assert_eq!(looks(&window), after);
+
+    // To a place by a command, where the editor then has the cursor.
+    let aim = window.desk.workbench.aim().0;
+    window.desk.workbench.cursor_at(at("R2 at"), false);
+    assert_eq!(window.desk.workbench.aim().0, aim);
+    window.desk.workbench.cursor_at(at("R2 at"), true);
+    assert_eq!(window.desk.workbench.aim().0, aim + 1);
+    window.rest();
+
+    window.desk.settings.follow = false;
+    window.desk.workbench.cursor_at(at("R1 ="), true);
+    window.rest();
+    assert_eq!(looks(&window), after);
+    // Turning it on moves nothing by itself.
+    window.desk.settings.follow = true;
+    window.rest();
+    assert_eq!(looks(&window), after);
+}
+
+#[test]
+fn a_project_opens_with_everything_in_view() {
+    let dir = std::env::temp_dir().join(format!("desk-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The cursor is on R1, where nobody put it.
+    std::fs::write(dir.join("main.ecl"), "R1, R2 = 1k\nR1.2 -- R2.1\n").unwrap();
+    let mut window = Window::on(dir);
+    window.rest();
+    assert_eq!(window.desk.workbench.aim().0, 0);
+}
+
+#[test]
+fn a_view_waits_for_the_second_click_before_it_moves() {
+    let mut window = drawings();
+    let at = place_of(&mut window, View::Pcb, "R1");
+    window.desk.workbench.select(None);
+    window.rest();
+    window.desk.settings.follow = true;
+    window.rest();
+    let before = looks(&window);
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    window.frame(vec![Event::PointerMoved(at)]);
+    window.frame(vec![button(true)]);
+    window.frame(vec![button(false)]);
+    for _ in 0..5 {
+        window.frame(vec![]);
+    }
+    let soon = looks(&window);
+    assert_eq!(window.desk.workbench.selected.as_deref(), Some("R1"));
+    assert_eq!(soon[1], before[1]);
+    assert_ne!(soon[0], before[0]);
+    window.rest();
+    let after = looks(&window);
+    assert!((after[1][0] - 10.0).abs() < 0.01 && (after[1][1] - 10.0).abs() < 0.01, "{after:?}");
+}
+
 /// The first place, going over an area, where a click picks `part`.
 fn place_of(window: &mut Window, view: View, part: &str) -> Pos2 {
+    // The view is to keep still under the pointer.
+    window.desk.settings.follow = false;
     let rect = window.area(view).1;
     let body = rect.with_min_y(rect.top() + HEADER);
     // From the middle row out, for the parts are about there.

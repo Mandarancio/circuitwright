@@ -68,6 +68,10 @@ pub struct Settings {
     /// Whether the user has accepted the licence of EasyEDA's library, which
     /// lets its drawings be fetched.
     pub easyeda: bool,
+    /// Whether the drawings move to the part that is picked.
+    pub follow: bool,
+    /// Whether they also zoom, for the part to be seen well.
+    pub follow_zoom: bool,
     /// How much larger than usual everything in the window is.
     pub scale: f32,
     /// The keys of the window's commands that are not the usual ones:
@@ -84,6 +88,8 @@ impl Default for Settings {
             code_size: 13.5,
             editing: Editing::default(),
             easyeda: false,
+            follow: true,
+            follow_zoom: true,
             scale: 1.0,
             keys: BTreeMap::new(),
         }

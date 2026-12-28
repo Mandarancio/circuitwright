@@ -215,6 +215,11 @@ fn general(ui: &mut Ui, settings: &mut Settings) -> bool {
             ui.selectable_value(&mut settings.editing, editing, name);
         }
     });
+    let hint = "The schematic, the PCB and the 3D view move to the part picked in one of them or in the code";
+    row(ui, "Follow", hint, &mut |ui| {
+        ui.checkbox(&mut settings.follow, "Move to the part picked");
+        ui.add_enabled(settings.follow, egui::Checkbox::new(&mut settings.follow_zoom, "Zoom as well"));
+    });
     row(ui, "Simulator", "The ngspice program: its name, or the path to it", &mut |ui| {
         ui.add(egui::TextEdit::singleline(&mut settings.ngspice_path).desired_width(300.0));
     });

@@ -147,6 +147,11 @@ pub const WHEEL_POINTS_PER_STEP: f32 = 10.0;
 /// The share of the canvas a fitted drawing fills.
 const FIT_FILL: f32 = 0.9;
 
+/// The share of the canvas that a part looked at gets.
+pub const PART_FILL: f32 = 0.25;
+/// The shares at which it is seen well enough for the scale to stay.
+pub const PART_SEEN: std::ops::RangeInclusive<f32> = 0.08..=0.7;
+
 /// Which document point is where on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
@@ -275,6 +280,46 @@ impl Viewport {
             scale,
             centre: bounds.centre(),
         };
+    }
+
+    /// The same with `place` in the middle, a part of `all`: at the scale it
+    /// has when the place is well seen at that, or else with room around it:
+    /// at least `room` millimetres are to be seen each way. Without a `room`
+    /// the scale always stays.
+    pub fn looking_at(&self, place: Bounds, all: Bounds, canvas: Canvas, room: Option<f64>) -> Self {
+        let Some(room) = room else {
+            return Self { scale: self.scale, centre: place.centre() };
+        };
+        let nearest = canvas[0].min(canvas[1]) / room as f32;
+        let fitting = |bounds| {
+            let mut viewport = *self;
+            viewport.fit(bounds, canvas);
+            viewport
+        };
+        let mut target = fitting(place);
+        let full = target.scale / FIT_FILL;
+        if PART_SEEN.contains(&(self.scale / full)) {
+            target.scale = self.scale;
+        } else {
+            // No further away than where all is seen.
+            let wanted = (full * PART_FILL).min(nearest).max(fitting(all).scale).min(target.scale);
+            // What is small is never made smaller.
+            let small = self.scale / full < *PART_SEEN.start();
+            target.scale = if small { wanted.max(self.scale) } else { wanted };
+        }
+        target
+    }
+
+    /// What is `share` of the way from here to `other`.
+    pub fn towards(&self, other: &Self, share: f32) -> Self {
+        let mid = |a: Millimetres, b: Millimetres| Millimetres(a.0 + (b.0 - a.0) * f64::from(share));
+        Self {
+            scale: self.scale * (other.scale / self.scale).powf(share),
+            centre: Point {
+                x: mid(self.centre.x, other.centre.x),
+                y: mid(self.centre.y, other.centre.y),
+            },
+        }
     }
 }
 

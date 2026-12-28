@@ -1,6 +1,8 @@
 //! The PCB view: the board's copper, pads and missing connections, one
 //! layer on top.
 
+use std::collections::BTreeSet;
+
 use eframe::egui;
 use egui::epaint::PathShape;
 use cw_core::geometry::{Millimetres, Point};
@@ -84,6 +86,21 @@ pub struct Scene<'a> {
 /// The grid of the board, in millimetres.
 const GRID: f64 = 1.0;
 
+fn has_body(scene: &Scene) -> bool {
+    scene.body || scene.board.outline.len() >= 3
+}
+
+/// The box around all that the view shows.
+pub fn extent(scene: &Scene) -> Bounds {
+    if has_body(scene) { board_body(scene.board) } else { board_bounds(scene.board) }
+}
+
+/// The box around those of `parts`, by reference, that are on the board.
+pub fn place(board: &Board, parts: &BTreeSet<String>) -> Bounds {
+    let footprints = board.footprints.iter().filter(|f| parts.contains(&f.reference));
+    footprints.fold(Bounds::EMPTY, |all, footprint| all.union(footprint_body(footprint)))
+}
+
 /// Draws the board in `rect` and returns the reference of the footprint
 /// clicked.
 pub fn show(
@@ -93,8 +110,8 @@ pub fn show(
     nav: &mut Nav,
 ) -> Option<Click<String>> {
     let (board, layer) = (scene.board, scene.layer);
-    let has_body = scene.body || board.outline.len() >= 3;
-    let bounds = if has_body { board_body(board) } else { board_bounds(board) };
+    let has_body = has_body(scene);
+    let bounds = extent(scene);
     let response = nav.interact(ui, rect, bounds);
     let painter = ui.painter().with_clip_rect(rect);
     nav.paint_grid(&painter, rect, GRID);

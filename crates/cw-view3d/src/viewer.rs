@@ -5,7 +5,11 @@ use std::time::{Duration, Instant};
 
 use glam::Vec3;
 
+use crate::camera::eased;
 use crate::{Camera, DrawMode, Lit, Model, raster};
+
+/// How long the camera takes to get to a place, in seconds.
+const TRAVEL: f64 = 0.25;
 
 /// How much a point of scrolling zooms.
 const ZOOM_SPEED: f32 = 0.005;
@@ -25,6 +29,15 @@ pub struct Viewer {
     /// Whether the camera keeps the whole model in view; until the user
     /// moves it.
     fitted: bool,
+    /// The box it was sent to, until the user moves it.
+    place: Option<(Vec3, Vec3)>,
+    /// How much is to be seen there at the least, in millimetres, when it
+    /// may zoom.
+    room: Option<f32>,
+    /// Whether it is yet to set out for that.
+    sent: bool,
+    /// The way there: from where, to where, and since when.
+    way: Option<(Camera, Camera, f64)>,
     /// The last image drawn and what it shows; the model is only drawn
     /// again when one of these changes.
     drawn: Option<(View, egui::TextureHandle)>,
@@ -50,6 +63,10 @@ impl Default for Viewer {
             camera: Camera::default(),
             mode: DrawMode::default(),
             fitted: true,
+            place: None,
+            room: None,
+            sent: false,
+            way: None,
             drawn: None,
             cost: Duration::ZERO,
         }
@@ -87,14 +104,57 @@ impl Viewer {
 
     /// Keeps the whole model in view, until the user moves the camera.
     pub fn fit(&mut self) {
+        self.taken();
         self.fitted = true;
+    }
+
+    /// Goes to the box `place`, from the side it looks from: when it is
+    /// `sent` there, and after that when the place has moved, unless the
+    /// user has moved the camera. It zooms when there is a `room`: how much
+    /// is to be seen at the least, in millimetres.
+    pub fn follow(&mut self, place: (Vec3, Vec3), sent: bool, room: Option<f32>) {
+        self.room = room;
+        if sent || self.place.is_some_and(|before| before != place) {
+            self.place = Some(place);
+            self.sent = true;
+        }
+    }
+
+    /// Stays where it is, whatever becomes of the place it was sent to.
+    pub fn stay(&mut self) {
+        (self.place, self.sent, self.way) = (None, false, None);
+    }
+
+    /// The user moved the camera, which then is theirs.
+    fn taken(&mut self) {
+        self.fitted = false;
+        self.stay();
     }
 
     /// Looks from `yaw` and `pitch`, the whole model in view.
     pub fn look_from(&mut self, yaw: f32, pitch: f32) {
         self.camera.yaw = yaw;
         self.camera.pitch = pitch;
-        self.fitted = true;
+        self.fit();
+    }
+
+    /// Goes on to where the camera was sent.
+    fn travel(&mut self, ui: &egui::Ui, all: (Vec3, Vec3), aspect: f32) {
+        let now = ui.input(|input| input.time);
+        if let Some(place) = self.place.filter(|_| std::mem::take(&mut self.sent)) {
+            self.fitted = false;
+            self.way = Some((self.camera, self.camera.looking_at(place, all, aspect, self.room), now));
+        }
+        let Some((from, to, since)) = self.way else { return };
+        let share = ((now - since) / TRAVEL).clamp(0.0, 1.0) as f32;
+        // The user may turn it meanwhile.
+        self.camera.target = from.target.lerp(to.target, eased(share));
+        self.camera.distance = from.distance * (to.distance / from.distance).powf(eased(share));
+        if share < 1.0 {
+            ui.ctx().request_repaint();
+        } else {
+            self.way = None;
+        }
     }
 
     /// Draws the model in `rect`. A drag orbits; a drag with shift, or the
@@ -124,14 +184,16 @@ impl Viewer {
                 self.camera.orbit(response.drag_delta());
             } else {
                 self.camera.pan(response.drag_delta(), rect.height());
-                self.fitted &= response.drag_delta() == egui::Vec2::ZERO;
+                if response.drag_delta() != egui::Vec2::ZERO {
+                    self.taken();
+                }
             }
         }
         if response.hovered() {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             if scroll != 0.0 || pinch != 1.0 {
                 self.camera.zoom((scroll * ZOOM_SPEED).exp() * pinch);
-                self.fitted = false;
+                self.taken();
             }
         }
         let clicked = response.clicked().then(|| {
@@ -142,11 +204,12 @@ impl Viewer {
         });
         let clicked = clicked.map(|part| (part, response.double_clicked()));
         if let Some((None, true)) = clicked {
-            self.fitted = true;
+            self.fit();
         }
         if self.fitted {
             self.camera.frame(min, max, rect.aspect_ratio());
         }
+        self.travel(ui, (min, max), rect.aspect_ratio());
 
         let moving = self.camera != before && self.drawn.is_some();
         let coarse = moving && self.cost > FRAME_BUDGET;
@@ -308,6 +371,31 @@ mod tests {
         let camera = viewer.camera;
         viewer.set_model(&model(3.0));
         frame(&ctx, &mut viewer, vec![]);
+        assert_eq!(viewer.camera, camera);
+    }
+
+    #[test]
+    fn the_camera_goes_to_a_place_until_the_user_moves_it() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        frame(&ctx, &mut viewer, vec![]);
+        let far = viewer.camera.distance;
+        let place = |x: f32| (Vec3::new(x, 10.0, 0.0), Vec3::new(x + 20.0, 20.0, 0.0));
+        let still = |viewer: &mut Viewer| (0..40).for_each(|_| _ = frame(&ctx, viewer, vec![]));
+        viewer.follow(place(100.0), false, Some(1.0));
+        still(&mut viewer);
+        assert_eq!(viewer.camera.distance, far);
+        viewer.follow(place(100.0), true, Some(1.0));
+        still(&mut viewer);
+        assert_eq!(viewer.camera.target, Vec3::new(110.0, 15.0, 0.0));
+        assert!(viewer.camera.distance < far / 5.0);
+        viewer.follow(place(300.0), false, Some(1.0));
+        still(&mut viewer);
+        assert_eq!(viewer.camera.target, Vec3::new(310.0, 15.0, 0.0));
+        drag(&ctx, &mut viewer, PointerButton::Secondary, Modifiers::NONE);
+        let camera = viewer.camera;
+        viewer.follow(place(500.0), false, Some(1.0));
+        still(&mut viewer);
         assert_eq!(viewer.camera, camera);
     }
 

@@ -27,11 +27,18 @@ pub struct Nav {
     /// Whether the view keeps everything on screen; until the user moves
     /// it.
     fitted: bool,
+    /// The place it was sent to, until the user moves it.
+    place: Option<Bounds>,
+    /// The way there: from where, to where, and since when.
+    way: Option<(Viewport, Viewport, f64)>,
 }
+
+/// How long a view takes to get to a place, in seconds.
+const TRAVEL: f64 = 0.25;
 
 impl Default for Nav {
     fn default() -> Self {
-        Self { viewport: Viewport::default(), fitted: true }
+        Self { viewport: Viewport::default(), fitted: true, place: None, way: None }
     }
 }
 
@@ -39,6 +46,44 @@ impl Nav {
     /// Keeps everything on screen, until the user moves the view.
     pub fn fit(&mut self) {
         self.fitted = true;
+        self.stay();
+    }
+
+    /// Goes to `place`, a part of `all`: when it is `sent` there, and after
+    /// that when the place has moved, unless the user has moved the view. It
+    /// zooms when there is a `room`: how much of the drawing is to be seen
+    /// at the least, in millimetres.
+    pub fn follow(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        (place, all): (Bounds, Bounds),
+        sent: bool,
+        room: Option<f64>,
+    ) {
+        let moved = self.place.is_some_and(|before| before != place);
+        let canvas = canvas(rect);
+        if !(sent || moved) || place.is_empty() || canvas[0] <= 0.0 || canvas[1] <= 0.0 {
+            return;
+        }
+        if self.fitted {
+            self.viewport.fit(all, canvas);
+            self.fitted = false;
+        }
+        let target = self.viewport.looking_at(place, all, canvas, room);
+        self.place = Some(place);
+        self.way = Some((self.viewport, target, ui.input(|input| input.time)));
+    }
+
+    /// Stays where it is, whatever becomes of the place it was sent to.
+    pub fn stay(&mut self) {
+        (self.place, self.way) = (None, None);
+    }
+
+    /// The user moved the view, which then is theirs.
+    fn taken(&mut self) {
+        self.fitted = false;
+        self.stay();
     }
 
     /// Handles the pointer over `rect`: a drag with any button pans, the
@@ -50,7 +95,7 @@ impl Nav {
         let drag = response.drag_delta();
         if response.dragged() && drag != egui::Vec2::ZERO {
             self.viewport.pan([drag.x, drag.y]);
-            self.fitted = false;
+            self.taken();
         }
         if let Some(pointer) = response.hover_pos() {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -58,7 +103,17 @@ impl Nav {
             if factor != 1.0 {
                 let anchor = pointer - rect.min;
                 self.viewport.zoom(factor, [anchor.x, anchor.y], canvas);
-                self.fitted = false;
+                self.taken();
+            }
+        }
+        if let Some((from, to, since)) = self.way {
+            let share = ((ui.input(|input| input.time) - since) / TRAVEL).clamp(0.0, 1.0);
+            if share < 1.0 {
+                self.viewport = from.towards(&to, cw_view3d::eased(share as f32));
+                ui.ctx().request_repaint();
+            } else {
+                self.viewport = to;
+                self.way = None;
             }
         }
         if self.fitted && canvas[0] > 0.0 && canvas[1] > 0.0 {
@@ -177,6 +232,97 @@ mod tests {
         nav.fit();
         frame(&ctx, &mut nav, 300.0, vec![]);
         assert_ne!(nav.viewport(), &before);
+    }
+
+    /// Sends the view to a place and lets it get there.
+    fn send(ctx: &egui::Context, nav: &mut Nav, place: Bounds, sent: bool) -> Rect {
+        send_with(ctx, nav, place, sent, Some(1.0))
+    }
+
+    fn send_with(
+        ctx: &egui::Context,
+        nav: &mut Nav,
+        place: Bounds,
+        sent: bool,
+        room: Option<f64>,
+    ) -> Rect {
+        let mut rect = Rect::NOTHING;
+        for step in 0..30 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                time: Some(ctx.input(|input| input.time) + 0.02),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    rect = ui.max_rect();
+                    nav.follow(ui, rect, (place, bounds(100.0)), sent && step == 0, room);
+                    nav.interact(ui, rect, bounds(100.0));
+                });
+            });
+        }
+        rect
+    }
+
+    fn at(x: f64, y: f64) -> Bounds {
+        Bounds::around(Point { x: Millimetres(x), y: Millimetres(y) }, 1.0, 0.5)
+    }
+
+    #[test]
+    fn a_view_goes_to_a_place_and_stays_with_it() {
+        let (ctx, mut nav) = (egui::Context::default(), Nav::default());
+        frame(&ctx, &mut nav, 100.0, vec![]);
+        let far = nav.scale();
+        // Not before it is sent there.
+        send(&ctx, &mut nav, at(80.0, 20.0), false);
+        assert_eq!(nav.scale(), far);
+        let rect = send(&ctx, &mut nav, at(80.0, 20.0), true);
+        assert!((nav.to_screen(rect, [80.0, 20.0]) - rect.center()).length() < 0.5);
+        let near = nav.scale();
+        assert!(near > 4.0 * far, "{near} after {far}");
+        // The place moved, by a change to the drawing; it is seen well.
+        send(&ctx, &mut nav, at(30.0, 60.0), false);
+        assert!((nav.to_screen(rect, [30.0, 60.0]) - rect.center()).length() < 0.5);
+        assert_eq!(nav.scale(), near);
+        // The user takes over.
+        drag(&ctx, &mut nav, pos2(200.0, 150.0), pos2(260.0, 120.0));
+        let before = *nav.viewport();
+        send(&ctx, &mut nav, at(10.0, 10.0), false);
+        assert_eq!(nav.viewport(), &before);
+    }
+
+    #[test]
+    fn a_small_place_is_seen_with_what_is_around_it() {
+        let (ctx, mut nav) = (egui::Context::default(), Nav::default());
+        frame(&ctx, &mut nav, 100.0, vec![]);
+        let far = nav.scale();
+        let rect = send_with(&ctx, &mut nav, at(80.0, 20.0), true, Some(50.0));
+        assert!((nav.scale() * 50.0 - rect.height()).abs() < 0.1, "{}", nav.scale());
+        assert!(nav.scale() > far);
+        // The next one is as small, and at the same scale.
+        let near = nav.scale();
+        send_with(&ctx, &mut nav, at(30.0, 60.0), true, Some(80.0));
+        assert_eq!(nav.scale(), near);
+    }
+
+    #[test]
+    fn a_view_that_does_not_zoom_only_moves() {
+        let (ctx, mut nav) = (egui::Context::default(), Nav::default());
+        frame(&ctx, &mut nav, 100.0, vec![]);
+        let far = nav.scale();
+        let rect = send_with(&ctx, &mut nav, at(80.0, 20.0), true, None);
+        assert_eq!(nav.scale(), far);
+        assert!((nav.to_screen(rect, [80.0, 20.0]) - rect.center()).length() < 0.5);
+    }
+
+    #[test]
+    fn a_large_place_is_seen_whole_and_no_smaller_than_everything() {
+        let (ctx, mut nav) = (egui::Context::default(), Nav::default());
+        frame(&ctx, &mut nav, 100.0, vec![]);
+        let far = nav.scale();
+        let rect = send(&ctx, &mut nav, bounds(100.0), true);
+        assert_eq!(nav.scale(), far);
+        assert!(rect.contains(nav.to_screen(rect, [100.0, 100.0])));
     }
 
     #[test]

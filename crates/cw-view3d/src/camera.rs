@@ -76,6 +76,45 @@ impl Camera {
             (radius / half_angle.sin() * MARGIN).clamp(*DISTANCE.start(), *DISTANCE.end());
     }
 
+    /// The same looking at a box, a part of the model `all`, from the side
+    /// it does: as near as it is when the box is well seen from there, or
+    /// else with room around it: at least `room` millimetres are to be seen
+    /// each way. Without a `room` the distance always stays.
+    pub fn looking_at(
+        &self,
+        place: (Vec3, Vec3),
+        all: (Vec3, Vec3),
+        aspect: f32,
+        room: Option<f32>,
+    ) -> Self {
+        let Some(room) = room else {
+            return Self { target: (place.0 + place.1) / 2.0, ..*self };
+        };
+        let nearest = room / (2.0 * (self.fov / 2.0).tan() * aspect.min(1.0));
+        /// The share of the pane the box gets.
+        const FILL: f32 = 0.25;
+        /// The shares at which it is seen well enough to stay as near.
+        const SEEN: std::ops::RangeInclusive<f32> = 0.08..=0.7;
+        let framing = |(min, max)| {
+            let mut camera = *self;
+            camera.frame(min, max, aspect);
+            camera
+        };
+        let mut target = framing(place);
+        let near = target.distance;
+        target.distance = match SEEN.contains(&(near / self.distance)) {
+            true => self.distance,
+            // No further away than where all is seen.
+            false => {
+                let wanted = (near / FILL).max(nearest).min(framing(all).distance).max(near);
+                // What is small is never made smaller.
+                let small = near / self.distance < *SEEN.start();
+                if small { wanted.min(self.distance) } else { wanted }
+            }
+        };
+        target
+    }
+
     /// The camera position in world space.
     pub fn position(&self) -> Vec3 {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
@@ -89,9 +128,35 @@ impl Camera {
     }
 }
 
+/// How far a movement is, starting and ending gently, at `share` of its
+/// time.
+pub fn eased(share: f32) -> f32 {
+    share * share * (3.0 - 2.0 * share)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_box_is_looked_at_from_near_and_from_the_same_side() {
+        let mut camera = Camera::default();
+        let all = (Vec3::ZERO, Vec3::new(100.0, 2.0, 80.0));
+        camera.frame(all.0, all.1, 1.5);
+        let small = |x: f32| (Vec3::new(x, 1.0, 20.0), Vec3::new(x + 2.0, 1.0, 21.0));
+        let near = camera.looking_at(small(70.0), all, 1.5, Some(1.0));
+        assert_eq!(near.target, Vec3::new(71.0, 1.0, 20.5));
+        assert_eq!((near.yaw, near.pitch), (camera.yaw, camera.pitch));
+        assert!(near.distance < camera.distance / 5.0);
+        // The next one is as well seen from there.
+        assert_eq!(near.looking_at(small(10.0), all, 1.5, Some(1.0)).distance, near.distance);
+        assert_eq!(near.looking_at(all, all, 1.5, Some(1.0)).distance, camera.distance);
+        // With more around it, and without zooming.
+        let roomy = camera.looking_at(small(70.0), all, 1.5, Some(30.0));
+        assert!(roomy.distance > near.distance && roomy.distance < camera.distance);
+        let moved = camera.looking_at(small(70.0), all, 1.5, None);
+        assert_eq!((moved.target, moved.distance), (near.target, camera.distance));
+    }
 
     #[test]
     fn the_camera_looks_at_its_target_from_above() {
