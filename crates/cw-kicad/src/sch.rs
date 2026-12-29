@@ -1374,11 +1374,14 @@ fn symbol(node: &[Sexp]) -> Result<SymbolInstance, ReadError> {
     })
 }
 
-/// Whether the library symbol `lib_id` names is a power symbol.
+/// Whether the library symbol `lib_id` names is a power symbol, which gives
+/// its net a name. `PWR_FLAG` is marked as one too, but only says that its net
+/// is fed: taken for a name, it would join all the nets that have one.
 fn is_power_symbol(lib_symbols: &[LibSymbol], lib_id: &str) -> bool {
     lib_symbols
         .iter()
-        .any(|lib| lib.lib_id == lib_id && lib.power.is_some())
+        .filter(|lib| lib.lib_id == lib_id && lib.power.is_some())
+        .any(|lib| !lib.pins.iter().any(|pin| pin.pin_type == PinType::PowerOut))
 }
 
 /// A placed symbol as a document item. A power symbol is a label naming its
@@ -2033,6 +2036,16 @@ mod tests {
          (property \"Reference\" \"#PWR01\" (at 0 0 0) (hide yes))\
          (property \"Value\" \"GND\" (at 0 0 0))\
          (pin \"1\" (uuid \"0f6a5b1e-0000-4000-8000-000000000041\")))";
+
+    #[test]
+    fn a_power_flag_names_no_net() {
+        let pin = "(symbol \"PWR_FLAG_0_0\" (pin power_out line (at 0 0 90) (length 0) (name \"\") (number \"1\")))";
+        let library = power_lib("power:PWR_FLAG", &format!("(power global) {pin}"));
+        let flag = POWER_SYMBOL.replace("power:GND", "power:PWR_FLAG");
+        let file = read_schematic(&header(&format!("{library} {flag}"))).unwrap();
+        assert!(labels(&file.document).is_empty());
+        assert_eq!(file.document.items.len(), 1, "it is there as a symbol");
+    }
 
     #[test]
     fn a_power_symbol_is_a_power_label_naming_its_value() {
