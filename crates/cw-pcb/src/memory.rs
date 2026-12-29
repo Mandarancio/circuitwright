@@ -50,7 +50,7 @@ impl Kept {
 }
 
 /// Changed when the router would make something else of the same board.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// A number for a text, the same in every run of the program.
 fn digest(text: &str) -> String {

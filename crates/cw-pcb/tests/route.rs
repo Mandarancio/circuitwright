@@ -280,6 +280,24 @@ fn four_layers_join_what_two_cannot() {
 }
 
 #[test]
+fn six_layers_join_what_four_cannot() {
+    // So wide that two tracks at most pass each end of the wall on a layer.
+    let holes = (0..16).map(|i| pad(i, [0.0, i as f64], [1.8, 1.8], 0, Some(0.9)));
+    let wall = part("W1", [10.0, -7.5], holes.collect());
+    let ends = |name: &str, x: f64| {
+        let place = |i: usize| pad(i, [0.0, i as f64 * 1.3 - 7.0], [1.0, 0.5], i + 1, None);
+        part(name, [x, 0.0], (0..10).map(place).collect())
+    };
+    let mut start = board(vec![wall, ends("J1", 0.0), ends("J2", 20.0)]);
+    start.layers = Layer::stack(4);
+    assert!(!autoroute(&start, &all(&start, 0.9), &Rules::default()).unrouted.is_empty());
+    start.layers = Layer::stack(6);
+    let board = routed(start.clone(), &all(&start, 0.9), &Rules::default());
+    assert!(ratsnest(&board).is_empty(), "{:?}", ratsnest(&board));
+    assert!(board.segments.iter().any(|track| matches!(track.layer, Layer::Inner(3 | 4))));
+}
+
+#[test]
 fn pads_go_down_to_an_inner_plane_that_nothing_cuts() {
     let mut start = scattered(3, 16);
     start.layers = Layer::stack(4);

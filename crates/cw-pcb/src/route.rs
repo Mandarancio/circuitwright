@@ -1156,9 +1156,9 @@ impl<'a> Router<'a> {
             let used = f32::from(self.used_vias[flat]);
             for other in (0..self.layers.len()).filter(|other| *other != layer) {
                 let next = flat + other * nodes;
-                if self.class(&self.nets[index], next as u32).is_none() {
-                    continue;
-                }
+                let Some(class) = self.class(&self.nets[index], next as u32) else { continue };
+                // The track that goes on from there may be wider than the via.
+                let used = used.max(f32::from(self.used[class][next]));
                 let dearer = match others {
                     Others::Block if used > 0.0 => continue,
                     Others::Block => 1.0,
