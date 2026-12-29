@@ -33,6 +33,8 @@ not find the program, give its whole path, from `which circuitwright-cli`:
 | `language_guide`, `board_formats` | the language, and the standard boards |
 | `new_project`, `read_code`, `write_code`, `format_code` | the code |
 | `check`, `test`, `simulate`, `nets`, `components` | what is right and wrong with it |
+| `rules`, `rule_guide`, `propose_rule` | the linter's rules, and new ones to suggest |
+| `read_datasheet`, `learn_rules` | what to suggest, from a PDF or a reference design |
 | `build` | the files for KiCad and for the board maker |
 | `search_parts`, `show_part` | the libraries on this computer |
 | `search_online`, `import_part`, `fetch_part` | parts from elsewhere |
@@ -40,6 +42,12 @@ not find the program, give its whole path, from `which circuitwright-cli`:
 Each answers with the JSON of the [command](cli.md) that does the same.
 
 - `write_code` writes only `.ecl` files, and only within the project's folder.
+- `propose_rule` and `learn_rules` suggest [rules of the linter](rules.md) for the
+  project. Each waits in `rules/proposed` and does nothing until you
+  approve it: in the application's list of problems, which shows what it would
+  warn of, or with `circuitwright-cli rule approve <name>`. The server has no tool
+  to approve. An assistant that can also run commands or write files by itself
+  could do it that way: its own permissions are what prevents that.
 - `build` and `import_part` replace files of the same name. `check` keeps the
   board's tracks in the project's `.elec`.
 - Only the last row goes to the network. `search_online` sends the words of the

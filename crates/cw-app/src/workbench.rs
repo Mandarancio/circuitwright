@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use cw_build::rules;
 use cw_core::schematic::{Item, Schematic, SymbolInstance};
 use cw_lang::{self as lang, diagnostic::Diagnostic};
 use uuid::Uuid;
@@ -130,6 +131,9 @@ pub struct Workbench {
     visited: Vec<(PathBuf, usize)>,
     /// Diagnostics from the last parse of `buffer`.
     pub diagnostics: Vec<Diagnostic>,
+    /// The rules of the linter that wait for the user's approval, each with
+    /// what it would warn of.
+    pub suggested: Vec<(rules::Suggestion, Vec<Diagnostic>)>,
     /// The schematic of the last sound parse.
     pub schematic: Option<Schematic>,
     /// `schematic`, drawn.
@@ -207,6 +211,7 @@ impl Workbench {
             drafts: BTreeMap::new(),
             visited: Vec::new(),
             diagnostics: Vec::new(),
+            suggested: Vec::new(),
             schematic: None,
             drawing: None,
             sections: Vec::new(),
@@ -269,7 +274,7 @@ impl Workbench {
     }
 
     /// [`Workbench::resolve`] as if `changes` had been made to the files.
-    fn resolve_with(
+    pub(crate) fn resolve_with(
         &self,
         open: &Path,
         changes: &[(PathBuf, String)],
@@ -298,6 +303,11 @@ impl Workbench {
         }
         let draft = self.drafts.iter().find(|(draft, _)| same_file(path, draft));
         draft.map(|(_, draft)| draft.buffer.clone())
+    }
+
+    /// The first file of the project of code, be it open or not.
+    pub fn first_file(&self) -> Option<&Path> {
+        self.sources.first().map(|source| source.path.as_path())
     }
 
     /// The entry of the project, where that is not the open file.
@@ -377,10 +387,24 @@ impl Workbench {
                 (document, diagnostics, Vec::new())
             }
         };
+        let entry = self.sources.first().map(|source| source.path.clone());
+        let rules = entry.as_deref().map_or_else(|| cw_doc::Rules::built_in().clone(), rules::of);
+        let suggested = entry.map(|entry| rules::suggestions(&entry, &rules)).unwrap_or_default();
+        self.suggested = suggested.into_iter().map(|suggestion| (suggestion, Vec::new())).collect();
         if diagnostics.is_empty() {
             match cw_doc::lower_unrouted(&document) {
                 Ok(mut lowered) => {
                     diagnostics.append(&mut lowered.warnings);
+                    let texts: Vec<&str> = match self.sources.is_empty() {
+                        true => vec![&self.buffer],
+                        false => self.sources.iter().map(|source| source.text.as_str()).collect(),
+                    };
+                    diagnostics.extend(cw_doc::lint(&lowered, &texts, &rules));
+                    for (suggestion, would) in &mut self.suggested {
+                        if let Ok(rule) = &suggestion.rule {
+                            *would = rules::trial(&lowered, &texts, &rules, rule);
+                        }
+                    }
                     self.shown = Some(document.clone());
                     diagnostics.extend(self.show(lowered));
                 }
@@ -991,6 +1015,9 @@ impl Workbench {
     }
 
     fn watch(&mut self, mut files: Vec<PathBuf>) {
+        if let Some(entry) = self.sources.first() {
+            files.extend(rules::watched(&entry.path));
+        }
         files.extend(self.open_file.clone());
         files.extend(self.pcb.file.clone());
         files.sort();
@@ -1004,6 +1031,19 @@ impl Workbench {
                 watched.1 = modified(path);
             }
         }
+    }
+
+    /// Puts a suggested rule of the linter in force, as the user was shown
+    /// it, or deletes it.
+    pub fn decide(&mut self, name: &str, approve: bool) {
+        let Some(entry) = self.sources.first().map(|source| source.path.clone()) else { return };
+        let Some((suggestion, _)) = self.suggested.iter().find(|one| one.0.name == name) else { return };
+        let done = match approve {
+            true => rules::approve(&entry, name, Some(&suggestion.text)),
+            false => rules::reject(&entry, name),
+        };
+        self.message = done.err();
+        self.refresh();
     }
 
     /// Takes in what other programs have changed on disk. An open file with
@@ -1036,7 +1076,9 @@ impl Workbench {
         if let Some(board) = self.pcb.file.clone().filter(|board| changed.contains(board)) {
             self.load_board(&board);
         }
-        if changed.iter().any(|path| has_extension(path, "ecl")) {
+        let folders = self.sources.first().map(|entry| rules::watched(&entry.path)).unwrap_or_default();
+        let of_rules = |path: &PathBuf| has_extension(path, "toml") || folders.contains(path);
+        if changed.iter().any(|path| has_extension(path, "ecl") || of_rules(path)) {
             self.refresh();
         }
         !changed.is_empty()
@@ -1673,6 +1715,33 @@ board "demo" {
         workbench.set_buffer("VCC = 5V\nR1 = 1k\nVCC -- R1\n".into());
         assert_eq!(workbench.diagnostics.len(), 1);
         assert!(!workbench.outdated() && workbench.schematic.is_some());
+    }
+
+    #[test]
+    fn a_suggested_rule_shows_up_and_waits_for_the_user() {
+        let dir = std::env::temp_dir().join(format!("cw-rules-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let entry = dir.join("main.ecl");
+        let code = "part chip { left 1 A, 2 B\n top 8 VCC\n bottom 4 GND }\nVCC = 5V\nU1 = chip\n\
+                    C1 = 100nF\nVCC -- U1.VCC\nU1.GND -- GND\nVCC -- C1 -- GND\nU1.A -- U1.B\n";
+        std::fs::write(&entry, code).unwrap();
+        let mut workbench = Workbench::empty(dir.clone());
+        workbench.open_path(entry.clone());
+        assert_eq!((workbench.diagnostics.len(), workbench.suggested.len()), (0, 0));
+        // Another program suggests it while the project is open.
+        let rule = "about = \"a chip without a bead\"\nmessage = \"no bead at {pins}\"\n\
+                    [[pin]]\nrole = \"supply\"\n[needs]\npart = \"inductor\"\n";
+        rules::propose(&entry, "bead", rule).unwrap();
+        rules::propose(&entry, "other", rule).unwrap();
+        assert!(workbench.check_disk());
+        assert!(workbench.diagnostics.is_empty());
+        assert_eq!(workbench.suggested.len(), 2);
+        assert_eq!(workbench.suggested[0].1.len(), 1, "what it would say");
+        workbench.decide("bead", true);
+        workbench.decide("other", false);
+        assert!(workbench.suggested.is_empty() && workbench.message.is_none());
+        assert_eq!(workbench.diagnostics[0].rule.as_deref(), Some("bead"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

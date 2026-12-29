@@ -11,6 +11,18 @@ pub enum Piece {
         /// Whether the block has ended.
         closed: bool,
     },
+    /// The model wants a tool used.
+    Call { call: Call, closed: bool },
+}
+
+/// A tool to be used, as a model asks for it: a block that begins with
+/// ```` ```use ```` and its name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub tool: String,
+    /// What follows the tool's name.
+    pub name: String,
+    pub text: String,
 }
 
 /// Takes an answer apart, also one that is still being written.
@@ -18,28 +30,28 @@ pub fn pieces(answer: &str) -> Vec<Piece> {
     let answer = without_thoughts(answer);
     let mut pieces = Vec::new();
     let mut text = String::new();
-    let mut code: Option<(Option<String>, String)> = None;
+    let mut code: Option<(&str, String)> = None;
     for line in answer.split_inclusive('\n') {
         let fence = line.trim().strip_prefix("```");
         code = match (code.take(), fence) {
             (None, Some(head)) => {
                 push_text(&mut pieces, &mut text);
-                Some((file_in(head), String::new()))
+                Some((head, String::new()))
             }
             (None, None) => {
                 text += line;
                 None
             }
-            (Some((file, body)), Some("")) => {
-                pieces.push(block(file, body, true));
+            (Some((head, body)), Some("")) => {
+                pieces.push(block(head, body, true));
                 None
             }
-            (Some((file, body)), _) => Some((file, body + line)),
+            (Some((head, body)), _) => Some((head, body + line)),
         };
     }
     push_text(&mut pieces, &mut text);
-    if let Some((file, body)) = code {
-        pieces.push(block(file, body, false));
+    if let Some((head, body)) = code {
+        pieces.push(block(head, body, false));
     }
     pieces
 }
@@ -57,6 +69,41 @@ pub fn changes(answer: &str) -> Vec<(String, String)> {
     changes
 }
 
+/// The tools that an answer asks for.
+pub fn calls(answer: &str) -> Vec<Call> {
+    let calls = pieces(answer).into_iter();
+    calls.filter_map(|piece| if let Piece::Call { call, closed: true } = piece { Some(call) } else { None }).collect()
+}
+
+/// The answer up to the last tool it asks for: what comes after is only made
+/// up, for the model has not seen yet what comes of that.
+pub fn until_calls(answer: &str) -> &str {
+    let body = without_thoughts(answer);
+    let start = answer.len() - body.len();
+    let (mut at, mut end) = (start, None);
+    let mut inside = None;
+    for line in body.split_inclusive('\n') {
+        at += line.len();
+        inside = match (inside, line.trim().strip_prefix("```")) {
+            (None, Some(head)) => Some(call_in(head).is_some()),
+            (Some(call), Some("")) => {
+                if call {
+                    end = Some(at);
+                }
+                None
+            }
+            (inside, _) => inside,
+        };
+    }
+    end.map_or(answer, |end| &answer[..end])
+}
+
+/// What a model thought aloud before its answer, where it is in the text.
+pub fn thoughts(answer: &str) -> &str {
+    let Some(thoughts) = answer.trim_start().strip_prefix("<think>") else { return "" };
+    thoughts.split_once("</think>").map_or(thoughts, |parts| parts.0).trim()
+}
+
 /// The answer with the text of files taken out, except for their names: to
 /// remind a model of what it said.
 pub fn shortened(answer: &str) -> String {
@@ -71,6 +118,7 @@ pub fn shortened(answer: &str) -> String {
                 short += &format!("(Here was a new version of {file}.)");
             }
             Piece::Code { text, .. } => short += &format!("```ecl\n{text}```"),
+            Piece::Call { call, .. } => short += &format!("(Here you used {}.)", call.tool),
         }
     }
     short
@@ -83,7 +131,17 @@ fn push_text(pieces: &mut Vec<Piece>, text: &mut String) {
     }
 }
 
-fn block(file: Option<String>, mut text: String, closed: bool) -> Piece {
+fn call_in(head: &str) -> Option<(String, String)> {
+    let mut words = head.trim().strip_prefix("use")?.split([' ', ':']).filter(|word| !word.is_empty());
+    head.trim()[3..].starts_with([' ', ':']).then_some(())?;
+    Some((words.next()?.to_string(), words.next().unwrap_or_default().to_string()))
+}
+
+fn block(head: &str, mut text: String, closed: bool) -> Piece {
+    if let Some((tool, name)) = call_in(head) {
+        return Piece::Call { call: Call { tool, name, text }, closed };
+    }
+    let file = file_in(head);
     // The name may be in a comment that is the first line.
     let named = || {
         let name = text.lines().next()?.trim().strip_prefix('#')?.trim();

@@ -1,0 +1,11 @@
+about = "a crystal without its load capacitors"
+why = "It swings at its frequency only with the load that its data sheet states."
+message = "no load capacitor from {pins} to ground: each side needs one, about 2 × (CL - 3pF) by the data sheet"
+
+[[pin]]
+part = "crystal"
+on = "signal"
+
+[needs]
+part = "capacitor"
+to = "ground"

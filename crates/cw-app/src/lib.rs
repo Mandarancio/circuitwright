@@ -20,6 +20,8 @@ pub mod highlight;
 pub mod host;
 mod routing;
 pub mod sim;
+pub mod suggest;
+pub mod tools;
 pub mod key;
 pub mod keymap;
 pub use cw_build::settings;

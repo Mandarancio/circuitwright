@@ -13,7 +13,7 @@ Language Server Protocol gets from it:
   circuit means, for instance join two nets, is refused;
 - what a name is: a part with its nets, a circuit with its ports, a library part
   with its pins, footprint and data sheet;
-- errors and warnings as you type;
+- errors and warnings as you type, those of the linter with the name of their rule;
 - the outline of a file and its formatting.
 
 The application's own editor has the same: `Ctrl+.` completes, `F12` (or

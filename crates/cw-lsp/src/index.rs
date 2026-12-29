@@ -335,6 +335,7 @@ fn span_of(item: &Item) -> Span {
         Item::Circuit(item) => item.span,
         Item::Part(item) => item.span,
         Item::NetDecl(item) => item.span,
+        Item::Interface(item) => item.span,
         Item::Test(item) => item.span,
         Item::Assign(item) => item.span,
         Item::Connect(item) => item.span,
@@ -684,6 +685,11 @@ impl<'a> Builder<'a> {
             Item::Connect(connect) => {
                 for term in &connect.chain {
                     self.term(term, scope);
+                }
+            }
+            Item::Interface(interface) => {
+                for net in &interface.nets {
+                    self.path(net.span, scope, true);
                 }
             }
             Item::NetDecl(NetDecl { name, terms, span }) => {

@@ -5,16 +5,20 @@ mod common;
 use std::sync::atomic::AtomicBool;
 
 use common::{Server, ollama};
-use cw_ai::{Finish, Kind, Message, Provider, chat, models};
+use cw_ai::{Finish, Heard, Kind, Message, Provider, chat, models};
 
 fn provider(kind: Kind, url: &str) -> Provider {
-    Provider { kind, url: url.into(), model: "small".into(), key: "s3cret".into(), context: 9000 }
+    Provider { kind, url: url.into(), model: "small".into(), key: "s3cret".into(), context: 9000, web: true }
 }
 
 fn ask(provider: &Provider) -> (String, Result<Finish, String>) {
     let mut answer = String::new();
     let messages = [Message::system("rules"), Message::user("why?")];
-    let end = chat(provider, &messages, &AtomicBool::new(false), &mut |piece| answer += piece);
+    let end = chat(provider, &messages, &AtomicBool::new(false), &mut |heard| {
+        if let Heard::Text(piece) = heard {
+            answer += piece;
+        }
+    });
     (answer, end)
 }
 
@@ -62,6 +66,26 @@ fn what_the_server_complains_about_is_passed_on() {
 }
 
 #[test]
+fn what_a_model_reasons_is_told_apart() {
+    let ollama = "{\"message\":{\"thinking\":\"Hm\",\"content\":\"\"}}\n{\"message\":{\"content\":\"Yes\"},\"done\":true}\n";
+    let openai = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Hm\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Yes\"},\"finish_reason\":\"stop\"}]}\n\n",
+    );
+    for (kind, body) in [(Kind::Ollama, ollama), (Kind::OpenAi, openai)] {
+        let server = Server::new(vec![(200, body.into())]);
+        let (mut thoughts, mut answer) = (String::new(), String::new());
+        let never = AtomicBool::new(false);
+        chat(&provider(kind, &server.url), &[Message::user("?")], &never, &mut |heard| match heard {
+            Heard::Text(text) => answer += text,
+            Heard::Thought(text) => thoughts += text,
+        })
+        .unwrap();
+        assert_eq!((thoughts.as_str(), answer.as_str()), ("Hm", "Yes"));
+    }
+}
+
+#[test]
 fn a_stream_that_breaks_off_is_an_error() {
     let half = (200, "{\"message\":{\"content\":\"Be\"},\"done\":false}\n".to_string());
     let server = Server::new(vec![half]);
@@ -85,8 +109,10 @@ fn stopping_ends_the_answer() {
         &provider(Kind::Ollama, &server.url),
         &[Message::user("go")],
         &stop,
-        &mut |piece| {
-            answer += piece;
+        &mut |heard| {
+            if let Heard::Text(piece) = heard {
+                answer += piece;
+            }
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         },
     );

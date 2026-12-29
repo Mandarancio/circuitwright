@@ -185,6 +185,8 @@ pub(crate) struct Elaborator<'a> {
     inputs: Vec<Input>,
     /// What is between two members of a chain, and the node they meet in.
     wires: Vec<(Span, usize)>,
+    /// The nets that the code says are of an interface.
+    interfaces: Vec<(ast::Ident, ast::Ident, usize)>,
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -211,6 +213,7 @@ impl<'a> Elaborator<'a> {
             entered: Vec::new(),
             inputs: Vec::new(),
             wires: Vec::new(),
+            interfaces: Vec::new(),
             warnings: Vec::new(),
         };
         this.define(&document.items, SHEET)?;
@@ -223,6 +226,7 @@ impl<'a> Elaborator<'a> {
                 match item {
                     Item::NetDecl(decl) => this.net_decl(decl, scope)?,
                     Item::Connect(connect) => this.connect(connect, scope)?,
+                    Item::Interface(interface) => this.interface(interface, scope)?,
                     _ => {}
                 }
             }
@@ -1211,6 +1215,14 @@ impl<'a> Elaborator<'a> {
         self.no_short(decl.span)
     }
 
+    fn interface(&mut self, interface: &'a ast::Interface, scope: usize) -> Result<()> {
+        for net in &interface.nets {
+            let node = self.single(&net.name, scope, net.span)?;
+            self.interfaces.push((interface.name.clone(), net.clone(), node));
+        }
+        Ok(())
+    }
+
     fn connect(&mut self, connect: &'a Connect, scope: usize) -> Result<()> {
         self.chain(&connect.chain, scope)?;
         self.no_short(connect.span)
@@ -1529,6 +1541,9 @@ impl<'a> Elaborator<'a> {
         let wires = self.wires.iter();
         let net = |node: &usize| roots.get(&self.root(*node)).cloned();
         meanings.wires = wires.filter_map(|(span, node)| Some((*span, net(node)?))).collect();
+        let interfaces = self.interfaces.iter();
+        meanings.interfaces =
+            interfaces.map(|(name, said, node)| (name.clone(), said.clone(), net(node))).collect();
         meanings
     }
 

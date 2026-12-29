@@ -10,6 +10,7 @@ Circuitwright is an open-source EDA workbench: a Rust/egui desktop app with circ
 - `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `cw-doc/tests/guide.rs` checks both; change them with the language.
 - `docs/cli.md` is the guide to the `circuitwright-cli` command.
 - `docs/assistants.md` is the guide to the MCP server and the skill in `skills/circuitwright`.
+- `docs/rules.md` is the guide to the linter's rule files.
 - `docs/editors.md` is the guide to the language server in Emacs, Neovim and Helix.
 - `docs/features.md`, `tasks/retarget-opensource-eda.md` and `tasks/prd*` predate the rebuild. Their statements that Emacs or Python is the delivery target are superseded.
 
@@ -29,6 +30,7 @@ cargo run -p cw-cli -- --project <dir> netlist      # headless CLI (binary `circ
 cargo run -p cw-cli -- --project <dir|.ecl> check|sim|test|build
 cargo run -p cw-cli -- fmt [--check] <file.ecl>...  # layout of the code
 cargo run -p cw-cli -- part search <words>          # the catalogue; also show, online, import
+cargo run -p cw-cli -- --project <dir> rule list      # the linter's rules; also show, propose, approve
 cargo run -p cw-cli -- lsp                          # language server on stdio
 ```
 
@@ -44,6 +46,7 @@ Emacs tests (from `emacs/circuitwright-emacs/`; same pattern for `atopile-emacs`
 
 ### External tools
 
+- `poppler` (`pdftotext`, `pdftoppm`): data sheets. Tests that read a PDF return early without it.
 - `kicad-cli` (KiCad 10): ERC, Gerber export, the 3D view's model and netlist parity. Tests comparing against it silently return early when it is missing, so a green run without it does not prove KiCad compatibility.
 - `ngspice`: simulation. `cw-app/tests/thermal.rs` runs it for real and fails without it; `CIRCUITWRIGHT_NGSPICE` overrides the binary there.
 
@@ -82,9 +85,13 @@ Emacs tests (from `emacs/circuitwright-emacs/`; same pattern for `atopile-emacs`
 - SPICE models: a model file becomes an `Item::Models`; `cw-doc/src/models.rs` reads it and `elaborate.rs` picks the model of each part and matches its pins. The choice travels as hidden `Sim.*` fields, and `Lowered::models` has the text of only the models used. Simulate with `spice::emit_with` and that text, or every such part is left out. With models, ngspice runs with `ngbehavior=ltpsa`, for vendors' files are in PSpice's and LTspice's dialects.
 - ngspice knows nodes as `n1`, `n2`, …; only `cw_sim::spice::Emitted` can map them back to nets. Read an operating point with `Emitted::op_point`, not `parse_op`.
 - `cw-ai` talks to a language model over HTTP (Ollama's protocol and OpenAI's) and knows nothing of the window. It sends `docs/language.md` to the model with every question, so that guide is part of the product: keep it short and right. `cw-app/src/assistant.rs` is the talk itself: it describes the project, tries a proposed file with `Workbench::check`, sends it back at most twice when it has errors, and puts it in the editor (`Workbench::replace`, unsaved) only when the user accepts. Tests use the stand-in server in `cw-ai/tests/common`; no test needs a model.
+- The assistant's tools are blocks in its answer (```` ```use search ````), so that any model can use them: `cw_ai::answer::calls` reads them, `cw_ai::prompt` explains them (`TOOLS`, only with room for results), `cw-app/src/tools.rs` does them on a thread, and the results are the next question (`Origin::Tools`). None may change the project beyond `datasheets/` and `rules/proposed`. It fetches only addresses that the user, the project or a result named, for one that a model makes up could carry the project away: keep that check. `cw_parts::web` fetches and searches, never in the user's own network (`Reach::Anywhere` is for tests).
 - `cw-lsp` knows what names in the code mean. `index.rs` follows the name rules of `elaborate.rs` over the code as written, not unfolded, and goes on where that stops at an error: change the two together. Completion words are in `complete.rs` (`WORDS`), so a new keyword needs an entry there. `rename` tries its edits on a copy and refuses when any name then means something else. `server.rs` is the protocol for other editors (synchronous, on `lsp-server`); the app calls `cw_lsp::Project` directly (`Workbench::names`, `desk/helper.rs`).
 - `cw-build` is what the app and the CLI both do with a project of code: find its first file (`find`), read, lower and route it (`Design`), change the board's size in the code (`shape`), simulate and test it (`sim::run_all`), write its files (`export`), and the user's settings (`settings`). Put such an operation there, not in a front end. `cw-cli/src/code.rs` only shapes the JSON.
 - `cw_build::export::sheet` turns a lowered schematic into one that KiCad loads; `lowered.schematic` itself is not. KiCad refuses a sheet with a wire of more than two points or a second colon in a library id, and says only "Failed to load schematic". `cw-build/tests/kicad.rs` compares our nets, names included, with KiCad's.
+- The linter is `cw-doc/src/lint.rs`: what rules can ask of the nets of a `Lowered`, by the role of each pin. The rules themselves are TOML files, read by `cw-doc/src/rules.rs`: the built-in ones in `cw-doc/rules/` (`BUILT_IN` lists them, `names.toml` has the kinds of parts and the interfaces), a project's own in its folder `rules`. `docs/rules.md` is the guide to them, which a test checks and the MCP server hands out. `lower_project` adds what the linter finds; the window, which lowers by itself, calls `cw_doc::lint` too. `Diagnostic::rule` names the rule, which `# allow: <rule>` in the code silences; `interface i2c a, b` says what nets are for. A new rule also goes in `docs/language.md`, and must say nothing about `examples/`.
+- Rules out of files: `cw-doc/src/learn.rs` has the `Finding`, what a pin has or needs, which writes itself as a rule, and finds them in a circuit; `cw-build/src/reference.rs` reads the design (KiCad or code), `cw-build/src/datasheet.rs` a PDF, by poppler and the assistant's model. `believe` there drops what the text does not bear out: keep that check, and a rule read from a drawing marked as such. Its tests make their own PDF and use the stand-in server.
+- Rules that a language model suggests wait in `rules/proposed` (`cw_build::rules`), where the linter does not look. Only the user approves them, in the Problems view or with `rule approve`: never add an MCP tool for that.
 - `cw_lang::format` indents by blocks and changes nothing within a line.
 - DSL `test` blocks are evaluated by `cw-doc/src/tests.rs`. That is product code, not the crate's unit tests.
 

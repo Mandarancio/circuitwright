@@ -28,6 +28,8 @@ mod views;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
@@ -51,6 +53,7 @@ use crate::palette::fuzzy_score;
 use crate::settings::Settings;
 use crate::parts::{Import, Making, Shelf};
 use crate::shell::Shell;
+use crate::suggest;
 use crate::theme;
 use crate::workbench::{Workbench, file_name};
 
@@ -164,6 +167,8 @@ pub struct Desk {
     may_close: bool,
     /// An export under way; it ends with a word about it.
     export: Option<Receiver<String>>,
+    /// Rules being read out of a file: what it is at, and the way to stop it.
+    reading: Option<(Receiver<String>, Arc<AtomicBool>)>,
     looked: f64,
     autosaved: f64,
 }
@@ -233,6 +238,7 @@ impl Desk {
             covered: false,
             may_close: false,
             export: None,
+            reading: None,
             looked: 0.0,
             autosaved: 0.0,
         }
@@ -251,6 +257,7 @@ impl Desk {
         self.palette(ctx, &mut commands);
         self.helper.dialogs(ctx, &mut self.workbench);
         shelf::dialogs(ctx, &mut self.shelf, &mut self.look, &mut self.workbench, &mut self.settings);
+        self.learn_from_catalogue();
         if let Some(mut preferences) = self.preferences.take()
             && preferences.ui(ctx, &mut self.settings, &mut self.keys)
         {
@@ -300,6 +307,18 @@ impl Desk {
         }
         if self.assistant.poll(&self.workbench) {
             next = Some(Duration::from_millis(50));
+        }
+        if let Some((words, _)) = &self.reading {
+            match words.try_recv() {
+                Ok(word) => {
+                    self.workbench.message = Some(word);
+                    // What it found is on disk now.
+                    self.workbench.check_disk();
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.reading = None,
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
         if let Some(export) = &self.export {
             match export.try_recv() {
@@ -440,6 +459,7 @@ impl Desk {
             Command::NewPart => {
                 self.shelf.making = Some(Making::fresh());
             }
+            Command::SuggestRules => self.suggest_rules(),
             Command::ImportParts => self.shelf.import = Some(Import::default()),
             Command::Fit => {
                 if let Some((id, view)) = area.and_then(|id| Some((id, self.layout.view(id)?))) {
@@ -593,6 +613,62 @@ impl Desk {
         Some(source.with_file_name(format!("{stem}{suffix}")))
     }
 
+    /// Asks for a data sheet or a design and has rules made of it, about the
+    /// chip picked if one is. While it is at that, stops it.
+    fn suggest_rules(&mut self) {
+        if let Some((_, stop)) = &self.reading {
+            stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let Some(entry) = self.workbench.first_file().map(Path::to_path_buf) else {
+            self.workbench.message = Some("Rules are for a project of code: open one first".into());
+            return;
+        };
+        let picked = self.workbench.selected.clone();
+        let dialog = rfd::FileDialog::new()
+            .set_title("A data sheet, or a design that works")
+            .add_filter("Data sheets and designs", &["pdf", "kicad_pro", "kicad_sch", "ecl"]);
+        self.read_for_rules(move |provider, stop, tell| {
+            let file = dialog.pick_file()?;
+            Some(suggest::rules_from(&entry, &file, picked, provider, stop, tell))
+        });
+    }
+
+    /// Does what the catalogue asks for: has rules made of the data sheet of
+    /// a part, or stops that.
+    fn learn_from_catalogue(&mut self) {
+        self.shelf.learning = self.reading.is_some();
+        let Some((part, source)) = self.shelf.learn.take() else { return };
+        if let Some((_, stop)) = &self.reading {
+            stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let Some(entry) = self.workbench.first_file().map(Path::to_path_buf) else {
+            self.workbench.message = Some("Rules are for a project of code: open one first".into());
+            return;
+        };
+        self.read_for_rules(move |provider, stop, tell| {
+            Some(suggest::rules_of(&entry, &part, &source, provider, stop, tell))
+        });
+    }
+
+    /// Runs `read` on a thread of its own and shows what it says.
+    fn read_for_rules(
+        &mut self,
+        read: impl FnOnce(&cw_ai::Provider, &AtomicBool, &dyn Fn(String)) -> Option<String> + Send + 'static,
+    ) {
+        let provider = self.assistant.with_key();
+        let (sender, words) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.reading = Some((words, stop.clone()));
+        std::thread::spawn(move || {
+            let tell = |word| _ = sender.send(word);
+            if let Some(word) = read(&provider, &stop, &tell) {
+                tell(word);
+            }
+        });
+    }
+
     fn export_gerbers(&mut self) {
         if self.workbench.routing() {
             self.workbench.message = Some("The board is still being routed".into());
@@ -690,6 +766,8 @@ impl Desk {
             items(ui, &self.keys, &[Show(View::Parts)], commands);
             ui.separator();
             items(ui, &self.keys, &[NewPart, ImportParts], commands);
+            ui.separator();
+            items(ui, &self.keys, &[SuggestRules], commands);
         });
         ui.menu_button("View", |ui| {
             let views: Vec<Command> = self.views().map(Show).collect();
@@ -798,6 +876,18 @@ impl Desk {
                 let label = RichText::new(text).color(colour);
                 if ui.add(egui::Label::new(label).sense(Sense::click())).clicked() {
                     commands.push(Command::Show(View::Problems));
+                }
+                let suggested = self.workbench.suggested.len();
+                if suggested > 0 {
+                    ui.separator();
+                    let text = match suggested {
+                        1 => "1 suggested rule".to_string(),
+                        _ => format!("{suggested} suggested rules"),
+                    };
+                    let label = egui::Label::new(text).sense(Sense::click());
+                    if ui.add(label).on_hover_text("For you to approve or reject").clicked() {
+                        commands.push(Command::Show(View::Problems));
+                    }
                 }
                 let unsaved = self.workbench.unsaved();
                 if !unsaved.is_empty() {

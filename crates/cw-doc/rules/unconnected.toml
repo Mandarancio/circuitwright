@@ -1,0 +1,10 @@
+about = "an input or a supply pin that is connected to nothing"
+message = "nothing is connected to {pins}"
+connected = true
+
+[[pin]]
+role = "input"
+
+[[pin]]
+part = "chip"
+role = ["supply", "ground"]

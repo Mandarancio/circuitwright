@@ -1,0 +1,6 @@
+about = "outputs of several parts on one net"
+message = "the outputs {pins} drive one net"
+one_per_net = true
+
+[[pin]]
+role = "output"

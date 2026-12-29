@@ -9,6 +9,9 @@
 
 mod arrange;
 mod elaborate;
+pub mod learn;
+pub mod lint;
+pub mod rules;
 pub mod lower;
 pub mod meaning;
 mod models;
@@ -20,6 +23,8 @@ pub mod tests;
 mod track;
 
 pub use elaborate::{kind_pins, kinds, pin_called};
+pub use lint::lint;
+pub use rules::Rules;
 pub use lower::{lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};
 pub use meaning::{Meanings, Thing};
 pub use section::{Section, Sheet, Subsheet, draw_section};

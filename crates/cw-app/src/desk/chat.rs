@@ -6,13 +6,14 @@ use eframe::egui::{
     self, Color32, FontId, Id, Key, KeyboardShortcut, Margin, Modifiers, RichText, Ui, vec2,
 };
 use cw_ai::Kind;
+use cw_ai::answer::thoughts;
 use cw_ai::answer::{Piece, pieces};
 use cw_ai::diff::{Hunk, Line, count};
 
 use super::editor::Highlighter;
 use super::icons::{self, Icon};
 use super::rich;
-use crate::assistant::{Assistant, Decision, Progress, Proposal};
+use crate::assistant::{Assistant, Decision, Origin, Progress, Proposal};
 use crate::theme;
 use crate::workbench::Workbench;
 
@@ -151,6 +152,13 @@ fn setup(ui: &mut Ui, assistant: &mut Assistant) {
             ui.weak("for the code, the talk and the answer");
         });
         ui.end_row();
+
+        ui.label("Web");
+        ui.checkbox(&mut assistant.provider.web, "May search it and fetch data sheets").on_hover_text(
+            "Its words go to DuckDuckGo, or the part's name to LCSC. Data sheets are kept in the \
+             project's folder datasheets. It fetches only what you, the project or a result named.",
+        );
+        ui.end_row();
     });
 
     match &assistant.models {
@@ -273,18 +281,37 @@ fn talk(
     let can_undo = assistant.can_undo(index, workbench);
     let turn = &mut assistant.turns[index];
     ui.add_space(6.0);
-    if turn.automatic {
-        ui.collapsing(RichText::new("The change did not work: asked for a better one").weak(), |ui| {
-            ui.weak(&turn.question);
-        });
-    } else {
+    match &turn.origin {
+        Origin::Repair => {
+            ui.collapsing(RichText::new("The change did not work: asked for a better one").weak(), |ui| {
+                ui.weak(&turn.question);
+            });
+        }
+        Origin::Tools(used) => {
+            for (number, used) in used.iter().enumerate() {
+                let title = RichText::new(&used.what).weak();
+                egui::CollapsingHeader::new(title).id_salt(("used", number)).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&used.result).small()).selectable(true).wrap());
+                });
+            }
+        }
+        Origin::User => {
         let frame = egui::Frame::NONE.fill(theme::HEADER).corner_radius(6);
         frame.inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(egui::Label::new(&turn.question).selectable(true).wrap());
         });
+        }
     }
     ui.add_space(4.0);
+    // Some servers send it apart, others in the answer.
+    let reasoned = if turn.thoughts.is_empty() { thoughts(&turn.answer) } else { turn.thoughts.trim() };
+    if !reasoned.is_empty() {
+        let title = RichText::new("Reasoning").weak();
+        egui::CollapsingHeader::new(title).id_salt("reasoning").show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(reasoned).weak()).selectable(true).wrap());
+        });
+    }
 
     let writing = turn.progress == Progress::Writing;
     let parts = pieces(&turn.answer);
@@ -300,6 +327,8 @@ fn talk(
             Piece::Code { file: Some(file), text, closed: false } if writing => {
                 ui.weak(format!("Writing {file}: {} lines", text.lines().count()));
             }
+            // What came of it is below.
+            Piece::Call { .. } => {}
             Piece::Code { text, .. } => {
                 ui.push_id(number, |ui| rich::code(ui, &text, "ecl", highlighter));
             }
@@ -309,9 +338,17 @@ fn talk(
         Progress::Writing => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                if nothing {
+                if nothing && !reasoned.is_empty() {
+                    ui.weak("Reasoning");
+                } else if nothing {
                     ui.weak("Thinking. The first answer takes longer: the model has to be loaded");
                 }
+            });
+        }
+        Progress::Using(what) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak(what);
             });
         }
         Progress::Broken(why) => _ = ui.colored_label(theme::WARN, *why),

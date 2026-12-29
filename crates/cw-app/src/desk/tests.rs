@@ -328,6 +328,8 @@ fn drawings() -> Window {
 #[test]
 fn the_drawings_follow_the_cursor_in_the_code() {
     let mut window = drawings();
+    // The 3D view gets its model whenever KiCad is done with it.
+    let looks = |window: &Window| looks(window)[..2].to_vec();
     let before = looks(&window);
     let at = |name: &str| CODE.find(name).unwrap() + 1;
     window.desk.workbench.cursor_at(at("R2 ="), true);

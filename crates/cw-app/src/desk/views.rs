@@ -716,7 +716,62 @@ fn results(ui: &mut Ui, rect: Rect, view: View, context: &mut Context) {
     }
 }
 
+/// The rules that someone suggests for the project, for the user to decide
+/// on.
+fn suggested(ui: &mut Ui, workbench: &mut Workbench) {
+    let mut decided = None;
+    let mut goal = None;
+    for (suggestion, would) in &workbench.suggested {
+        ui.horizontal_wrapped(|ui| {
+            icons::dot(ui, theme::FAINT);
+            ui.weak("Suggested rule");
+            ui.strong(&suggestion.name).on_hover_text(RichText::new(&suggestion.text).monospace());
+            match &suggestion.rule {
+                Ok(rule) => ui.label(format!("warns of {}", rule.about)),
+                Err(error) => ui.label(format!("cannot be read: {error}")),
+            };
+            if suggestion.replaces {
+                ui.colored_label(theme::WARN, "replaces the rule there is");
+            }
+            if suggestion.rule.is_ok()
+                && ui.small_button("Approve").on_hover_text("Puts it in the project's folder rules").clicked()
+            {
+                decided = Some((suggestion.name.clone(), true));
+            }
+            if ui.small_button("Reject").on_hover_text("Deletes the suggestion").clicked() {
+                decided = Some((suggestion.name.clone(), false));
+            }
+        });
+        if let Ok(rule) = &suggestion.rule {
+            ui.indent(&suggestion.name, |ui| {
+                if !rule.why.is_empty() {
+                    ui.weak(&rule.why);
+                }
+                for problem in would {
+                    let text = format!("Would warn: {}", problem.message);
+                    if ui.selectable_label(false, RichText::new(text).weak()).clicked() {
+                        goal = Some(problem.span);
+                    }
+                }
+                if would.is_empty() {
+                    ui.weak("Would warn of nothing now");
+                }
+            });
+        }
+    }
+    if !workbench.suggested.is_empty() {
+        ui.separator();
+    }
+    if let Some((name, approve)) = decided {
+        workbench.decide(&name, approve);
+    }
+    if let Some(span) = goal {
+        workbench.go_to(span);
+    }
+}
+
 fn problems(ui: &mut Ui, workbench: &mut Workbench) {
+    suggested(ui, workbench);
     if workbench.diagnostics.is_empty() && workbench.pcb.violations.is_empty() {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
@@ -741,6 +796,11 @@ fn problems(ui: &mut Ui, workbench: &mut Workbench) {
             ui.monospace(RichText::new(format!("{line}:{column}")).color(theme::FAINT));
             if ui.selectable_label(false, &problem.message).clicked() {
                 goal = Some(problem.span);
+            }
+            if let Some(rule) = &problem.rule {
+                ui.weak(rule).on_hover_text(format!(
+                    "A rule of the linter. If this is meant, add to the line:  # allow: {rule}"
+                ));
             }
         });
     }

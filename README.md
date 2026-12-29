@@ -131,6 +131,7 @@ some seconds the first time. It is an example, and has not been built.
 
 - [The `.ecl` language](docs/language.md)
 - [The command line](docs/cli.md)
+- [The linter's rules](docs/rules.md), and how to write your own
 - [Using other editors](docs/editors.md)
 - [Using AI assistants](docs/assistants.md), with an MCP server and a skill
 

@@ -22,6 +22,7 @@ use crate::layout::View;
 use crate::nav::Nav;
 use crate::parts::{Import, Job, Making, Pick, Picked, Preview, Shelf, Subject};
 use crate::settings::Settings;
+use crate::suggest;
 use crate::view3d::Source;
 use crate::workbench::Workbench;
 use crate::{canvas, pcb, theme};
@@ -547,6 +548,9 @@ fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbe
                 {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&entry.datasheet));
                 }
+                if entry.sort == Sort::Part && entry.datasheet.starts_with("http") {
+                    learn_button(ui, shelf, Some(&entry.id), || suggest::Source::Address(entry.datasheet.clone()));
+                }
                 if entry.sort == Sort::Part
                     && ui.button("Name it…").on_hover_text("Make a kind of part of your own from this").clicked()
                 {
@@ -617,6 +621,7 @@ fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbe
                 } else if ui.button("Data sheet").clicked() {
                     shelf.find_sheet(offer);
                 }
+                learn_button(ui, shelf, draft.symbol.as_deref(), || suggest::Source::Offer((**offer).clone()));
                 if ui.button("Shop").on_hover_text(offer.page()).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(offer.page()));
                 }
@@ -640,6 +645,27 @@ fn about(ui: &mut Ui, shelf: &mut Shelf, picked: &mut Picked, workbench: &Workbe
         picked.look();
     }
     draw
+}
+
+/// The button that has a part's data sheet read for rules.
+fn learn_button(ui: &mut Ui, shelf: &mut Shelf, symbol: Option<&str>, source: impl Fn() -> suggest::Source) {
+    if shelf.learning {
+        if ui.button("Stop reading").clicked() {
+            shelf.learn = Some((String::new(), source()));
+        }
+        return;
+    }
+    let button = ui.add_enabled(symbol.is_some(), egui::Button::new("Learn rules"));
+    let button = button.on_hover_text(
+        "Fetch the data sheet into the project and have the assistant's model suggest rules of it, \
+         for you to approve in Problems",
+    );
+    let button = button.on_disabled_hover_text("Rules are about pins: name them first");
+    if let Some(symbol) = symbol
+        && button.clicked()
+    {
+        shelf.learn = Some((symbol.to_string(), source()));
+    }
 }
 
 /// The button that puts a part in the code; it can be dragged too.

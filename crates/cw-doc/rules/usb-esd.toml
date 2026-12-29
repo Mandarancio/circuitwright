@@ -1,0 +1,12 @@
+about = "USB data lines that leave the board without protection against ESD"
+why = "The contacts can be touched, and a discharge into them can destroy the chip behind."
+message = "no ESD protection at {pins}: put a TVS array for USB, such as USBLC6-2SC6, next to the connector"
+
+[[pin]]
+part = "connector"
+interface = "usb"
+on = "signal"
+
+[needs]
+part = "protection"
+through = ["resistor", "inductor"]

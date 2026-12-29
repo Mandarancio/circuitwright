@@ -27,6 +27,30 @@ fn the_first_and_the_parts_example_lower() {
     }
 }
 
+/// Every rule in the guide to them can be read, with the words of its
+/// `names.toml`.
+#[test]
+fn the_rules_in_their_guide_are_read() {
+    let guide = std::fs::read_to_string(root().join("docs/rules.md")).unwrap();
+    let folder = std::env::temp_dir().join(format!("cw-guide-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(folder.join("rules")).unwrap();
+    let pieces: Vec<&str> =
+        guide.split("```toml\n").skip(1).map(|piece| piece.split("```").next().unwrap()).collect();
+    assert_eq!(pieces.len(), 3);
+    for (number, piece) in pieces.iter().enumerate() {
+        let name = if piece.starts_with("[interface") { "names".into() } else { format!("rule-{number}") };
+        std::fs::write(folder.join("rules").join(format!("{name}.toml")), piece).unwrap();
+    }
+    let rules = cw_doc::Rules::of(&folder);
+    assert!(rules.wrong.is_empty(), "{:?}", rules.wrong);
+    assert!(rules.interfaces().any(|name| name == "can"));
+    for rule in &cw_doc::Rules::built_in().all {
+        let language = std::fs::read_to_string(root().join("docs/language.md")).unwrap();
+        assert!(language.contains(&format!("`{}`", rule.name)), "{} is not in the guide", rule.name);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 #[test]
 fn the_example_projects_have_no_problems() {
     let kicad = cw_pcb::library::footprint("Package_DIP:DIP-8_W7.62mm").is_ok();
@@ -41,6 +65,8 @@ fn the_example_projects_have_no_problems() {
         let told = |w: &&cw_lang::Diagnostic| kicad || !w.message.contains("footprint");
         let warnings: Vec<_> = lowered.warnings.iter().filter(told).collect();
         assert!(warnings.is_empty(), "{warnings:?}");
+        let texts: Vec<&str> = project.texts.iter().map(String::as_str).collect();
+        assert_eq!(cw_doc::lint(&lowered, &texts, cw_doc::Rules::built_in()), []);
         let Some(board) = lowered.board else {
             assert!(!has_board);
             continue;

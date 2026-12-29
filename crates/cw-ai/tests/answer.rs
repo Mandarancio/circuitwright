@@ -1,6 +1,6 @@
 //! What is read out of an answer, and what a model is told.
 
-use cw_ai::answer::{Piece, changes, pieces};
+use cw_ai::answer::{Call, Piece, calls, changes, pieces, shortened, thoughts, until_calls};
 use cw_ai::diff::{Line, diff};
 use cw_ai::prompt::{Exchange, Project, messages};
 
@@ -43,6 +43,22 @@ fn the_last_version_of_a_file_counts() {
 fn thoughts_are_not_part_of_the_answer() {
     assert_eq!(pieces("<think>\n```ecl main.ecl\nx\n```\n</think>\nYes."), [Piece::Text("Yes.".into())]);
     assert_eq!(pieces("<think>still at it"), []);
+}
+
+#[test]
+fn a_block_can_ask_for_a_tool() {
+    let call = |tool: &str, name: &str, text: &str| Call { tool: tool.into(), name: name.into(), text: text.into() };
+    let answer = "Let me look.\n```use search\nNE555 pdf\n```\n```use propose_rule ne555\nabout = \"x\"\n```\n";
+    let made_up = format!("{answer}It says 5 V.\n");
+    assert_eq!(calls(&made_up), [call("search", "", "NE555 pdf\n"), call("propose_rule", "ne555", "about = \"x\"\n")]);
+    assert_eq!(until_calls(&made_up), answer);
+    assert_eq!(shortened("```use search\nx\n```"), "(Here you used search.)");
+    // One that is still being written, or is none.
+    assert_eq!(calls("```use search\nNE5"), []);
+    assert_eq!(calls("```user\nx\n```\n```ecl\nR1 = 1k\n```"), []);
+    assert_eq!(calls("<think>\n```use search\nx\n```\n</think>Yes."), []);
+    assert_eq!(until_calls("Yes."), "Yes.");
+    assert_eq!((thoughts("<think>\nHm\n</think>Yes."), thoughts("<think>Hm"), thoughts("Yes.")), ("Hm", "Hm", ""));
 }
 
 #[test]

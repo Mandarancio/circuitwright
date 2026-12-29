@@ -33,6 +33,8 @@ pub struct Provider {
     /// How many tokens the question, all that goes with it and the answer
     /// may have together.
     pub context: usize,
+    /// Whether it may have the web searched and data sheets fetched.
+    pub web: bool,
 }
 
 impl Default for Provider {
@@ -43,6 +45,7 @@ impl Default for Provider {
             model: String::new(),
             key: String::new(),
             context: 16_384,
+            web: true,
         }
     }
 }
@@ -100,24 +103,73 @@ pub enum Role {
     Assistant,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// Pictures that go with it, as PNG. Not every model sees them.
+    pub pictures: Vec<Vec<u8>>,
 }
 
 impl Message {
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: Role::System, content: content.into() }
+        Self { role: Role::System, content: content.into(), pictures: Vec::new() }
     }
 
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: Role::User, content: content.into() }
+        Self { role: Role::User, content: content.into(), pictures: Vec::new() }
     }
 
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: Role::Assistant, content: content.into() }
+        Self { role: Role::Assistant, content: content.into(), pictures: Vec::new() }
     }
+
+    /// As the server wants it.
+    fn sent(&self, kind: Kind) -> Value {
+        let pictures = self.pictures.iter().map(|picture| base64(picture));
+        match kind {
+            _ if self.pictures.is_empty() => json!({ "role": self.role, "content": self.content }),
+            Kind::Ollama => json!({
+                "role": self.role,
+                "content": self.content,
+                "images": pictures.collect::<Vec<_>>(),
+            }),
+            Kind::OpenAi => {
+                let mut content = vec![json!({ "type": "text", "text": self.content })];
+                content.extend(pictures.map(|picture| {
+                    let url = format!("data:image/png;base64,{picture}");
+                    json!({ "type": "image_url", "image_url": { "url": url } })
+                }));
+                json!({ "role": self.role, "content": content })
+            }
+        }
+    }
+}
+
+/// Bytes as text, as JSON needs them.
+pub fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let byte = |at: usize| u32::from(three.get(at).copied().unwrap_or(0));
+        let all = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for at in 0..4 {
+            match at <= three.len() {
+                true => text.push(LETTERS[(all >> (18 - 6 * at)) as usize & 63] as char),
+                false => text.push('='),
+            }
+        }
+    }
+    text
+}
+
+/// A piece of what a model says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard<'a> {
+    /// Of the answer.
+    Text(&'a str),
+    /// Of what it reasons before that, where the server tells it apart.
+    Thought(&'a str),
 }
 
 /// How an answer ended.
@@ -163,14 +215,15 @@ fn complaint(value: &Value) -> Option<String> {
     Some(text.map_or_else(|| error.to_string(), str::to_owned))
 }
 
-/// Sends `messages` and hands the answer to `on_text` piece by piece. Waits
+/// Sends `messages` and hands the answer to `hear` piece by piece. Waits
 /// until it ends; `stop` is looked at between the pieces.
 pub fn chat(
     provider: &Provider,
     messages: &[Message],
     stop: &AtomicBool,
-    on_text: &mut dyn FnMut(&str),
+    hear: &mut dyn FnMut(Heard),
 ) -> Result<Finish, String> {
+    let messages: Vec<Value> = messages.iter().map(|message| message.sent(provider.kind)).collect();
     let (path, body) = match provider.kind {
         Kind::Ollama => (
             "api/chat",
@@ -217,15 +270,20 @@ pub fn chat(
         if let Some(error) = complaint(&value) {
             return Err(format!("{}: {error}", provider.host()));
         }
-        let (text, reason) = match provider.kind {
-            Kind::Ollama => (&value["message"]["content"], &value["done_reason"]),
+        let (said, reason) = match provider.kind {
+            Kind::Ollama => (&value["message"], &value["done_reason"]),
             Kind::OpenAi => {
                 let choice = &value["choices"][0];
-                (&choice["delta"]["content"], &choice["finish_reason"])
+                (&choice["delta"], &choice["finish_reason"])
             }
         };
-        if let Some(text) = text.as_str().filter(|text| !text.is_empty()) {
-            on_text(text);
+        let part = |name: &str| said[name].as_str().filter(|text| !text.is_empty());
+        // Each server has its own word for it, and some send it under two.
+        if let Some(text) = ["reasoning_content", "reasoning", "thinking"].into_iter().find_map(part) {
+            hear(Heard::Thought(text));
+        }
+        if let Some(text) = part("content") {
+            hear(Heard::Text(text));
         }
         if let Some(reason) = reason.as_str() {
             finish = Some(if reason == "length" { Finish::CutOff } else { Finish::Complete });
@@ -258,4 +316,26 @@ pub fn models(provider: &Provider) -> Result<Vec<String>, String> {
         entries.iter().filter_map(|entry| Some(entry[name].as_str()?.to_owned())).collect();
     names.sort();
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_as_text() {
+        for (bytes, text) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
+            assert_eq!(base64(bytes.as_bytes()), text);
+        }
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
+    }
+
+    #[test]
+    fn a_picture_goes_as_each_server_wants_it() {
+        let mut message = Message::user("what is this?");
+        assert_eq!(message.sent(Kind::OpenAi), json!({ "role": "user", "content": "what is this?" }));
+        message.pictures.push(b"foo".to_vec());
+        assert_eq!(message.sent(Kind::Ollama)["images"], json!(["Zm9v"]));
+        assert_eq!(message.sent(Kind::OpenAi)["content"][1]["image_url"]["url"], "data:image/png;base64,Zm9v");
+    }
 }

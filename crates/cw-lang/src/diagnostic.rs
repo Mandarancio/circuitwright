@@ -15,6 +15,8 @@ pub struct Diagnostic {
     pub severity: Severity,
     /// Optional suggested replacement text (fix-it), for IDE integration.
     pub fix: Option<FixIt>,
+    /// The rule of the linter that it is of.
+    pub rule: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +33,7 @@ impl Diagnostic {
             message: message.into(),
             severity: Severity::Error,
             fix: None,
+            rule: None,
         }
     }
 
@@ -40,7 +43,13 @@ impl Diagnostic {
             message: message.into(),
             severity: Severity::Warning,
             fix: None,
+            rule: None,
         }
+    }
+
+    pub fn of_rule(mut self, rule: &str) -> Self {
+        self.rule = Some(rule.to_string());
+        self
     }
 
     pub fn with_fix(mut self, fix: FixIt) -> Self {

@@ -31,6 +31,8 @@ pub enum Command {
     NewPart,
     /// The dialog that brings parts from files or the net.
     ImportParts,
+    /// Has the linter's rules made out of a data sheet or a good design.
+    SuggestRules,
     Show(View),
     Fit,
     SplitRight,
@@ -54,7 +56,7 @@ impl Command {
         let mut all = vec![Simulate, Build, Projects, OpenFile, SwitchFile, Save, SaveAll, NewFile];
         all.extend([ExportGerbers, ExportGlb]);
         all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
-        all.extend([NewPart, ImportParts]);
+        all.extend([NewPart, ImportParts, SuggestRules]);
         all.extend(View::ALL.map(Show));
         all.extend([
             Fit,
@@ -117,6 +119,7 @@ impl Command {
             Command::Format => "Format the code".into(),
             Command::NewPart => "New part…".into(),
             Command::ImportParts => "Import parts…".into(),
+            Command::SuggestRules => "Rules from a data sheet or reference design…".into(),
             Command::Show(view) => format!("Show {}", view.name()),
             Command::Fit => "Fit view".into(),
             Command::SplitRight => "Split area right".into(),

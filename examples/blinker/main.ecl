@@ -13,6 +13,7 @@ R2 = 47k pkg=axial
 R3 = 470 pkg=axial
 C1 = 10uF pkg="Capacitor_THT:CP_Radial_D5.0mm_P2.50mm"
 C2 = 10nF pkg="Capacitor_THT:C_Disc_D3.0mm_W1.6mm_P2.50mm"
+C3 = 100nF pkg="Capacitor_THT:C_Disc_D3.0mm_W1.6mm_P2.50mm"
 D1 = led red pkg="LED_THT:LED_D5.0mm"
 
 # The rate: 1.4 / ((R1 + 2 R2) C1) = 1.4 Hz
@@ -21,6 +22,7 @@ J1.1 -- VCC
 J1.2 -- GND
 
 VCC -- (U1.VCC, U1.RESET)
+VCC -- C3 -- GND                 # next to the chip
 VCC -- R1 -- U1.DISCH -- R2 -- timing -- C1 -- GND
 timing -- (U1.TRIG, U1.THRES)
 U1.CONT -- C2 -- GND
@@ -40,6 +42,7 @@ board "blinker" {
     place R3 at 20, 8 rotated 180
     place C1 at 14, 18 rotated 90
     place C2 at 14, 30 rotated 180
+    place C3 at 25, 10
     place D1 at 4, 14 rotated 90
     plane GND
     route all 0.3mm

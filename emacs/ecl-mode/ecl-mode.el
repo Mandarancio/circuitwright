@@ -36,7 +36,7 @@
   `((,(rx bol (* space) (or "circuit" "part") (+ space) (group (+ (or word ?_))))
      1 font-lock-function-name-face)
     (,(rx bol (* space)
-          (group (or "import" "circuit" "part" "param" "net" "simulate" "test" "board"
+          (group (or "import" "circuit" "part" "param" "net" "interface" "simulate" "test" "board"
                      "project" "input" "output" "bidir" "place" "route" "track" "via" "plane" "pair"
                      "match" "layers" "rules" "left" "right" "top" "bottom" "pins"
                      "footprint" "model"))

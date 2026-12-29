@@ -325,14 +325,14 @@ the user shapes freely, Blender-style:
 
 | # | Deliverable | Acceptance |
 |---|---|---|
-| R1 | `cw-lang`: lexer+parser+AST for circuit DSL, unit tests | parses §3.1 sketch; error spans on bad input |
-| R2 | `cw-doc` merge: DSL AST → Schematic document; round-trip serializer | `ecl` → doc → `.kicad_sch` via cw-sch; doc edits re-serialize to `ecl` |
-| R3 | App shell: 3-column layout, file tree, code editor with highlighting+diagnostics | open a project, edit DSL, see errors inline |
+| R1 | `cw-lang`: lexer+parser+AST for circuit DSL, unit tests ✅ | parses §3.1 sketch; error spans on bad input |
+| R2 | `cw-doc` merge: DSL AST → Schematic document; round-trip serializer ✅ | `ecl` → doc → `.kicad_sch` via cw-sch; doc edits re-serialize to `ecl` |
+| R3 | App shell: 3-column layout, file tree, code editor with highlighting+diagnostics ✅ | open a project, edit DSL, see errors inline |
 | R4 | Schematic tab live: DSL buffer drives canvas; canvas edits write back to DSL | split view stays in sync both directions |
 | R5 | Sim pipeline: ngspice op/dc/ac/tran from DSL `simulate` block; plot pane | divider op = 3.33V plotted; AC bode plot with cursors ✅ |
 | R6 | Thermal: power→temp table + PCB heatmap overlay ✅ | R2 in demo at 28°C, heatmap colors match |
 | R7 | PCB model: `cw-pcb` Board/Pad/Track/Via/Zone + DRC + ratsnest + app PCB view (layers, ratsnest, thermal overlay) ✅ | demo board DRC clean, board renders with overlay |
-| R8 | PCB lowering: `board{}` DSL blocks → `cw_pcb::Board` (option 1); gerber export via kicad-cli | `.ecl` board block lowers + renders + DRCs clean; gerbers zip |
+| R8 | PCB lowering: `board{}` DSL blocks → `cw_pcb::Board` (option 1); gerber export via kicad-cli ✅ | `.ecl` board block lowers + renders + DRCs clean; gerbers zip |
 | R9 | 3D viewer: glb load, orbit, export ✅ | demo board renders in 3D |
 | R10 | AI chat: Ollama ask/propose-diff with accept/reject ✅ | "propose: add decoupling cap" produces reviewable diff |
 | R11 | LSP: `cw-lsp` server — cross-refs, completion, hover, diagnostics, rename; standalone (`circuitwright-cli lsp`) + embedded in app ✅ | eglot in Emacs gets completions + go-to-def on a `.ecl` file |
@@ -348,7 +348,28 @@ the user shapes freely, Blender-style:
 
 ## 9. Immediate next steps
 
-1. `cargo new crates/cw-lang` — lexer for the DSL (tokens: ident, number
+1. ✅ `cargo new crates/cw-lang` — lexer for the DSL (tokens: ident, number
    with units, string, `--`, `.`, `{ }`, `=`, newlines-as-separators).
-2. Parser skeleton + AST types matching §3.1.
-3. First test: parse `divider.ecl` from §3.1 into a typed AST.
+2. ✅ Parser skeleton + AST types matching §3.1.
+3. ✅ First test: parse `divider.ecl` from §3.1 into a typed AST.
+
+## 10. Roadmap
+
+What comes after R13, in no fixed order.
+
+- [ ] Circuit linter, shown as warnings in the LSP
+    - [x] General rules based on pin roles, such as a decoupling cap near every power pin
+    - [x] Interface tags and rules: I2C pull-ups, USB-C ESD protection, crystal load caps
+    - [x] MCP feature so a user's own LLM can suggest rules, with user approval
+    - [x] Rules stored as plain files in the repo, with no server and no data collection by default
+    - [x] Rules from a data sheet (PDF) or a reference design, for the user to approve
+    - [x] Learn rules from the data sheet of a part in the catalogue, fetched by itself
+    - [x] Tools for the assistant: the web, data sheets, rules, parts, prices, simulation; its reasoning to unfold
+    - [ ] Try a small local LLM with a tight prompt and JSON output, before any fine-tuning
+- [ ] Hybrid routing: draw a trace by hand and the tool generates the code
+- [ ] Controlled impedance
+    - [ ] Stackup editor with real fab stackups, such as JLC's standard ones
+    - [ ] One-line impedance rules per net, such as 90 ohm differential for USB
+    - [ ] Autorouter respects the calculated width and spacing
+- [x] Check the autorouter is not hardwired to 4 layers, so 6 can come later:
+  `layers 6` works; `layers auto` still stops at 4

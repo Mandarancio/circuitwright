@@ -1,0 +1,11 @@
+about = "an open-collector or open-drain output that nothing pulls up"
+message = "{pins} only pulls down: it needs a resistor to a supply"
+per = "net"
+
+[[pin]]
+role = "open-collector"
+on = "signal"
+
+# A load or a resistor, wherever that goes on to.
+[needs]
+part = ["!chip", "!capacitor"]

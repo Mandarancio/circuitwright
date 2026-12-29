@@ -1,0 +1,43 @@
+# The words that the rules use for parts and nets. A project's own
+# rules/names.toml adds to these.
+
+# Kinds of parts, by the names of their symbols. That of a part of one's own is
+# the name that the code gives it. A `chip` is any part with a supply pin that
+# is no connector.
+[kind.resistor]
+symbol = ["*:R", "*:R_*"]
+
+[kind.capacitor]
+symbol = ["*:C", "*:C_*"]
+
+[kind.inductor]
+symbol = ["*:L", "*:L_*", "*:FerriteBead*"]
+
+[kind.diode]
+symbol = ["*:D", "*:D_*", "*:LED*", "Diode:*"]
+
+[kind.crystal]
+symbol = ["*:Crystal*"]
+
+[kind.connector]
+symbol = ["Connector*:*", "*:Conn_*"]
+reference = ["J", "P", "CN"]
+
+# What takes a discharge from outside to ground.
+[kind.protection]
+symbol = [
+    "Power_Protection:*", "Diode:ESD*", "*:D_TVS*", "*:*TVS*", "*:*ESD*",
+    "*:*USBLC*", "*:*PRTR*", "*:*SP05*", "*:*IP4220*", "*:*TPD?E*", "*:Varistor*",
+]
+
+# Interfaces, by the usual names of their pins and nets. Where a net is called
+# otherwise the code can say it: `interface i2c data, clock`.
+[interface.i2c]
+about = "I2C and SMBus: a data and a clock line that everything on them only pulls down"
+pin = ["SDA", "SDA?", "SCL", "SCL?", "*_SDA", "*_SCL", "SMBDAT*", "SMBCLK*", "!SCLK"]
+net = ["SDA", "SDA?", "SCL", "SCL?", "*_SDA", "*_SCL", "SDA_*", "SCL_*", "SMBDAT*", "SMBCLK*", "!SCLK"]
+
+[interface.usb]
+about = "The two data lines of USB 2.0"
+pin = ["D+", "D-", "D?+", "D?-", "USB_D*", "USB_P", "USB_N"]
+net = ["USB_D*", "USB_P", "USB_N", "USBDP*", "USBDM*", "USBDN*", "D+", "D-"]

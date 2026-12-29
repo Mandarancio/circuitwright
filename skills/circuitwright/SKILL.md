@@ -22,6 +22,10 @@ answer with the same JSON.
 | run the tests | `test` | `… test` |
 | simulate | `simulate` | `… sim` |
 | see what is connected | `nets`, `components` | `… nets`, `… components` |
+| see the linter's rules | `rules` | `… rule list` |
+| suggest a rule | `rule_guide`, `propose_rule` | `circuitwright-cli rule guide`, `… rule propose <name> <file>` |
+| read a data sheet | `read_datasheet` | `… datasheet <file.pdf> [--part U3]` |
+| rules from a reference design | `learn_rules` | `… rule learn <design> [--part U3]` |
 | find a part or footprint | `search_parts` | `circuitwright-cli part search <words> [--footprints]` |
 | see its pins and footprints | `show_part` | `circuitwright-cli part show <Lib:Name>` |
 | find a part on sale | `search_online` | `circuitwright-cli part online <words>` |
@@ -87,7 +91,12 @@ have none.
 
 ## Before you say it is done
 
-- `check` is `ok`, with no `problems`, no `violations` and `unrouted` 0.
+- `check` is `ok`, with no `problems`, no `violations` and `unrouted` 0. A problem
+  with a `rule` is the linter's: mend the circuit, or, only where it is meant, add
+  `# allow: <rule>` and the reason to the part's line.
+- Where a data sheet asks for something that the linter does not check and that
+  will matter again, suggest a rule with its source in `why`. Only the user
+  approves it, so quote the page and the sentence: never run `rule approve` or write to `rules/` yourself.
 - `test` passes, and you have read `left_out`.
 - Say plainly that the design is not built or measured, and that pins,
   footprints and ratings need a look at the data sheets before it is ordered.

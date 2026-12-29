@@ -58,6 +58,11 @@ fn sound<'a>(entry: &Path, design: &'a Design) -> Result<&'a Lowered, CliError> 
 }
 
 fn problems(design: &Design) -> Vec<Value> {
+    told(design, &design.problems)
+}
+
+/// Problems with their places in the code.
+pub fn told(design: &Design, problems: &[cw_lang::Diagnostic]) -> Vec<Value> {
     let problem = |problem: &cw_lang::Diagnostic| {
         let (file, line, column) = design.place(problem.span);
         let severity = match problem.severity {
@@ -70,9 +75,10 @@ fn problems(design: &Design) -> Vec<Value> {
             "line": line,
             "column": column,
             "message": problem.message,
+            "rule": problem.rule,
         })
     };
-    design.problems.iter().map(problem).collect()
+    problems.iter().map(problem).collect()
 }
 
 /// `circuitwright-cli check`: whether the code is sound and its board can be made.

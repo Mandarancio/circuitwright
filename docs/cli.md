@@ -51,6 +51,25 @@ To check a project on each change, in CI for instance:
 circuitwright-cli --project board check && circuitwright-cli --project board test
 ```
 
+## Rules of the linter
+
+```sh
+circuitwright-cli --project blinker rule list      # those in force, and those suggested
+circuitwright-cli --project blinker rule show decoupling
+circuitwright-cli rule guide                       # how one is written, in Markdown
+circuitwright-cli --project blinker rule propose usb-cc cc.toml   # - reads stdin
+circuitwright-cli --project blinker rule learn eval.kicad_pro     # from a design that works
+circuitwright-cli --project blinker rule extract ne555.pdf        # from a data sheet, or https://…
+circuitwright-cli --project blinker datasheet ne555.pdf           # only its pages that matter
+circuitwright-cli --project blinker rule approve usb-cc
+circuitwright-cli --project blinker rule reject usb-cc
+```
+
+A suggested rule does nothing until it is approved. `would_warn` has what it
+would say about the project now. `rule extract` sends pages to the language model
+of the assistant's settings, and tells where in `sent_to`; `left_out` has what the
+model said that the text does not bear out. [Rules of the linter](rules.md) has the rest.
+
 ## Parts
 
 ```sh

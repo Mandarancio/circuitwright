@@ -1,0 +1,14 @@
+about = "an I2C line without a resistor to a supply"
+why = "Everything on the bus only pulls it down, and the pull-ups within chips are too weak for it."
+message = "no pull-up at {pins}: an I2C line needs a resistor to the supply, such as 4.7k"
+per = "net"
+
+[[pin]]
+part = ["chip", "connector"]
+interface = "i2c"
+on = "signal"
+
+[needs]
+part = "resistor"
+to = "supply"
+through = "resistor"

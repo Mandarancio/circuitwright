@@ -4,9 +4,13 @@
 //! The application and the command line both do it by this crate, so that
 //! they cannot come to different answers. Nothing here draws or prints.
 
+pub mod datasheet;
 pub mod export;
 pub mod find;
+pub mod model;
+pub mod reference;
 pub mod routes;
+pub mod rules;
 pub mod settings;
 pub mod shape;
 pub mod sim;

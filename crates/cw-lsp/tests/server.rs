@@ -122,6 +122,16 @@ fn an_editor_gets_what_it_asks_for() {
 }
 
 #[test]
+fn the_linter_warns_in_the_editor() {
+    let chip = "part chip { top 8 VCC\n left 1 IN, 2 OUT\n bottom 4 GND }\nVCC = 5V\n";
+    let code = format!("{chip}U1 = chip\nVCC -- U1.VCC\nU1.GND -- GND\nU1.IN -- U1.OUT\n");
+    let editor = Editor::new(&[("main.ecl", &code)]);
+    editor.open("main.ecl", &code);
+    let found = editor.problems("main.ecl");
+    assert!(found.len() == 1 && found[0].contains("no capacitor"), "{found:?}");
+}
+
+#[test]
 fn a_rename_is_an_edit_of_all_files_or_a_reason() {
     let mut editor = Editor::new(&[("main.ecl", MAIN), ("f.ecl", FILTERS)]);
     editor.open("f.ecl", FILTERS);

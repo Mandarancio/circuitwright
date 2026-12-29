@@ -802,15 +802,18 @@ dependencies = [
 name = "cw-build"
 version = "0.1.0"
 dependencies = [
+ "cw-ai",
  "cw-core",
  "cw-doc",
  "cw-kicad",
  "cw-lang",
  "cw-netlist",
+ "cw-parts",
  "cw-pcb",
  "cw-sim",
  "cw-thermal",
  "serde",
+ "serde_json",
  "toml",
  "uuid",
 ]
@@ -819,6 +822,7 @@ dependencies = [
 name = "cw-cli"
 version = "0.1.0"
 dependencies = [
+ "cw-ai",
  "cw-build",
  "cw-core",
  "cw-doc",
@@ -854,6 +858,8 @@ dependencies = [
  "cw-lang",
  "cw-netlist",
  "cw-pcb",
+ "serde",
+ "toml",
  "uuid",
 ]
 
@@ -911,6 +917,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "url",
  "uuid",
  "zip",
 ]

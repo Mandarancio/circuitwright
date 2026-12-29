@@ -5,14 +5,17 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cw-ai = { path = "../cw-ai" }
 cw-core = { path = "../cw-core" }
 cw-doc = { path = "../cw-doc" }
 cw-kicad = { path = "../cw-kicad" }
 cw-lang = { path = "../cw-lang" }
 cw-netlist = { path = "../cw-netlist" }
+cw-parts = { path = "../cw-parts" }
 cw-pcb = { path = "../cw-pcb" }
 cw-sim = { path = "../cw-sim" }
 cw-thermal = { path = "../cw-thermal" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 toml = "0.9"
 uuid = "1"

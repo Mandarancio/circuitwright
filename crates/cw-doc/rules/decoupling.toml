@@ -1,0 +1,12 @@
+about = "a chip without a capacitor between a supply pin and ground, or too far from it"
+message = "no capacitor from {pins} to ground: put one, such as 100nF, next to the chip"
+
+[[pin]]
+part = "chip"
+role = "supply"
+on = "!ground"
+
+[needs]
+part = "capacitor"
+to = ["own ground", "own supply"]
+within = 10

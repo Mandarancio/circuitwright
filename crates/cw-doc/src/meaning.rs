@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use cw_lang::ast::Ident;
 use cw_lang::span::Span;
 
 /// A thing on the sheet.
@@ -28,6 +29,9 @@ pub struct Meanings {
     pub(crate) things: HashMap<(Circuit, String), Vec<(String, Thing)>>,
     /// The nets that `--` joins, by the place between two things.
     pub(crate) wires: Vec<(Span, String)>,
+    /// The interfaces that the code states, each with a net as it is written
+    /// and as the schematic calls it; `None` when that has no pins.
+    pub(crate) interfaces: Vec<(Ident, Ident, Option<String>)>,
 }
 
 impl Meanings {

@@ -26,6 +26,7 @@ use cw_lang::diagnostic::Diagnostic;
 use cw_lang::span::Span;
 use cw_pcb::{self as pcb, Board as PcbBoard, Footprint, Layer as PcbLayer, Net as PcbNet, Pad, PadShape};
 use uuid::Uuid;
+use std::path::Path;
 
 use crate::arrange::{Drawing, Net, arrange};
 use crate::meaning::Meanings;
@@ -188,6 +189,10 @@ pub fn lower_project(files: &ProjectFiles) -> (Option<Lowered>, Vec<Diagnostic>)
     match lower_unrouted(&files.document) {
         Ok(lowered) => {
             problems.extend(lowered.warnings.iter().cloned());
+            let texts: Vec<&str> = files.texts.iter().map(String::as_str).collect();
+            let folder = files.files.first().and_then(|entry| entry.parent());
+            let rules = crate::Rules::of(folder.unwrap_or(Path::new(".")));
+            problems.extend(crate::lint(&lowered, &texts, &rules));
             (Some(lowered), problems)
         }
         Err(error) => (None, vec![Diagnostic::error(error.span, error.message)]),

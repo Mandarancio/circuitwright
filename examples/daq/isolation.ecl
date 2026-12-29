@@ -33,7 +33,7 @@ a_miso -- U5.B4
 # ±15 V from the 5 V of USB, 2 W and 1.6 kV. Its remote pin stays open: on.
 # Pins with a + or - in their name go by number: 2 +Vin, 1 -Vin, 6 +Vout,
 # 7 Com, 8 -Vout.
-U6 = "Converter_DCDC_Isolated:TEC2-1223WI" model=TEC2_1223WI
+U6 = "Converter_DCDC_Isolated:TEC2-1223WI" model=TEC2_1223WI   # allow: unconnected
 C34 = 10uF pkg=1206
 C35, C36 = 4.7uF pkg=1206
 v5 -- U6.2

@@ -34,6 +34,8 @@ pub enum Item {
     Circuit(CircuitDef),
     Part(PartDef),
     NetDecl(NetDecl),
+    /// `interface i2c data, clock`.
+    Interface(Interface),
     Test(TestBlock),
     Assign(Assign),
     Connect(Connect),
@@ -461,6 +463,15 @@ pub enum Side {
     Right,
     Top,
     Bottom,
+}
+
+/// `interface i2c data, clock`: what nets are for, which the linter's rules
+/// go by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interface {
+    pub name: Ident,
+    pub nets: Vec<Ident>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]

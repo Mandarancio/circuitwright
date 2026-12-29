@@ -90,6 +90,23 @@ inductors and LEDs, SOD-123 for diodes, TO-92 for transistors and a pin header
 for connectors. A size is enough for another chip, `R1 = 10k pkg=0603`, and any
 footprint can be named in full: `pkg="Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P7.62mm_Horizontal"`.
 
+## The linter
+
+What looks like a mistake is a warning with the name of its rule:
+
+- `decoupling`: a chip without a capacitor within 10 mm of a supply pin
+- `unconnected`: an input or a supply pin on nothing
+- `outputs`: outputs of several parts on one net
+- `pull-up`: an open-collector output without a pull-up
+- `i2c-pull-up`: the same for an I2C line
+- `usb-esd`: USB data at a connector without ESD protection
+- `crystal-load`: a crystal without a capacitor to ground on each side
+
+If it is meant, say so on the part's line or on one of its own above:
+`U6 = converter   # allow: unconnected  open is on`. Nets are known by names such
+as `SDA`; for another, `interface i2c data, clock` says it. `docs/rules.md` tells
+how a project adds rules.
+
 ## Simulation models
 
 A SPICE file from the maker of a part tells how it behaves. Import it, and parts

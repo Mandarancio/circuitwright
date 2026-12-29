@@ -17,6 +17,7 @@ use cw_parts::{Catalogue, Draft, Entry, Filter, Sort};
 use cw_pcb::Board;
 
 use crate::drawing::Drawing;
+use crate::suggest::Source;
 use crate::view3d::View3d;
 use crate::workbench::Workbench;
 
@@ -378,6 +379,11 @@ pub struct Shelf {
     pub undrawn: Option<String>,
     /// The address of a data sheet to open.
     pub open: Option<String>,
+    /// A part, by its id in the libraries, whose data sheet is to be fetched
+    /// and read for rules.
+    pub learn: Option<(String, Source)>,
+    /// Whether one is being read.
+    pub learning: bool,
     pub making: Option<Making>,
     pub import: Option<Import>,
     /// What the user may be downloading from another site.

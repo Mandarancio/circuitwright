@@ -273,6 +273,7 @@ impl Parser {
             "circuit" => self.parse_circuit().map(Item::Circuit),
             "part" => return self.parse_part(items),
             "net" => self.parse_net_decl().map(Item::NetDecl),
+            "interface" => self.parse_interface().map(Item::Interface),
             "test" => self.parse_test().map(Item::Test),
             "param" => self.parse_param().map(Item::Param),
             "simulate" => self.parse_sim().map(Item::Simulate),
@@ -1127,6 +1128,14 @@ impl Parser {
         done.then(|| NetDecl { name, terms, span: self.since(start) })
     }
 
+    fn parse_interface(&mut self) -> Option<Interface> {
+        let start = self.peek().span()?;
+        self.advance(); // 'interface'
+        let name = self.expect_ident()?;
+        let nets = self.parse_nets()?;
+        Some(Interface { name, nets, span: self.since(start) })
+    }
+
     // ---------------------------------------------------------- assign / connect
 
     /// `R1 = 10k`, `R1, R2 = 10k` or `VCC -- R1 -- GND`.
@@ -1462,6 +1471,19 @@ mod tests {
             }
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn parse_interface() {
+        let (doc, diags, _lm) = parse("interface i2c data, F1.clock\ninterface = 10k\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let Item::Interface(interface) = &doc.items[0] else { panic!() };
+        assert_eq!(interface.name.name, "i2c");
+        let nets: Vec<&str> = interface.nets.iter().map(|net| net.name.as_str()).collect();
+        assert_eq!(nets, ["data", "F1.clock"]);
+        // It is a name like any other where one is wanted.
+        assert!(matches!(&doc.items[1], Item::Assign(_)));
+        assert!(!parse("interface i2c\n").1.is_empty());
     }
 
     #[test]
