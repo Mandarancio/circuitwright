@@ -28,11 +28,21 @@ pub(crate) fn between_lines(a: ([f64; 2], [f64; 2]), b: ([f64; 2], [f64; 2])) ->
 }
 
 /// How far the line from `from` to `to` is from the copper of a pad, whose
-/// centre is at `centre`; 0 when it runs over it. A pad of a shape of its
-/// own is taken as the rectangle its size gives.
+/// centre is at `centre`; 0 when it runs over it. One with round corners is
+/// taken as a rectangle, which keeps the router a little further away than it has to be.
 pub(crate) fn line_to_pad(from: [f64; 2], to: [f64; 2], pad: &Pad, centre: [f64; 2]) -> f64 {
     let local = |p: [f64; 2]| rotated([p[0] - centre[0], p[1] - centre[1]], -pad.rotation);
     let (from, to) = (local(from), local(to));
+    let own = pad.own.iter().map(|shape| match inside(from, shape) || inside(to, shape) {
+        true => 0.0,
+        false => sides(shape).map(|side| between_lines((from, to), side)).fold(f64::INFINITY, f64::min),
+    });
+    own.fold(to_box(from, to, pad), f64::min)
+}
+
+/// The distance to a pad at 0, 0 that is not turned, without what it has
+/// besides its rectangle.
+fn to_box(from: [f64; 2], to: [f64; 2], pad: &Pad) -> f64 {
     let [w, h] = [pad.size[0] / 2.0, pad.size[1] / 2.0];
     if matches!(pad.shape, PadShape::Round | PadShape::Oval) {
         // A line as wide as the pad is narrow.
@@ -48,6 +58,17 @@ pub(crate) fn line_to_pad(from: [f64; 2], to: [f64; 2], pad: &Pad, centre: [f64;
     (0..4)
         .map(|i| between_lines((from, to), (corners[i], corners[(i + 1) % 4])))
         .fold(f64::INFINITY, f64::min)
+}
+
+/// The same, with round corners as they are.
+pub(crate) fn line_to_copper(from: [f64; 2], to: [f64; 2], pad: &Pad, centre: [f64; 2]) -> f64 {
+    if pad.shape != PadShape::Roundrect {
+        return line_to_pad(from, to, pad, centre);
+    }
+    // A smaller rectangle with a line around it.
+    let round = pad.size[0].min(pad.size[1]) * pad.round.unwrap_or(Pad::ROUND).clamp(0.0, 0.5);
+    let core = Pad { size: pad.size.map(|side| side - 2.0 * round), ..pad.clone() };
+    (line_to_pad(from, to, &core, centre) - round).max(0.0)
 }
 
 /// The sides of a polygon.
@@ -79,6 +100,8 @@ mod tests {
     fn the_distance_to_a_pad_follows_its_shape_and_turn() {
         let mut pad = Pad {
             slot: None,
+            round: None,
+            own: Vec::new(),
             finish: None,
             number: "1".into(),
             smd: true,
@@ -98,6 +121,20 @@ mod tests {
         assert!((gap(&pad, 13.0, 12.0) - 2f64.sqrt()).abs() < 1e-9);
         pad.rotation = 90.0;
         assert!((gap(&pad, 15.0, 10.0) - 4.0).abs() < 1e-9);
+        pad.shape = PadShape::Roundrect;
+        pad.rotation = 0.0;
+        let round = |pad: &Pad, x: f64, y: f64| line_to_copper([x, y], [x, y], pad, [10.0, 10.0]);
+        // The corner has a radius of 0.5 around 11.5, 10.5.
+        assert!((round(&pad, 13.0, 12.0) - (4.5f64.sqrt() - 0.5)).abs() < 1e-9);
+        assert_eq!((round(&pad, 15.0, 10.0), round(&pad, 11.9, 10.0)), (3.0, 0.0));
+        // A tab of its own, to the right.
+        (pad.shape, pad.rotation) = (PadShape::Custom, 0.0);
+        pad.own = vec![vec![[2.0, -0.5], [4.0, -0.5], [4.0, 0.5], [2.0, 0.5]]];
+        assert!((round(&pad, 15.0, 10.0) - 1.0).abs() < 1e-9 && round(&pad, 13.0, 10.2) == 0.0);
+        assert_eq!(pad.reach(), 4f64.hypot(0.5));
+        assert!((pad.flipped().own[0][1][0] + 4.0).abs() < 1e-9);
+        pad.own.clear();
+        pad.rotation = 90.0;
         pad.shape = PadShape::Oval;
         assert!((gap(&pad, 10.0, 13.0) - 1.0).abs() < 1e-9);
         assert!(gap(&pad, 11.0, 12.0) > 0.4, "its ends are round");

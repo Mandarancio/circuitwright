@@ -8,6 +8,7 @@ use crate::layout::View;
 pub enum Command {
     /// The dialog with the latest projects.
     Projects,
+    ImportKicad,
     NewFile,
     /// The list of the project's files.
     OpenFile,
@@ -19,6 +20,7 @@ pub enum Command {
     Simulate,
     /// The files other tools read, as `circuitwright-cli build` writes them.
     Build,
+    ExportKicad,
     ExportGerbers,
     ExportGlb,
     /// What can be written at the cursor.
@@ -53,8 +55,8 @@ impl Command {
     /// The commands of the palette, in its order.
     pub fn all() -> Vec<Command> {
         use Command::*;
-        let mut all = vec![Simulate, Build, Projects, OpenFile, SwitchFile, Save, SaveAll, NewFile];
-        all.extend([ExportGerbers, ExportGlb]);
+        let mut all = vec![Simulate, Build, Projects, ImportKicad, OpenFile, SwitchFile, Save, SaveAll, NewFile];
+        all.extend([ExportKicad, ExportGerbers, ExportGlb]);
         all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
         all.extend([NewPart, ImportParts, SuggestRules]);
         all.extend(View::ALL.map(Show));
@@ -102,6 +104,7 @@ impl Command {
     pub fn label(self) -> String {
         match self {
             Command::Projects => "Open or create a project…".into(),
+            Command::ImportKicad => "Import a KiCad project…".into(),
             Command::NewFile => "New file…".into(),
             Command::OpenFile => "Open a file…".into(),
             Command::SwitchFile => "Switch to a recent file…".into(),
@@ -110,6 +113,7 @@ impl Command {
             Command::Quit => "Quit".into(),
             Command::Simulate => "Run simulation and tests".into(),
             Command::Build => "Build KiCad files, netlist and parts list".into(),
+            Command::ExportKicad => "Export as KiCad project".into(),
             Command::ExportGerbers => "Export Gerbers".into(),
             Command::ExportGlb => "Export 3D model (.glb)".into(),
             Command::Complete => "Complete the word".into(),

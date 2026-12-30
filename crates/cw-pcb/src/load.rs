@@ -49,7 +49,44 @@ pub fn load(input: &str) -> Result<Board, LoadError> {
     if kind != "kicad_pcb" {
         return Err(LoadError { message: format!("not a kicad_pcb document: {kind}") });
     }
-    Ok(parse_board(&items[1..]))
+    let mut items = items;
+    let named = number_nets(&mut items);
+    let mut board = parse_board(&items[1..]);
+    if !named.is_empty() {
+        board.nets = named;
+    }
+    Ok(board)
+}
+
+/// KiCad 10 writes only the name of a net where older ones have its number,
+/// and no table of them: puts numbers in place of the names, and gives the
+/// table. Empty for a file that has numbers.
+fn number_nets(items: &mut [Sexp]) -> Vec<Net> {
+    fn walk(items: &mut [Sexp], known: &mut HashMap<String, usize>) {
+        if let [Sexp::Symbol(head), net @ (Sexp::String(_) | Sexp::Symbol(_))] = items
+            && head == "net"
+        {
+            let name = as_string(net).or(as_symbol(net)).unwrap_or_default().to_string();
+            let next = known.len();
+            let index = *known.entry(name).or_insert(next);
+            let text = index.to_string();
+            *net = Sexp::Number(sexpr::Number { value: index as f64, unit: None, text });
+            return;
+        }
+        for item in items {
+            if let Sexp::List(inner) = item {
+                walk(inner, known);
+            }
+        }
+    }
+    let mut known = HashMap::from([(String::new(), 0)]);
+    walk(items, &mut known);
+    if known.len() == 1 {
+        return Vec::new();
+    }
+    let mut nets: Vec<Net> = known.into_iter().map(|(name, index)| Net { index, name }).collect();
+    nets.sort_by_key(|net| net.index);
+    nets
 }
 
 /// A `.kicad_mod` document: its copper pads and its 3D models.
@@ -115,6 +152,14 @@ fn parse_board(items: &[Sexp]) -> Board {
                     board.segments.push(segment);
                 }
             }
+            // A curved track, as short straight ones.
+            "arc" => {
+                let points = arc(fields).unwrap_or_default();
+                if let Some(track) = parse_segment(fields) {
+                    let pieces = points.windows(2);
+                    board.segments.extend(pieces.map(|ends| Segment { start: ends[0], end: ends[1], ..track.clone() }));
+                }
+            }
             "via" => {
                 if let Some(via) = parse_via(fields) {
                     board.vias.push(via);
@@ -162,14 +207,6 @@ fn parse_edge(kind: &str, fields: &[Sexp]) -> Option<Vec<[f64; 2]>> {
         return None;
     }
     let at = |name: &str| field(name).and_then(numbers).map(|(x, y)| [x, y]);
-    // Along a circle from an angle, by so much.
-    let around = |centre: [f64; 2], radius: f64, from: f64, by: f64| {
-        let steps = ((by.abs() / std::f64::consts::FRAC_PI_2 * 8.0).ceil() as usize).max(1);
-        (0..=steps).map(move |step| {
-            let (sin, cos) = (from + by * step as f64 / steps as f64).sin_cos();
-            [centre[0] + radius * cos, centre[1] + radius * sin]
-        })
-    };
     let turn = std::f64::consts::TAU;
     Some(match kind {
         "gr_poly" => {
@@ -185,30 +222,45 @@ fn parse_edge(kind: &str, fields: &[Sexp]) -> Option<Vec<[f64; 2]>> {
             let (centre, end) = (at("center")?, at("end")?);
             around(centre, (end[0] - centre[0]).hypot(end[1] - centre[1]), 0.0, turn).collect()
         }
-        "gr_arc" => {
-            let (a, m, b) = (at("start")?, at("mid")?, at("end")?);
-            let square = |p: [f64; 2]| p[0] * p[0] + p[1] * p[1];
-            let d = 2.0 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
-            if d.abs() < 1e-9 {
-                return Some(vec![a, b]);
-            }
-            let (sa, sm, sb) = (square(a), square(m), square(b));
-            let centre = [
-                (sa * (m[1] - b[1]) + sm * (b[1] - a[1]) + sb * (a[1] - m[1])) / d,
-                (sa * (b[0] - m[0]) + sm * (a[0] - b[0]) + sb * (m[0] - a[0])) / d,
-            ];
-            let angle = |p: [f64; 2]| (p[1] - centre[1]).atan2(p[0] - centre[0]);
-            let (from, by) = (angle(a), (angle(b) - angle(a)).rem_euclid(turn));
-            let by = if (angle(m) - from).rem_euclid(turn) <= by { by } else { by - turn };
-            let mut points: Vec<[f64; 2]> =
-                around(centre, (a[0] - centre[0]).hypot(a[1] - centre[1]), from, by).collect();
-            // Its ends are those of the lines next to it.
-            let last = points.len() - 1;
-            (points[0], points[last]) = (a, b);
-            points
-        }
+        "gr_arc" => arc(fields)?,
         _ => vec![at("start")?, at("end")?],
     })
+}
+
+/// Points along a circle from an angle, by so much.
+fn around(centre: [f64; 2], radius: f64, from: f64, by: f64) -> impl Iterator<Item = [f64; 2]> {
+    let steps = ((by.abs() / std::f64::consts::FRAC_PI_2 * 8.0).ceil() as usize).max(1);
+    (0..=steps).map(move |step| {
+        let (sin, cos) = (from + by * step as f64 / steps as f64).sin_cos();
+        [centre[0] + radius * cos, centre[1] + radius * sin]
+    })
+}
+
+/// The points along an arc given by its `start`, `mid` and `end`.
+fn arc(fields: &[Sexp]) -> Option<Vec<[f64; 2]>> {
+    let field = |name: &str| fields.iter().filter_map(as_list).find(|inner| head(inner) == Some(name));
+    let at = |name: &str| field(name).and_then(numbers).map(|(x, y)| [x, y]);
+    let turn = std::f64::consts::TAU;
+    let (a, m, b) = (at("start")?, at("mid")?, at("end")?);
+    let square = |p: [f64; 2]| p[0] * p[0] + p[1] * p[1];
+    let d = 2.0 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
+    if d.abs() < 1e-9 {
+        return Some(vec![a, b]);
+    }
+    let (sa, sm, sb) = (square(a), square(m), square(b));
+    let centre = [
+        (sa * (m[1] - b[1]) + sm * (b[1] - a[1]) + sb * (a[1] - m[1])) / d,
+        (sa * (b[0] - m[0]) + sm * (a[0] - b[0]) + sb * (m[0] - a[0])) / d,
+    ];
+    let angle = |p: [f64; 2]| (p[1] - centre[1]).atan2(p[0] - centre[0]);
+    let (from, by) = (angle(a), (angle(b) - angle(a)).rem_euclid(turn));
+    let by = if (angle(m) - from).rem_euclid(turn) <= by { by } else { by - turn };
+    let mut points: Vec<[f64; 2]> =
+        around(centre, (a[0] - centre[0]).hypot(a[1] - centre[1]), from, by).collect();
+    // Its ends are those of the lines next to it.
+    let last = points.len() - 1;
+    (points[0], points[last]) = (a, b);
+    Some(points)
 }
 
 /// The largest closed line of those that make up the edge: the others are
@@ -393,13 +445,22 @@ fn parse_text(fields: &[Sexp]) -> Option<Text> {
     let number = |index: usize| at.get(index).and_then(as_number);
     let font = of("effects").and_then(|all| all.iter().filter_map(as_list).find(|i| head(i) == Some("font")));
     let size = font.and_then(|all| all.iter().filter_map(as_list).find(|i| head(i) == Some("size")));
-    Some(Text {
+    let justify = of("effects").and_then(|all| all.iter().filter_map(as_list).find(|i| head(i) == Some("justify")));
+    let is = |word: &str| justify.is_some_and(|all| all.iter().any(|item| as_symbol(item) == Some(word)));
+    let mut text = Text {
         text: fields.get(1).and_then(as_string)?.to_string(),
         at: [number(1)?, number(2)?],
         rotation: number(3).unwrap_or(0.0),
         size: size.and_then(|size| size.get(1).and_then(as_number)).unwrap_or(crate::board::LETTERS),
         layer,
-    })
+    };
+    // The place in the file is that of an edge of the text, if it says so.
+    let towards = |after: &str, before: &str| f64::from(i8::from(is(after)) - i8::from(is(before))) / 2.0;
+    let [width, height] = text.extent();
+    let across = towards("left", "right") * width * if is("mirror") { -1.0 } else { 1.0 };
+    let [x, y] = crate::board::rotated([across, towards("top", "bottom") * height], text.rotation);
+    text.at = [text.at[0] + x, text.at[1] + y];
+    Some(text)
 }
 
 /// The sides that `F.Mask` or `*.Paste` is on.
@@ -409,6 +470,57 @@ fn sides(name: &str) -> &'static [Layer] {
         Some("B") => &[Layer::Bcu],
         _ => &[Layer::Fcu, Layer::Bcu],
     }
+}
+
+/// A piece of the copper of a pad of its own shape, as polygons.
+fn primitive(fields: &[Sexp]) -> Vec<Vec<[f64; 2]>> {
+    let field = |name: &str| fields.iter().filter_map(as_list).find(|inner| head(inner) == Some(name));
+    let at = |name: &str| field(name).and_then(point);
+    let width = field("width").and_then(|width| width.get(1)).and_then(as_number).unwrap_or(0.0);
+    let filled = field("fill").and_then(|fill| fill.get(1)).and_then(as_symbol).is_some_and(|fill| !["no", "none"].contains(&fill));
+    // A closed line is filled or not, and a line has a width.
+    let (line, closed) = match head(fields) {
+        Some("gr_poly") => {
+            let points = field("pts").into_iter().flatten().filter_map(as_list).flat_map(|inner| match head(inner) {
+                Some("arc") => arc(inner).unwrap_or_default(),
+                _ => point(inner).into_iter().collect(),
+            });
+            (points.collect::<Vec<_>>(), true)
+        }
+        Some("gr_rect") => match (at("start"), at("end")) {
+            (Some(a), Some(b)) => (vec![a, [b[0], a[1]], b, [a[0], b[1]]], true),
+            _ => return Vec::new(),
+        },
+        Some("gr_circle") => match (at("center"), at("end")) {
+            (Some(centre), Some(end)) => {
+                let radius = (end[0] - centre[0]).hypot(end[1] - centre[1]);
+                let mut round: Vec<[f64; 2]> = around(centre, radius, 0.0, std::f64::consts::TAU).collect();
+                round.pop();
+                (round, true)
+            }
+            _ => return Vec::new(),
+        },
+        Some("gr_line") => (at("start").into_iter().chain(at("end")).collect(), false),
+        Some("gr_arc") => (arc(fields).unwrap_or_default(), false),
+        _ => return Vec::new(),
+    };
+    let mut shapes = Vec::new();
+    if width > 0.0 {
+        let next = line.iter().skip(1).chain(line.first().filter(|_| closed));
+        shapes.extend(line.iter().zip(next).filter(|(a, b)| a != b).map(|(a, b)| {
+            let long = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let along = [(b[0] - a[0]) / long, (b[1] - a[1]) / long].map(|part| part * width / 2.0);
+            // Its ends are round; square ones cover them.
+            let corner = |at: &[f64; 2], on: f64, off: f64| {
+                [at[0] + on * along[0] - off * along[1], at[1] + on * along[1] + off * along[0]]
+            };
+            vec![corner(a, -1.0, -1.0), corner(b, 1.0, -1.0), corner(b, 1.0, 1.0), corner(a, -1.0, 1.0)]
+        }));
+    }
+    if closed && filled && line.len() > 2 {
+        shapes.push(line);
+    }
+    shapes
 }
 
 /// `(pad <number> <smd|thru_hole> <shape> ...)` — one pad of a footprint.
@@ -425,6 +537,8 @@ fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
     let mut layers = Vec::new();
     let mut finish = Finish::default();
     let mut slot = None;
+    let mut round = None;
+    let mut own = Vec::new();
     let mut drill = None;
     let mut net = 0usize;
 
@@ -466,6 +580,8 @@ fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
                     }
                 }
             }
+            "primitives" => own = inner.iter().filter_map(as_list).flat_map(primitive).collect(),
+            "roundrect_rratio" => round = inner.get(1).and_then(as_number),
             "drill" => {
                 // `(drill <x>)` or `(drill oval <x> <y>)`.
                 let sizes: Vec<f64> = inner.iter().filter_map(as_number).collect();
@@ -492,6 +608,8 @@ fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
         layers,
         drill,
         slot,
+        round,
+        own,
         // One that names neither is a board of ours of old, or a bare hole.
         finish: (finish != Finish::default()).then_some(finish),
         net,
@@ -714,6 +832,57 @@ mod tests {
         assert_eq!(pads, [("1", 2, false), ("J1_2", 1, true), ("", 2, false)]);
         // `at` is in inches.
         assert_eq!((found.models[0].path.as_str(), found.models[0].offset), ("A_0.6.stp", [-12.7, 6.35, 0.254]));
+    }
+
+    /// As KiCad 10 writes them: a net is its name.
+    #[test]
+    fn a_pad_may_have_a_shape_of_its_own() {
+        let pad = r#"(pad "2" smd custom (at 1 0) (size 1 1) (layers "F.Cu") (options (clearance outline) (anchor rect))
+            (primitives (gr_poly (pts (xy 0 -1) (xy 3 -1) (xy 3 1) (xy 0 1)) (width 0) (fill yes))
+                (gr_line (start 0 0) (end 0 2) (width 0.2)) (gr_circle (center 0 0) (end 1 0) (width 0) (fill no))))"#;
+        let board = load(&format!("(kicad_pcb (footprint \"a:b\" (layer \"F.Cu\") (at 0 0) {pad}))")).unwrap();
+        let own = &board.footprints[0].pads[0].own;
+        assert_eq!(own[0], [[0.0, -1.0], [3.0, -1.0], [3.0, 1.0], [0.0, 1.0]]);
+        assert_eq!((own.len(), own[1].len()), (2, 4));
+        // It is written as it was read.
+        let again = load(&crate::write_board(&board)).unwrap();
+        assert_eq!(again.footprints[0].pads[0].own, *own);
+    }
+
+    #[test]
+    fn nets_may_go_by_their_names_alone() {
+        let text = r#"(kicad_pcb (version 20260206)
+            (footprint "A:B" (layer "F.Cu") (at 1 2)
+                (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "GND"))
+                (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (net "/net")))
+            (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net "/net"))
+            (arc (start 1 0) (mid 1.70710678 0.29289322) (end 2 1) (width 0.3) (layer "B.Cu") (net "GND"))
+            (via (at 1 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND"))
+            (zone (net "GND") (layer "B.Cu") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9)))))"#;
+        let board = load(text).unwrap();
+        let names: Vec<&str> = board.nets.iter().map(|net| net.name.as_str()).collect();
+        assert_eq!(names, ["", "GND", "/net"]);
+        let pads: Vec<usize> = board.footprints[0].pads.iter().map(|pad| pad.net).collect();
+        assert_eq!((pads, board.segments[0].net, board.vias[0].net, board.zones[0].net), (vec![1, 2], 2, 1, 1));
+        // The curved track is a quarter of a circle around 1, 1.
+        let curve = &board.segments[1..];
+        assert_eq!((curve[0].start, curve[curve.len() - 1].end), ([1.0, 0.0], [2.0, 1.0]));
+        assert!(curve.iter().all(|s| s.width == 0.3 && s.layer == Layer::Bcu && s.net == 1));
+        assert!(curve.iter().all(|s| ((s.end[0] - 1.0).hypot(s.end[1] - 1.0) - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_text_is_where_its_middle_is() {
+        let text = |justify: &str| {
+            let text = format!(
+                "(kicad_pcb (gr_text \"abcd\" (at 10 5 90) (layer \"F.SilkS\") (effects (font (size 1 1)) {justify})))"
+            );
+            load(&text).unwrap().texts[0].at
+        };
+        assert_eq!(text(""), [10.0, 5.0]);
+        // It reads upwards, so its middle is above its beginning.
+        let [x, y] = text("(justify left bottom)");
+        assert!((x - 9.4).abs() < 1e-9 && (y - 3.2).abs() < 1e-9, "{x} {y}");
     }
 
     #[test]

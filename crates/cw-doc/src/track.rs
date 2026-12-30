@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use cw_lang::ast::{self, Spot};
+use cw_lang::units::Value;
 use cw_lang::{Diagnostic, Span};
 use cw_pcb::{Board, Layer, Obstacle, Plan, Segment, Via, nearest};
 
@@ -44,16 +45,23 @@ pub(crate) fn lay(
 ) -> Hand {
     let mut hand = Hand::default();
     let mut laid: Vec<(Span, Vec<Piece>)> = Vec::new();
+    // A line for a via may be about one that a track has where it changes
+    // layers, and tells its size then.
+    let sized = items.iter().filter_map(|item| match item {
+        ast::BoardItem::Via(via) => Some((via.net.name.as_str(), point_of(&via.at), point_of(via.size.as_ref()?))),
+        _ => None,
+    });
+    let sized: Vec<Sized<'_>> = sized.collect();
     for item in items {
         let before = [board.segments.len(), board.vias.len()];
         let done = match item {
             ast::BoardItem::Track(track) => {
-                lay_track(track, pins, plan, usual, board, warnings).map(|pieces| (track.span, pieces))
+                lay_track(track, pins, plan, usual, &sized, board, warnings).map(|pieces| (track.span, pieces))
             }
             ast::BoardItem::Via(via) => {
                 let net = board.nets.iter().find(|net| net.name == via.net.name && net.index != 0);
-                let at = via.at.each_ref().map(|value| value.length_mm());
-                net.map(|net| net.index).map(|net| (via.span, vec![add_via(board, plan, at, net)]))
+                let at = point_of(&via.at);
+                net.map(|net| net.index).map(|net| (via.span, vec![add_via(board, plan, &sized, at, net)]))
             }
             _ => continue,
         };
@@ -68,7 +76,8 @@ pub(crate) fn lay(
         let near = pieces.iter().filter_map(|piece| {
             let (what, gap) = nearest(board, piece.net, piece.line, piece.width, &piece.layers)?;
             let least = if what == Obstacle::Edge { cw_pcb::EDGE } else { plan.rules.clearance };
-            (gap < least - 1e-6).then_some((what, gap, least))
+            // As much as KiCad overlooks, too.
+            (gap < least - 1e-3).then_some((what, gap, least))
         });
         let Some((what, gap, least)) = near.min_by(|a, b| (a.1 - a.2).total_cmp(&(b.1 - b.2))) else {
             continue;
@@ -88,8 +97,17 @@ pub(crate) fn lay(
     hand
 }
 
-fn add_via(board: &mut Board, plan: &Plan, at: [f64; 2], net: usize) -> Piece {
-    let (size, drill) = (plan.rules.via_size, plan.rules.via_drill);
+/// The net, the place, and the size and drill of a via.
+type Sized<'a> = (&'a str, [f64; 2], [f64; 2]);
+
+fn point_of(at: &[Value; 2]) -> [f64; 2] {
+    at.each_ref().map(Value::length_mm)
+}
+
+fn add_via(board: &mut Board, plan: &Plan, sized: &[Sized<'_>], at: [f64; 2], net: usize) -> Piece {
+    let here = |via: &&Sized<'_>| via.0 == board.net_name(net) && (via.1[0] - at[0]).hypot(via.1[1] - at[1]) < 1e-6;
+    let [size, drill] =
+        sized.iter().find(here).map_or([plan.rules.via_size, plan.rules.via_drill], |via| via.2);
     let layers = vec![Layer::Fcu, Layer::Bcu];
     // Two tracks may change sides at one place.
     if !board.vias.iter().any(|via| via.net == net && via.at == at) {
@@ -111,6 +129,7 @@ fn lay_track(
     pins: &Pins,
     plan: &Plan,
     usual: f64,
+    sized: &[Sized<'_>],
     board: &mut Board,
     warnings: &mut Vec<Diagnostic>,
 ) -> Option<Vec<Piece>> {
@@ -210,7 +229,7 @@ fn lay_track(
         let comes = if index > 0 { Some(layers[index - 1]) } else { own };
         let changes = comes.is_some_and(|comes| comes != layers[index]);
         if changes {
-            pieces.push(add_via(board, plan, place.at, net));
+            pieces.push(add_via(board, plan, sized, place.at, net));
         }
         if let (Some(own), Some(comes), false) = (own, comes, changes)
             && own != comes

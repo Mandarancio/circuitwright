@@ -24,6 +24,8 @@ pub struct Host {
     welcome: Option<Welcome>,
     /// The project to go to once the changes to this one are seen to.
     next: Option<Launched>,
+    /// What to tell in the project that is entered next.
+    told: Option<String>,
     title: Option<String>,
 }
 
@@ -31,7 +33,7 @@ impl Host {
     /// The window on a project.
     pub fn open(launched: Launched, config: PathBuf) -> Self {
         let mut host =
-            Self { config, desk: None, root: None, welcome: None, next: None, title: None };
+            Self { config, desk: None, root: None, welcome: None, next: None, told: None, title: None };
         host.enter(launched);
         host
     }
@@ -47,6 +49,7 @@ impl Host {
             root: None,
             welcome: Some(welcome),
             next: None,
+            told: None,
             title: Some("Circuitwright".into()),
         }
     }
@@ -56,8 +59,15 @@ impl Host {
         if let Some(desk) = &mut self.desk {
             desk.covered = self.welcome.is_some();
             desk.ui(ctx);
-            if std::mem::take(&mut desk.wants_projects) && self.welcome.is_none() {
+            let (projects, import) = (std::mem::take(&mut desk.wants_projects), std::mem::take(&mut desk.wants_import));
+            if projects && self.welcome.is_none() {
                 self.show_welcome();
+            }
+            if import && self.welcome.is_none() {
+                self.show_welcome();
+                if let Some(welcome) = &mut self.welcome {
+                    welcome.import_kicad(ctx);
+                }
             }
         } else {
             let ground = egui::Frame::NONE.fill(theme::GROUND);
@@ -113,6 +123,10 @@ impl Host {
             }
             Choice::Open(path) => launch::existing(&path),
             Choice::Create { parent, name } => launch::create(&parent, &name),
+            Choice::Imported { entry, told } => {
+                self.told = Some(told);
+                launch::existing(&entry)
+            }
         };
         match launched {
             Ok(launched) if self.root.as_ref() == Some(&launched.root) => self.welcome = None,
@@ -154,6 +168,9 @@ impl Host {
         // The file named, not only the project it is in.
         if file.extension().is_some_and(|extension| extension == "ecl") {
             workbench.open_path(file.clone());
+        }
+        if let Some(told) = self.told.take() {
+            workbench.message = Some(told);
         }
         // Not worth a word: the next one may be kept again.
         let _ = Recent::add(&self.recent(), &file);
@@ -329,6 +346,56 @@ mod tests {
         assert_eq!(window.buffer(), cw_build::find::STARTER_ECL);
         assert_eq!(window.host.root, Some(dir.join("synth/main.ecl")));
         assert_eq!(window.title, "synth — Circuitwright");
+    }
+
+    /// A KiCad project becomes one of code, by the form that a new one has.
+    #[test]
+    fn a_kicad_project_is_imported_and_opened() {
+        if !cw_pcb::library::installed() || std::process::Command::new("kicad-cli").arg("version").output().is_err() {
+            return eprintln!("skipped: no KiCad");
+        }
+        let dir = scratch();
+        let known = project(&dir, "known");
+        let (document, _, _) = cw_lang::parse("VCC = 5V\nR1 = 1k pkg=0603\nVCC -- R1 -- GND\n");
+        let lowered = cw_doc::lower_unrouted(&document).unwrap();
+        cw_build::kicad::write(&lowered, &dir.join("there"), "divider", false).unwrap();
+
+        let mut window = Window::welcome(dir.clone(), &[&known]);
+        assert!(window.find("Import from KiCad…").is_some());
+        window.host.welcome.as_mut().unwrap().found(dir.join("there/divider.kicad_pro"));
+        window.frame(vec![]);
+        window.frame(vec![]);
+        // It is called as in KiCad, and goes next to the latest one.
+        assert!(window.find(&dir.join("divider").display().to_string()).is_some());
+        window.press(Modifiers::NONE, Key::Enter);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while window.host.desk.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            window.frame(vec![]);
+        }
+        assert!(window.buffer().contains("R1 = 1k pkg=0603"), "{}", window.buffer());
+        assert_eq!(window.host.root, Some(dir.join("divider/main.ecl")));
+        let message = window.host.desk.as_ref().unwrap().workbench.message.clone();
+        assert!(message.is_some_and(|message| message.starts_with("Imported 1 parts")));
+    }
+
+    #[test]
+    fn an_import_that_fails_is_told_in_the_form() {
+        let dir = scratch();
+        std::fs::write(dir.join("empty.kicad_pro"), "{}").unwrap();
+        let mut window = Window::welcome(dir.clone(), &[]);
+        window.host.welcome.as_mut().unwrap().found(dir.join("empty.kicad_pro"));
+        window.frame(vec![]);
+        window.frame(vec![Event::Text("copy".into())]);
+        assert!(window.find("Import from KiCad").is_some());
+        window.host.welcome.as_mut().unwrap().start_import(&window.ctx.clone(), dir.join("empty.kicad_pro"), dir.join("copy"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while window.find("There is no schematic").is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            window.frame(vec![]);
+        }
+        assert!(window.find("There is no schematic").is_some());
+        assert!(!dir.join("copy").exists() && window.host.desk.is_none());
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! the app and the tests all see the same verdicts.
 
 use crate::board::{Board, Footprint, Layer, Pad, Via};
-use crate::geometry::{between_lines, inside, line_to_pad, sides};
+use crate::geometry::{between_lines, inside, line_to_copper, sides};
 
 /// One kind of violation the checker can report.
 #[derive(Debug, Clone, PartialEq)]
@@ -218,7 +218,7 @@ pub(crate) fn track_on_pad(
     footprint: &Footprint,
     pad: &Pad,
 ) -> bool {
-    line_to_pad(track.0, track.1, pad, footprint.pad_centre(pad)) < track.2 / 2.0 - 1e-9
+    line_to_copper(track.0, track.1, pad, footprint.pad_centre(pad)) < track.2 / 2.0 - 1e-9
 }
 
 /// What a piece of copper is too near to.
@@ -247,7 +247,7 @@ pub fn nearest(
     let pads = board.pads().filter(|(_, pad)| pad.net != net && on(&|layer| pad_on(pad, layer)));
     let pads = pads.map(|(footprint, pad)| {
         let (reference, number) = (footprint.reference.clone(), pad.number.clone());
-        let off = line_to_pad(from, to, pad, footprint.pad_centre(pad)) - width / 2.0;
+        let off = line_to_copper(from, to, pad, footprint.pad_centre(pad)) - width / 2.0;
         (Obstacle::Pad { reference, number }, off)
     });
     let tracks = board.segments.iter().filter(|other| other.net != net && on(&|layer| other.layer == layer));
@@ -283,7 +283,7 @@ pub fn least_gap(board: &Board) -> Option<f64> {
         for (footprint, pad) in board.pads() {
             if *net != pad.net && layers.iter().any(|layer| pad_on(pad, *layer)) {
                 let centre = footprint.pad_centre(pad);
-                near((line_to_pad(line.0, line.1, pad, centre) - width / 2.0).max(0.0));
+                near((line_to_copper(line.0, line.1, pad, centre) - width / 2.0).max(0.0));
             }
         }
     }
@@ -303,7 +303,7 @@ pub fn least_gap(board: &Board) -> Option<f64> {
                     continue;
                 }
                 let centre = footprint.pad_centre(pad);
-                let off = sides().map(|side| line_to_pad(side.0, side.1, pad, centre));
+                let off = sides().map(|side| line_to_copper(side.0, side.1, pad, centre));
                 let off = off.fold(f64::INFINITY, f64::min);
                 near(if inside(centre, polygon) { 0.0 } else { off });
             }
@@ -362,6 +362,8 @@ mod tests {
     fn pad(reference: &str, number: &str, net: usize, at: [f64; 2]) -> Pad {
         Pad {
             slot: None,
+            round: None,
+            own: Vec::new(),
             finish: None,
             number: number.into(),
             smd: true,

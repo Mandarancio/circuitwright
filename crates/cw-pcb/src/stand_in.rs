@@ -434,6 +434,8 @@ mod tests {
             let at = rotated([-across / 2.0, along], (index / side) as f64 * 90.0 + angle);
             footprint.pads.push(crate::Pad {
                 slot: None,
+                round: None,
+                own: Vec::new(),
                 finish: None,
                 number: (index + 1).to_string(),
                 smd: true,

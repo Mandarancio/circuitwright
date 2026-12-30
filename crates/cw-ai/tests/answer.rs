@@ -107,11 +107,13 @@ fn a_model_gets_the_language_the_files_and_the_notes() {
 fn old_talk_goes_first_when_the_room_is_short() {
     let talk = |n: usize| Exchange { question: format!("question {n}"), answer: "word ".repeat(1500) };
     let past: Vec<Exchange> = (0..8).map(talk).collect();
-    let short = messages(&project(), &past, "why?", 9_500).unwrap();
+    // Enough for the guide, however it grows, and for some of the talk.
+    let room = messages(&project(), &[], "why?", 60_000).unwrap()[0].content.len() / 3 + 4_500;
+    let short = messages(&project(), &past, "why?", room).unwrap();
     let all: String = short.iter().map(|message| message.content.as_str()).collect();
     assert!(all.contains("question 7") && !all.contains("question 0"));
     assert!(all.contains("R1 = 10k"));
-    assert!(all.len() < 9_500 * 4);
+    assert!(all.len() < room * 4);
     let long = messages(&project(), &past, "why?", 60_000).unwrap();
     assert_eq!(long.len(), 2 + 16);
 }

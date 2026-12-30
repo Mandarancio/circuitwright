@@ -161,6 +161,8 @@ pub struct Desk {
     pub may_leave: bool,
     /// Whether the user asked for the dialog of projects. For the host.
     pub wants_projects: bool,
+    /// The same, for an import from KiCad.
+    pub wants_import: bool,
     /// Whether a dialog of the host is over this.
     pub covered: bool,
     /// Whether the window may close without asking.
@@ -235,6 +237,7 @@ impl Desk {
             asking: None,
             may_leave: false,
             wants_projects: false,
+            wants_import: false,
             covered: false,
             may_close: false,
             export: None,
@@ -420,6 +423,7 @@ impl Desk {
         }
         match command {
             Command::Projects => self.wants_projects = true,
+            Command::ImportKicad => self.wants_import = true,
             Command::NewFile => {
                 self.layout.reveal(View::Files);
                 self.new_file = Some(String::new());
@@ -442,6 +446,7 @@ impl Desk {
                 }
             }
             Command::Build => self.build(),
+            Command::ExportKicad => self.export_kicad(),
             Command::ExportGerbers => self.export_gerbers(),
             Command::ExportGlb => self.export_glb(),
             Command::Complete
@@ -581,6 +586,34 @@ impl Desk {
 
     /// Writes what `circuitwright-cli build` does, to the same place.
     fn build(&mut self) {
+        self.write_files("Building…", |lowered, entry, name| {
+            let dir = entry.with_file_name("build");
+            let extras = cw_build::export::Extras::default();
+            match cw_build::export::build(lowered, &dir, name, extras) {
+                Ok(files) => format!("{} files in {}", files.len(), dir.display()),
+                Err(error) => format!("Build failed: {error}"),
+            }
+        });
+    }
+
+    /// Writes a KiCad project to go on with, beside the code.
+    fn export_kicad(&mut self) {
+        self.write_files("Exporting…", |lowered, entry, name| {
+            let dir = entry.with_file_name(cw_build::kicad::FOLDER);
+            match cw_build::kicad::write(lowered, &dir, name, false) {
+                Ok(files) => format!("KiCad project: {}", files[0].display()),
+                Err(error) => format!("Export failed: {error}"),
+            }
+        });
+    }
+
+    /// Makes files of the design on a thread, by `make`, which gets the first
+    /// file and the name of the project and says how it went.
+    fn write_files(
+        &mut self,
+        doing: &str,
+        make: impl FnOnce(&cw_doc::Lowered, &Path, &str) -> String + Send + 'static,
+    ) {
         let entry = self.workbench.entry().map(std::path::Path::to_path_buf);
         let entry = entry.or_else(|| self.workbench.open_file.clone());
         let (lowered, entry) = match (self.workbench.design(), entry) {
@@ -591,18 +624,12 @@ impl Desk {
             }
             (_, None) => return,
         };
-        let dir = entry.with_file_name("build");
         let name = cw_build::find::name(&entry);
         let (sender, receiver) = channel();
         std::thread::spawn(move || {
-            let extras = cw_build::export::Extras::default();
-            let message = match cw_build::export::build(&lowered, &dir, &name, extras) {
-                Ok(files) => format!("{} files in {}", files.len(), dir.display()),
-                Err(error) => format!("Build failed: {error}"),
-            };
-            let _ = sender.send(message);
+            let _ = sender.send(make(&lowered, &entry, &name));
         });
-        self.workbench.message = Some("Building…".into());
+        self.workbench.message = Some(doing.into());
         self.export = Some(receiver);
     }
 
@@ -744,11 +771,11 @@ impl Desk {
         ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         use Command::*;
         ui.menu_button("File", |ui| {
-            items(ui, &self.keys, &[Projects], commands);
+            items(ui, &self.keys, &[Projects, ImportKicad], commands);
             ui.separator();
             items(ui, &self.keys, &[NewFile, OpenFile, SwitchFile, Save, SaveAll], commands);
             ui.separator();
-            items(ui, &self.keys, &[Build, ExportGerbers, ExportGlb], commands);
+            items(ui, &self.keys, &[Build, ExportKicad, ExportGerbers, ExportGlb], commands);
             ui.separator();
             items(ui, &self.keys, &[Settings], commands);
             ui.separator();

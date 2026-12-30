@@ -31,6 +31,8 @@ answer with the same JSON.
 | find a part on sale | `search_online` | `circuitwright-cli part online <words>` |
 | list standard boards and cases | `board_formats` | `circuitwright-cli formats` |
 | write KiCad files, Gerbers | `build` | `… build [--gerbers] [--glb]` |
+| start from a KiCad project | `import_kicad` | `circuitwright-cli import <file.kicad_pro> <new folder>` |
+| go on in KiCad | `export_kicad` | `… export` |
 
 Edit files with your own tools; `read_code` and `write_code` are for when you
 have none.

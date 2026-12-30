@@ -139,6 +139,12 @@ fn size(size: f64) -> String {
     if (size - cw_pcb::board::LETTERS).abs() < 1e-9 { String::new() } else { format!(" size {}", number(size)) }
 }
 
+/// `via GND at 10, 5`, with its size and drill where they are its own.
+pub fn via(net: &str, at: Point, size: Option<[f64; 2]>) -> String {
+    let size = size.map_or(String::new(), |[size, drill]| format!(" {}mm {}mm", number(size), number(drill)));
+    format!("via {net} at {}{size}", point(at))
+}
+
 /// `label R1 at 0, -2 rotated 90 size 0.8`; `None` leaves the name out.
 pub fn label(part: &str, shown: Option<(Point, f64, f64)>) -> String {
     match shown {

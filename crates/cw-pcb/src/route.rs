@@ -864,7 +864,7 @@ impl<'a> Router<'a> {
         };
         for (footprint, pad) in board.pads() {
             let centre = footprint.pad_centre(pad);
-            let reach = pad.size[0].hypot(pad.size[1]) / 2.0;
+            let reach = pad.reach();
             let layers = on(&|layer| pad_on(pad, layer));
             let distance = |at: [f64; 2]| line_to_pad(at, at, pad, centre);
             fix(self, centre, centre, reach, pad.net, &layers, true, &distance);
@@ -904,7 +904,7 @@ impl<'a> Router<'a> {
         }
         for (footprint, pad) in board.pads().filter(|(_, pad)| pad.net != 0) {
             let centre = footprint.pad_centre(pad);
-            for node in self.around(centre, centre, pad.size[0].hypot(pad.size[1]) / 2.0) {
+            for node in self.around(centre, centre, pad.reach()) {
                 let at = self.position(node);
                 if near[node as usize] >= 0.0 && line_to_pad(at, at, pad, centre) == 0.0 {
                     near[node as usize] = f64::INFINITY;
@@ -1019,7 +1019,7 @@ impl<'a> Router<'a> {
         for index in 0..self.nets.len() {
             let pads: Vec<(&Pad, [f64; 2], usize)> = pad_groups(board, self.nets[index].net);
             for (goal, (pad, centre, _)) in pads.into_iter().enumerate() {
-                let reach = pad.size[0].hypot(pad.size[1]) / 2.0;
+                let reach = pad.reach();
                 let mut found = Vec::new();
                 for within in [0.0, self.pitch] {
                     for node in self.around(centre, centre, reach + within) {

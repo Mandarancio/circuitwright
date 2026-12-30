@@ -281,7 +281,7 @@ fn as_code(workbench: &Workbench, board: &Board, net: usize, without: Option<&Ru
     let left = runs.iter().filter(|run| without.is_none_or(|not| not.segments != run.segments));
     let tracks = left.filter_map(|run| track_line(workbench, board, net, &run.corners, run.width));
     let mut lines: Vec<String> = tracks.collect();
-    lines.extend(vias.into_iter().map(|at| format!("via {name} at {}", edit::point(at))));
+    lines.extend(vias.into_iter().map(|at| edit::via(&name, at, None)));
     lines
 }
 
@@ -949,14 +949,17 @@ impl BoardEdit {
             Drag::Via(via) => {
                 let index = workbench.hand.vias.iter().position(|span| place_of(*span) == via);
                 let net = index.and_then(|index| board.vias.get(index)).map(|via| via.net);
+                // Its size where that is its own.
+                let size = index.and_then(|index| board.vias.get(index)).map(|via| [via.size, via.drill]);
+                let size = size.filter(|size| *size != [workbench.plan.rules.via_size, workbench.plan.rules.via_drill]);
                 let name = net.and_then(|net| workbench.net_in_code(board.net_name(net)));
                 let Some((span, name)) = via_span(workbench, via).zip(name) else { return };
-                let to = edit::point(self.snap(to));
+                let to = self.snap(to);
                 let is_line = |code: &str| code.starts_with("via");
                 workbench.edit_code(|code| {
                     // That of a track is where the track changes layers.
                     if is_line(code.code(span)) {
-                        code.replace(span, format!("via {name} at {to}"));
+                        code.replace(span, edit::via(&name, to, size));
                     }
                 });
             }
@@ -1282,7 +1285,7 @@ impl BoardEdit {
             },
         };
         if let Some(name) = workbench.net_in_code(board.net_name(net)) {
-            workbench.edit_code(|code| code.add(format!("via {name} at {}", edit::point(to))));
+            workbench.edit_code(|code| code.add(edit::via(&name, to, None)));
         }
     }
 

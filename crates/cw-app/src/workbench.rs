@@ -1845,6 +1845,8 @@ board "demo" {
         std::fs::create_dir_all(&dir).unwrap();
         let pad = |net| cw_pcb::Pad {
             slot: None,
+            round: None,
+            own: Vec::new(),
             finish: None,
             number: "1".into(),
             smd: true,

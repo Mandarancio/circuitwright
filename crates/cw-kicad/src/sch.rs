@@ -16,6 +16,9 @@ use uuid::Uuid;
 /// installed kicad-cli 10.0.8 with `kicad-cli sch upgrade`; never guessed.
 pub const KICAD10_VERSION: u32 = 20260306;
 
+/// The format of the files with symbols.
+const LIBRARY_VERSION: u32 = 20241209;
+
 /// A library symbol embedded in a schematic's `lib_symbols`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibSymbol {
@@ -627,6 +630,27 @@ fn named_property(name: &str, value: &str, hidden: bool) -> Sexp {
     }
     node.push(effects());
     list(node)
+}
+
+/// A library file with these symbols, whose ids are only names, each with the
+/// letter its parts are counted by.
+pub fn write_library(symbols: &[(LibSymbol, String)]) -> String {
+    let mut root = vec![
+        sym("kicad_symbol_lib"),
+        list([sym("version"), whole(LIBRARY_VERSION)]),
+        list([sym("generator"), string("circuitwright")]),
+    ];
+    for (symbol, letter) in symbols {
+        let Sexp::List(mut node) = lib_symbol_node(symbol) else { continue };
+        let fields = [("Reference", letter.as_str(), false), ("Value", &symbol.lib_id, false)];
+        let fields = fields.into_iter().chain([("Footprint", "", true), ("Datasheet", "", true)]);
+        // Before what is drawn.
+        let first = node.iter().position(|part| matches!(part, Sexp::List(part) if part[0] == sym("on_board")));
+        let first = first.map_or(node.len(), |at| at + 1);
+        node.splice(first..first, fields.map(|(name, value, hidden)| named_property(name, value, hidden)));
+        root.push(Sexp::List(node));
+    }
+    crate::sexpr::write(&[Sexp::List(root)])
 }
 
 fn lib_symbol_node(lib: &LibSymbol) -> Sexp {

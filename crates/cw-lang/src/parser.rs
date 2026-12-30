@@ -959,14 +959,20 @@ impl Parser {
         self.expect_number("the width, as `0.3mm`").map(Some)
     }
 
-    /// `via GND at 10, 5`
+    /// `via GND at 10, 5`, or `via GND at 10, 5 0.8mm 0.4mm`
     fn parse_via(&mut self) -> Option<Via> {
         let start = self.peek().span()?;
         self.advance(); // 'via'
         let net = self.expect_path()?;
         self.eat_word("at");
         let at = self.parse_point()?;
-        Some(Via { net, at, span: self.since(start) })
+        let size = match self.peek() {
+            Token::Number { .. } => {
+                Some([self.expect_number("the size, as `0.8mm`")?, self.expect_number("the drill, as `0.4mm`")?])
+            }
+            _ => None,
+        };
+        Some(Via { net, at, size, span: self.since(start) })
     }
 
     /// `text "v1.2" at 10, 5 on bottom rotated 90 size 1.5`

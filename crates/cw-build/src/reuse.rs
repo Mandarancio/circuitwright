@@ -72,7 +72,8 @@ pub fn make_layout(
             }
             BoardItem::Via(via) => {
                 let Some(name) = of(&via.net) else { continue };
-                format!("via {name} at {}", edit::point(place(&via.at)))
+                let size = via.size.as_ref().map(|size| size.each_ref().map(Value::length_mm));
+                edit::via(&name, place(&via.at), size)
             }
             BoardItem::Track(track) => {
                 let pins = track.corners.iter().filter_map(|corner| match &corner.at {

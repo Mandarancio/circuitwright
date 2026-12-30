@@ -372,6 +372,8 @@ pub fn hole(reference: &str, uuid: &str, at: [f64; 2], size: f64) -> Footprint {
         at,
         pads: vec![Pad {
             slot: None,
+            round: None,
+            own: Vec::new(),
             finish: None,
             number: String::new(),
             smd: false,

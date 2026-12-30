@@ -9,6 +9,8 @@ pub mod edit;
 pub mod reuse;
 pub mod export;
 pub mod find;
+pub mod import;
+pub mod kicad;
 pub mod model;
 pub mod reference;
 pub mod routes;

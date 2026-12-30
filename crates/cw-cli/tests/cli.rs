@@ -1090,6 +1090,32 @@ fn build_makes_gerbers_and_a_model_when_asked() {
     }
 }
 
+/// To KiCad and back again, by the two commands.
+#[test]
+fn a_kicad_project_is_written_and_read() {
+    let scratch = code(DIVIDER);
+    let made = scratch.run(&["export", "--out", "there"]).success();
+    let project = made["project"].as_str().unwrap();
+    assert!(project.ends_with(".kicad_pro") && Path::new(project).is_file(), "{made}");
+    // Written again it is replaced, but not once it is someone's work.
+    scratch.run(&["export", "--out", "there"]).success();
+    let sheet = Path::new(project).with_extension("kicad_sch");
+    let changed = format!("{}\n", std::fs::read_to_string(&sheet).unwrap());
+    std::fs::write(&sheet, &changed).unwrap();
+    assert_eq!(scratch.run(&["export", "--out", "there"]).failure()["code"], "export_failed");
+    assert_eq!(std::fs::read_to_string(&sheet).unwrap(), changed);
+    scratch.run(&["export", "--out", "there", "--force"]).success();
+    scratch.run(&["export", "--wrong"]).usage_error();
+    scratch.run(&["import", project]).usage_error();
+    assert_eq!(scratch.run(&["import", "none.kicad_pro", "back"]).failure()["code"], "import_failed");
+    assert!(!scratch.path().join("back").exists());
+    if has("kicad-cli") {
+        let back = scratch.run(&["import", project, "back"]).success();
+        assert!(back["entry"].as_str().unwrap().ends_with("back/main.ecl"), "{back}");
+        scratch.run(&["--project", "back", "check"]).success();
+    }
+}
+
 #[test]
 fn new_starts_a_project_that_checks_and_never_goes_over_one() {
     let scratch = Scratch::new();

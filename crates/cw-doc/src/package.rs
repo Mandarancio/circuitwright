@@ -17,7 +17,7 @@ const SIZES: [(&str, &str); 9] = [
 /// The footprint, `library:name`, of a part drawn as `symbol` with `pins`
 /// pins. `said` is what the code calls it, in full or in short, if anything.
 /// `None` when that means nothing, or the part is not of the language.
-pub(crate) fn footprint(symbol: &str, pins: usize, said: Option<&str>) -> Option<String> {
+pub fn footprint(symbol: &str, pins: usize, said: Option<&str>) -> Option<String> {
     if let Some(full) = said.filter(|said| said.contains(':')) {
         return Some(full.to_string());
     }
@@ -48,9 +48,30 @@ pub(crate) fn footprint(symbol: &str, pins: usize, said: Option<&str>) -> Option
     Some(format!("{}_{size}", chip?))
 }
 
+/// How `pkg=` says the footprint `id` of a part of the language, drawn as
+/// `kind`, such as `R`: `None` for the usual one, a size where that is
+/// enough, or all of it.
+pub fn short(kind: &str, pins: usize, id: &str) -> Option<String> {
+    let symbol = format!("elec-seed:{kind}");
+    let is = |said| footprint(&symbol, pins, said).as_deref() == Some(id);
+    if id.is_empty() || is(None) {
+        return None;
+    }
+    let size = SIZES.iter().map(|size| size.0).find(|size| is(Some(size)));
+    Some(size.unwrap_or(id).to_string())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::footprint;
+    use super::{footprint, short};
+
+    #[test]
+    fn a_footprint_is_told_in_short_where_that_is_enough() {
+        assert_eq!(short("R", 2, "Resistor_SMD:R_0603_1608Metric").as_deref(), Some("0603"));
+        assert_eq!(short("C", 2, "Capacitor_SMD:C_0805_2012Metric"), None);
+        assert_eq!(short("C", 2, "Resistor_SMD:R_0603_1608Metric").as_deref(), Some("Resistor_SMD:R_0603_1608Metric"));
+        assert_eq!(short("Conn_01x04", 4, "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"), None);
+    }
 
     #[test]
     fn a_size_is_enough_and_so_is_nothing() {

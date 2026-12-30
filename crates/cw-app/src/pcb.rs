@@ -350,9 +350,14 @@ fn draw_pad(
     let square = pad.rotation.rem_euclid(90.0) < 0.01;
     let rounding = match pad.shape {
         PadShape::Round | PadShape::Oval => 0.5,
-        PadShape::Roundrect => 0.25,
+        PadShape::Roundrect => pad.round.unwrap_or(cw_pcb::Pad::ROUND) as f32,
         _ => 0.0,
     };
+    for strip in pad.own.iter().flat_map(|shape| cw_pcb::plane::strips(shape)) {
+        let corners = strip.map(|corner| cw_pcb::rotated(corner, pad.rotation));
+        let corners = corners.map(|[x, y]| centre + egui::vec2(mm(x), mm(y)));
+        painter.add(PathShape::convex_polygon(corners.to_vec(), ink, egui::Stroke::NONE));
+    }
     if pad.shape == PadShape::Round {
         painter.circle_filled(centre, (mm(pad.size[0]) / 2.0).max(LINE_FLOOR), ink);
     } else if square {

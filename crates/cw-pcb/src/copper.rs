@@ -277,6 +277,8 @@ mod tests {
     fn board_with_edge() -> Board {
         let pad = Pad {
             slot: None,
+            round: None,
+            own: Vec::new(),
             finish: None,
             number: "1".into(),
             smd: true,

@@ -236,6 +236,8 @@ mod tests {
     fn pad(number: &str, net: usize, at: [f64; 2]) -> Pad {
         Pad {
             slot: None,
+            round: None,
+            own: Vec::new(),
             finish: None,
             number: number.into(),
             smd: true,

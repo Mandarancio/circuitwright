@@ -16,6 +16,8 @@ fn board() -> Board {
         at,
         pads: vec![Pad {
             slot: None,
+            round: None,
+            own: Vec::new(),
             finish: None,
             number: "1".into(),
             smd: true,

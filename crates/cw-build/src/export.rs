@@ -67,7 +67,9 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// What the ids of the symbols that hold a supply's voltage begin with.
 const SUPPLY: &str = "elec-seed:power:";
-const FLAG: &str = "elec-seed:PWR_FLAG";
+pub(crate) const FLAG: &str = "elec-seed:PWR_FLAG";
+/// The property of a power flag that names the net whose voltage it has.
+pub(crate) const SUPPLIES: &str = "Supply";
 
 /// The power symbol `id`, drawn as KiCad's `GND` or `VCC`.
 fn supply_symbol(id: &str, ground: bool, library: &[LibSymbol]) -> LibSymbol {
@@ -92,6 +94,7 @@ pub fn sheet(lowered: &Lowered, name: &str) -> SchematicFile {
         let Item::Symbol(symbol) = item else { continue };
         if symbol.lib_id.starts_with(SUPPLY) {
             let net = property(symbol, "Value").unwrap_or_default();
+            let net_name = net.to_string();
             let id = format!("power:{net}");
             if !used.contains(&id) {
                 lib_symbols.push(supply_symbol(&id, is_ground(net), &lowered.library));
@@ -106,6 +109,8 @@ pub fn sheet(lowered: &Lowered, name: &str) -> SchematicFile {
             symbol.properties.retain(|property| property.name == "Voltage");
             symbol.properties.insert(0, hidden("Reference", format!("#FLG{flags:02}")));
             symbol.properties.insert(1, hidden("Value", "PWR_FLAG".into()));
+            // For who reads it again: whose voltage it is.
+            symbol.properties.push(hidden(SUPPLIES, net_name));
             symbol.lib_id = FLAG.into();
             // Beside the supply's own symbol, not over it.
             symbol.at.rotation = Degrees(90.0);
@@ -179,7 +184,7 @@ pub fn glb(board: &Board, scratch: &Path) -> Result<Vec<u8>, String> {
     glb
 }
 
-fn symbols(sheet: &SchematicFile) -> impl Iterator<Item = &SymbolInstance> {
+pub(crate) fn symbols(sheet: &SchematicFile) -> impl Iterator<Item = &SymbolInstance> {
     sheet.document.items.iter().filter_map(|item| match item {
         Item::Symbol(symbol) => Some(symbol),
         _ => None,

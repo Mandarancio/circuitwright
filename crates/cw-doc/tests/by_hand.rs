@@ -149,3 +149,17 @@ fn a_net_that_is_off_is_left_alone() {
     assert_eq!(half.board.unwrap().segments.len(), 1);
     assert_eq!(half.hand.segments.len(), 1);
 }
+
+/// A via has the usual size, or the one that is written with it.
+#[test]
+fn a_via_can_have_a_size_of_its_own() {
+    let board = made(
+        "R1 = 1k\nR1.1 -- GND\nboard {\n    size 30mm, 20mm\n    place R1 at (10, 10)\n    route all off\n    via GND at 20, 5\n    via GND at 22, 5 1mm 0.5mm\n}\n",
+    )
+    .board
+    .unwrap();
+    let own = board.vias.iter().find(|via| via.at[0] == 22.0).expect("the second");
+    let usual = board.vias.iter().find(|via| via.at[0] == 20.0).expect("the first");
+    assert_eq!((own.size, own.drill), (1.0, 0.5));
+    assert!(usual.size < 1.0 && usual.drill < 0.5, "{usual:?}");
+}

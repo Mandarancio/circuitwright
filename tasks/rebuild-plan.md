@@ -375,6 +375,8 @@ What comes after R13, in no fixed order.
     - [x] One-line impedance rules per net, such as 90 ohm differential for USB
     - [x] Autorouter respects the calculated width and spacing
 - [x] A circuit laid out once and placed as a whole, as often as it is used
+- [x] Import of a KiCad project, and export of one to go on with in KiCad
+    - [ ] What the language has not: areas free of copper, parts not to be fitted
 - [x] A video that shows a project from the first line to the Gerbers
 - [x] Check the autorouter is not hardwired to 4 layers, so 6 can come later:
   `layers 6` works; `layers auto` still stops at 4

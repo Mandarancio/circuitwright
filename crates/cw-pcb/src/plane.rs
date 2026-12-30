@@ -170,7 +170,7 @@ impl Field {
         }
         for (footprint, pad) in board.pads().filter(|(_, pad)| pad_on(pad, zone.layer)) {
             let centre = footprint.pad_centre(pad);
-            let half = pad.size[0].hypot(pad.size[1]) / 2.0;
+            let half = pad.reach();
             if foreign(pad.net) {
                 self.keep(centre, centre, half + room, |at| line_to_pad(at, at, pad, centre) - room);
                 continue;
@@ -258,7 +258,7 @@ impl Field {
         for (footprint, pad) in board.pads().filter(|(_, pad)| own(pad.net)) {
             if pad_on(pad, zone.layer) {
                 let centre = footprint.pad_centre(pad);
-                let half = pad.size[0].hypot(pad.size[1]) / 2.0;
+                let half = pad.reach();
                 self.around(centre, centre, half)
                     .filter(|node| {
                         let at = self.position(*node);
@@ -479,6 +479,8 @@ mod tests {
             layer: Layer::Fcu,
             pads: vec![Pad {
                 slot: None,
+                round: None,
+                own: Vec::new(),
                 finish: None,
                 number: "1".into(),
                 smd: false,

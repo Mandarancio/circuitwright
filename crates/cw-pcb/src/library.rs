@@ -2,6 +2,7 @@
 //! [`cw_kicad::installed`].
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use cw_kicad::installed;
@@ -44,8 +45,12 @@ fn known(id: &str) -> Result<(Footprint, Option<StandIn>), String> {
     Ok((footprint, stand_in))
 }
 
-/// Reads a footprint as its file has it.
-fn read(id: &str) -> Result<Footprint, String> {
+/// The text of a footprint's file, and whose library it is from.
+pub fn text(id: &str) -> Result<(installed::Origin, String), String> {
+    file(id).map(|(origin, _, text)| (origin, text))
+}
+
+fn file(id: &str) -> Result<(installed::Origin, PathBuf, String), String> {
     let plain = |name: &&str| !name.contains(['/', '\\']);
     let Some((library, name)) = installed::split_id(id).filter(|(_, name)| plain(name)) else {
         return Err(format!("`{id}` is not a footprint of the form `library:name`"));
@@ -57,11 +62,18 @@ fn read(id: &str) -> Result<Footprint, String> {
     let read = |library: &str| {
         let file = format!("{library}.pretty/{name}.kicad_mod");
         let mut folders = folders.iter();
-        folders.find_map(|(_, folder)| Some((folder, std::fs::read_to_string(folder.join(&file)).ok()?)))
+        folders.find_map(|(origin, folder)| {
+            Some((*origin, folder.clone(), std::fs::read_to_string(folder.join(&file)).ok()?))
+        })
     };
-    let (folder, text) = read(library)
+    read(library)
         .or_else(|| read(installed::plain_library(library)))
-        .ok_or_else(|| format!("there is no footprint `{id}`"))?;
+        .ok_or_else(|| format!("there is no footprint `{id}`"))
+}
+
+/// Reads a footprint as its file has it.
+fn read(id: &str) -> Result<Footprint, String> {
+    let (_, folder, text) = file(id)?;
     let mut footprint = crate::load::footprint(&text)
         .ok_or_else(|| format!("the footprint `{id}` cannot be read"))?;
     // The models that were imported are beside the footprints, wherever

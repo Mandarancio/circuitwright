@@ -1075,9 +1075,7 @@ fn board_from(
                 };
                 for pad in &mut windows {
                     if layer == PcbLayer::Bcu {
-                        pad.at[0] = -pad.at[0];
-                        pad.rotation = -pad.rotation;
-                        pad.finish = pad.finish.as_ref().map(pcb::Finish::flipped);
+                        *pad = pad.flipped();
                     }
                     pad.rotation += rotation;
                     pad.footprint = footprint_uuid.clone();
@@ -1085,12 +1083,7 @@ fn board_from(
                 for pad in &mut pads {
                     // The bottom is seen through the board.
                     if layer == PcbLayer::Bcu {
-                        pad.at[0] = -pad.at[0];
-                        pad.rotation = -pad.rotation;
-                        pad.finish = pad.finish.as_ref().map(pcb::Finish::flipped);
-                    }
-                    if pad.drill.is_none() {
-                        pad.layers = vec![layer];
+                        *pad = pad.flipped();
                     }
                     pad.rotation += rotation;
                     pad.net = pad_net(&netlist, &nets, symbol.uuid, &pad.number);
@@ -1478,6 +1471,8 @@ fn simple_pads(lib: &LibSymbol) -> Vec<Pad> {
     let places = symbol::pads(lib);
     let place = |(index, pin): (usize, &cw_kicad::sch::LibPin)| Pad {
         slot: None,
+        round: None,
+        own: Vec::new(),
         finish: None,
         number: pin.number.clone(),
         smd: true,

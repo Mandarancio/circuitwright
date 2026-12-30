@@ -354,7 +354,7 @@ impl Unfold<'_, '_> {
                 }
                 BoardItem::Via(via) => {
                     let Some(net) = self.name(&via.net, scope) else { continue };
-                    BoardItem::Via(ast::Via { net, at: point(&via.at), span })
+                    BoardItem::Via(ast::Via { net, at: point(&via.at), size: via.size.clone(), span })
                 }
                 BoardItem::Text(text) => {
                     let on = layer_of(&text.layer).or(shift.flipped.then(|| Ident { name: "bottom".into(), span }));

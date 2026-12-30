@@ -36,6 +36,7 @@ not find the program, give its whole path, from `which circuitwright-cli`:
 | `rules`, `rule_guide`, `propose_rule` | the linter's rules, and new ones to suggest |
 | `read_datasheet`, `learn_rules` | what to suggest, from a PDF or a reference design |
 | `build` | the files for KiCad and for the board maker |
+| `import_kicad`, `export_kicad` | a project from KiCad, and one to go on with there |
 | `search_parts`, `show_part` | the libraries on this computer |
 | `search_online`, `import_part`, `fetch_part` | parts from elsewhere |
 
@@ -48,7 +49,8 @@ Each answers with the JSON of the [command](cli.md) that does the same.
   warn of, or with `circuitwright-cli rule approve <name>`. The server has no tool
   to approve. An assistant that can also run commands or write files by itself
   could do it that way: its own permissions are what prevents that.
-- `build` and `import_part` replace files of the same name. `check` keeps the
+- `build` and `import_part` replace files of the same name. `export_kicad` leaves
+  alone what was changed in KiCad, and `import_kicad` only makes a new folder. `check` keeps the
   board's tracks in the project's `.elec`.
 - Only the last row goes to the network. `search_online` sends the words of the
   search; `fetch_part` works only after you have accepted EasyEDA's licence in

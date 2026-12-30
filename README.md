@@ -127,7 +127,12 @@ circuitwright-cli --project my-board check    # errors, design rules, missing tr
 circuitwright-cli --project my-board sim      # simulate
 circuitwright-cli --project my-board test     # run the tests in the code
 circuitwright-cli --project my-board build    # KiCad files, netlist, list of parts
+circuitwright-cli --project my-board export   # a KiCad project to go on with
 ```
+
+To start from a KiCad project, choose **Import from KiCad…** in the welcome dialog,
+or run `circuitwright-cli import amp.kicad_pro amp-ecl`. It takes over the
+circuit, the board and its tracks, and leaves the KiCad project as it is.
 
 `build --gerbers` adds the files for a board maker. Every command prints JSON;
 see [the command line guide](docs/cli.md).

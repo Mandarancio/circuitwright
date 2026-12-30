@@ -358,11 +358,13 @@ pub enum Spot {
     Pin(Ident),
 }
 
-/// `via GND at 10, 5`
+/// `via GND at 10, 5`, or `via GND at 10, 5 0.8mm 0.4mm`
 #[derive(Debug, Clone, PartialEq)]
 pub struct Via {
     pub net: Ident,
     pub at: [Value; 2],
+    /// Its size and its drill, where they are not those of the rules.
+    pub size: Option<[Value; 2]>,
     pub span: Span,
 }
 

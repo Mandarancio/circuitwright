@@ -33,6 +33,7 @@ pub use rules::Rules;
 pub use lower::{lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};
 pub use meaning::{Meanings, Thing};
 pub use track::Hand;
+pub use package::{footprint as full_package, short as short_package};
 pub use layout::{Put, Way};
 pub use symbol::GRID;
 pub use section::{Section, Sheet, Subsheet, draw_section};

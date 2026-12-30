@@ -85,7 +85,7 @@ fn kicad(root: &Path, part: Option<&str>, source: &str) -> Result<Learnt, String
 }
 
 /// Copies the sheets in a folder, and in those within it, to another.
-fn copy_sheets(from: &Path, to: &Path, depth: usize, left: &mut usize) -> std::io::Result<()> {
+pub(crate) fn copy_sheets(from: &Path, to: &Path, depth: usize, left: &mut usize) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)?.flatten() {
         let (path, name) = (entry.path(), entry.file_name());
@@ -115,7 +115,7 @@ fn netlist(root: &Path) -> Result<String, String> {
     text
 }
 
-fn export(root: &Path, out: &Path) -> Result<String, String> {
+pub(crate) fn export(root: &Path, out: &Path) -> Result<String, String> {
     let done = Command::new("kicad-cli")
         .args(["sch", "export", "netlist", "--output"])
         .arg(out)

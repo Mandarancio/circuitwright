@@ -105,6 +105,12 @@ pub struct Pad {
     /// How long and high the hole is where it is no round one; `drill` is
     /// then the less of the two.
     pub slot: Option<[f64; 2]>,
+    /// Of a rectangle with round corners, their radius by its shorter side;
+    /// `None` for KiCad's usual [`Pad::ROUND`].
+    pub round: Option<f64>,
+    /// The copper that a pad of its own shape has besides its rectangle, as
+    /// polygons around its centre before it is turned.
+    pub own: Vec<Vec<[f64; 2]>>,
     /// Where it is free of solder mask and gets paste; `None` for the usual.
     pub finish: Option<Finish>,
     /// The net index this pad connects to.
@@ -177,6 +183,33 @@ impl Footprint {
 }
 
 impl Pad {
+    /// How round corners are where the pad does not say.
+    pub const ROUND: f64 = 0.25;
+
+    /// How far its copper is from its centre at most.
+    pub fn reach(&self) -> f64 {
+        let own = self.own.iter().flatten().map(|corner| corner[0].hypot(corner[1]));
+        own.fold(self.size[0].hypot(self.size[1]) / 2.0, f64::max)
+    }
+
+    /// The same pad seen from the other side of the board, turned about the
+    /// upright axis.
+    pub fn flipped(&self) -> Self {
+        let other = |layer: &Layer| match layer {
+            Layer::Fcu => Layer::Bcu,
+            Layer::Bcu => Layer::Fcu,
+            inner => *inner,
+        };
+        Self {
+            at: [-self.at[0], self.at[1]],
+            rotation: -self.rotation,
+            finish: self.finish.as_ref().map(Finish::flipped),
+            layers: self.layers.iter().map(other).collect(),
+            own: self.own.iter().map(|shape| shape.iter().map(|[x, y]| [-x, *y]).collect()).collect(),
+            ..self.clone()
+        }
+    }
+
     /// The corners of the pad's box around its centre, turned as the pad
     /// is. The pad's rotation is absolute: KiCad's files have the
     /// footprint's already in it.

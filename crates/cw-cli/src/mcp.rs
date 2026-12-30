@@ -119,6 +119,21 @@ const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        name: "import_kicad",
+        description: "Makes a project of code from one of KiCad: its circuit, board, tracks and own libraries. The KiCad project stays as it is. `differences` in the answer is what the language could not take over. Needs KiCad.",
+        effect: Effect::Writes,
+        arguments: &[
+            ("from", "string", true, "Absolute path of the .kicad_pro file"),
+            ("folder", "string", true, "Absolute path of the folder to make; there must be none yet"),
+        ],
+    },
+    Tool {
+        name: "export_kicad",
+        description: "Writes a KiCad project to go on with in KiCad, with design rules and libraries, to the project's folder kicad. Replaces what it wrote there before, but not what was changed in KiCad since.",
+        effect: Effect::Writes,
+        arguments: &[PROJECT],
+    },
+    Tool {
         name: "format_code",
         description: "Lays out an .ecl file: its indentation, and nothing else.",
         effect: Effect::Writes,
@@ -267,6 +282,8 @@ impl Tool {
             "nets" => vec!["nets"],
             "components" => vec!["components"],
             "build" => vec!["build"],
+            "import_kicad" => vec!["import", text("from"), text("folder")],
+            "export_kicad" => vec!["export"],
             "format_code" => vec!["fmt", text("file")],
             "board_formats" => vec!["formats"],
             "rules" => vec!["rule", "list"],

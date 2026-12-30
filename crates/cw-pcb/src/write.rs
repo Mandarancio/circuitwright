@@ -2,7 +2,7 @@
 //! [`load`] reads. Gerber export runs on this output via
 //! `kicad-cli pcb export gerbers`.
 
-use crate::board::{Board, Finish, Footprint, Layer, Pad, PadShape, Segment, Text, Via, Zone};
+use crate::board::{Board, Finish, Footprint, Layer, Model, Pad, PadShape, Segment, Text, Via, Zone};
 use crate::stackup::Stackup;
 use cw_kicad::sexpr::{self, Number, Sexp};
 
@@ -228,7 +228,22 @@ fn reference(fp: &Footprint, label: Option<Text>) -> Sexp {
     list("property", body)
 }
 
+/// A part on the bottom as KiCad has it: turned over the level axis, where
+/// here it is turned over the upright one. The pads stay where they are, and
+/// the 3D model lies on them.
+pub fn as_kicad(fp: &Footprint) -> Footprint {
+    let mut fp = fp.clone();
+    if fp.layer == Layer::Bcu {
+        fp.rotation = (fp.rotation + 180.0).rem_euclid(360.0);
+        for pad in fp.pads.iter_mut().chain(&mut fp.windows) {
+            pad.at = pad.at.map(|v| 0.0 - v);
+        }
+    }
+    fp
+}
+
 fn footprint_sexp(fp: &Footprint, label: Option<Text>, nets: &[crate::board::Net]) -> Sexp {
+    let fp = &as_kicad(fp);
     let mut body = vec![
         Sexp::Symbol("footprint".into()),
         Sexp::String(fp.library_id.clone()),
@@ -254,20 +269,25 @@ fn footprint_sexp(fp: &Footprint, label: Option<Text>, nets: &[crate::board::Net
         body.push(pad_sexp(pad, nets));
     }
     for model in &fp.models {
-        let triple = |name: &str, values: [f64; 3]| {
-            let mut xyz = vec![Sexp::Symbol("xyz".into())];
-            xyz.extend(values.map(num));
-            Sexp::List(vec![Sexp::Symbol(name.into()), Sexp::List(xyz)])
-        };
-        body.push(Sexp::List(vec![
-            Sexp::Symbol("model".into()),
-            Sexp::String(model.path.clone()),
-            triple("offset", model.offset),
-            triple("scale", model.scale),
-            triple("rotate", model.rotate),
-        ]));
+        body.push(self::model(model));
     }
     Sexp::List(body)
+}
+
+/// A 3D model, as a footprint names it.
+pub fn model(model: &Model) -> Sexp {
+    let triple = |name: &str, values: [f64; 3]| {
+        let mut xyz = vec![Sexp::Symbol("xyz".into())];
+        xyz.extend(values.map(num));
+        Sexp::List(vec![Sexp::Symbol(name.into()), Sexp::List(xyz)])
+    };
+    Sexp::List(vec![
+        Sexp::Symbol("model".into()),
+        Sexp::String(model.path.clone()),
+        triple("offset", model.offset),
+        triple("scale", model.scale),
+        triple("rotate", model.rotate),
+    ])
 }
 
 fn property(name: &str, value: &str, layer: &str, dy: f64) -> Sexp {
@@ -308,6 +328,18 @@ fn pad_sexp(pad: &Pad, nets: &[crate::board::Net]) -> Sexp {
             num(pad.size[1]),
         ]),
     ];
+    if let Some(round) = pad.round.filter(|_| pad.shape == PadShape::Roundrect) {
+        body.push(Sexp::List(vec![Sexp::Symbol("roundrect_rratio".into()), num(round)]));
+    }
+    if !pad.own.is_empty() {
+        let list = |name: &str, rest: Vec<Sexp>| Sexp::List(layer_list(name, rest));
+        let word = |word: &str| Sexp::Symbol(word.into());
+        let shape = |shape: &Vec<[f64; 2]>| {
+            list("gr_poly", vec![corners(shape), list("width", vec![num(0.0)]), list("fill", vec![word("yes")])])
+        };
+        body.push(list("options", vec![list("clearance", vec![word("outline")]), list("anchor", vec![word("rect")])]));
+        body.push(list("primitives", pad.own.iter().map(shape).collect()));
+    }
     let outer = |layer: &&Layer| matches!(layer, Layer::Fcu | Layer::Bcu);
     let usual = || Finish {
         mask: pad.layers.iter().filter(outer).copied().collect(),
@@ -410,6 +442,9 @@ fn zone_sexp(zone: &Zone, nets: &[crate::board::Net]) -> Sexp {
         Sexp::List(vec![symbol("hatch"), symbol("edge"), num(0.5)]),
         Sexp::List(vec![symbol("connect_pads"), pair("clearance", zone.clearance)]),
         pair("min_thickness", zone.min_thickness),
+        // Without this KiCad draws a line that thick around the copper, as
+        // it did of old.
+        Sexp::List(vec![symbol("filled_areas_thickness"), symbol("no")]),
         Sexp::List(fill),
         Sexp::List(vec![symbol("polygon"), corners(&zone.polygon)]),
     ];
@@ -510,6 +545,8 @@ mod tests {
                 pads: vec![
                     Pad {
                         slot: None,
+                        round: None,
+                        own: Vec::new(),
                         finish: Some(Finish { mask: vec![Layer::Fcu], paste: vec![Layer::Fcu] }),
                         number: "1".into(),
                         smd: true,
@@ -524,6 +561,8 @@ mod tests {
                     },
                     Pad {
                         slot: None,
+                        round: None,
+                        own: Vec::new(),
                         finish: Some(Finish { mask: vec![Layer::Fcu], paste: vec![] }),
                         number: "2".into(),
                         smd: false,

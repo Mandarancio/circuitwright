@@ -1102,6 +1102,18 @@ fn build_writes_what_the_command_line_does() {
     }
     let board = std::fs::read_to_string(build.join(format!("{name}.kicad_pcb"))).unwrap();
     assert!(board.contains("(segment"), "with the tracks");
+
+    // And a project to go on with in KiCad, in a folder of its own.
+    window.desk.perform(Command::ExportKicad, &ctx);
+    while window.desk.export.is_some() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        window.frame(vec![]);
+    }
+    let message = window.desk.workbench.message.clone().unwrap();
+    assert!(message.starts_with("KiCad project: "), "{message}");
+    for file in [format!("{name}.kicad_pro"), format!("{name}.kicad_pcb"), "sym-lib-table".into()] {
+        assert!(window.dir.join("kicad").join(&file).is_file(), "{file}");
+    }
 }
 
 fn typed(window: &mut Window, text: &str) {

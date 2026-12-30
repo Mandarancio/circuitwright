@@ -313,6 +313,7 @@ board {
     track U1.OUT to 20, 6 on bottom to 28, 6 on top to R4.1 width 0.5mm
     track GND 10, 5 to 14, 5
     via GND at 12, 9
+    via GND at 14, 9 0.8mm 0.4mm   # with a size and a drill of its own
 }
 ```
 
@@ -320,7 +321,8 @@ board {
 of its pad, or `x, y`. `on` a layer counts from that place on, with a via there
 where the layer changes; a track begins on the layer of its pad, or else on the
 `top`. The net is that of the pins; without any it comes first. Without a `width`
-it is as wide as the net's `route`.
+it is as wide as the net's `route`. A `via` line where a track changes layers gives
+that via its size.
 
 The autorouter leaves such copper as it is and joins the rest of the net to it if
 the net has a `route`. The nets of a `pair` begun by hand are finished as single tracks.

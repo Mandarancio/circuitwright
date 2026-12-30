@@ -12,6 +12,8 @@ fn pad(number: usize, at: [f64; 2], size: [f64; 2], net: usize, drill: Option<f6
     let layers = if drill.is_some() { vec![Layer::Fcu, Layer::Bcu] } else { vec![Layer::Fcu] };
     Pad {
         slot: None,
+        round: None,
+        own: Vec::new(),
         finish: None,
         number: number.to_string(),
         smd: drill.is_none(),

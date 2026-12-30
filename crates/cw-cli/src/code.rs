@@ -23,6 +23,35 @@ pub fn new(cwd: &Path, name: &str) -> Result<Value, CliError> {
     Ok(json!({ "entry": entry }))
 }
 
+/// `circuitwright-cli import <KiCad project> <folder>`: a project of code
+/// made from one of KiCad.
+pub fn import(cwd: &Path, from: &Path, folder: &Path) -> Result<Value, CliError> {
+    let folder = cwd.join(folder);
+    let made = cw_build::import::import(&cwd.join(from), &folder)
+        .map_err(|error| CliError::new("import_failed", error))?;
+    Ok(json!({
+        "entry": made.entry,
+        "parts": made.parts,
+        "nets": made.nets,
+        "board": made.board,
+        "differences": made.notes,
+    }))
+}
+
+/// `circuitwright-cli export`: a KiCad project in `out`, or else in `kicad`
+/// beside the code.
+pub fn export_kicad(cwd: &Path, project: Option<&Path>, out: Option<&Path>, force: bool) -> Result<Value, CliError> {
+    let (entry, design) = open(cwd, project)?;
+    let lowered = sound(&entry, &design)?;
+    let dir = match out {
+        Some(out) => cwd.join(out),
+        None => entry.parent().unwrap_or(cwd).join(cw_build::kicad::FOLDER),
+    };
+    let files = cw_build::kicad::write(lowered, &dir, &find::name(&entry), force)
+        .map_err(|error| CliError::new("export_failed", error))?;
+    Ok(json!({ "entry": entry, "project": files.first(), "files": files, "problems": problems(&design) }))
+}
+
 /// The file the project `--project` names begins with: the file itself, or
 /// the one of the folder.
 pub fn entry(cwd: &Path, project: Option<&Path>) -> Result<PathBuf, CliError> {

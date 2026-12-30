@@ -37,6 +37,8 @@ const USAGE_TEXT: &str = "usage: circuitwright-cli [--project <dir|.ecl|.kicad_p
 
 circuit code:
   new <name>                       start a project in the folder <name>
+  import <KiCad project> <folder>  make a project of code from one of KiCad:
+                                   its circuit, its board and its tracks
   check                            look for errors, broken design rules and
                                    connections without a track
   sim [--csv <dir>]                simulate: operating point, curves, heat and
@@ -46,6 +48,10 @@ circuit code:
                                    write the KiCad schematic and board, the
                                    netlist and the list of parts to build/;
                                    Gerbers and a 3D model need KiCad
+  export [--out <dir>] [--force]   write a KiCad project to go on with: with
+                                   design rules and libraries, to kicad/. One
+                                   changed in KiCad since is only replaced
+                                   with --force
 
   formats                          the standard boards and cases, with their
                                    sizes in mm
@@ -197,6 +203,16 @@ enum Command {
     New {
         name: String,
     },
+    /// Make a project of circuit code from a KiCad project.
+    Import {
+        from: PathBuf,
+        folder: PathBuf,
+    },
+    /// Write a KiCad project.
+    Export {
+        out: Option<PathBuf>,
+        force: bool,
+    },
     Check,
     /// The standard boards.
     Formats,
@@ -258,6 +274,8 @@ impl Command {
     fn name(&self) -> &'static str {
         match self {
             Self::New { .. } => "new",
+            Self::Import { .. } => "import",
+            Self::Export { .. } => "export",
             Self::Check => "check",
             Self::Formats => "formats",
             Self::Guide => "guide",
@@ -299,6 +317,8 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
     let project = line.project.as_deref();
     let result = match &line.command {
         Command::New { name } => code::new(cwd, name),
+        Command::Import { from, folder } => code::import(cwd, from, folder),
+        Command::Export { out, force } => code::export_kicad(cwd, project, out.as_deref(), *force),
         Command::Check => code::check(cwd, project),
         Command::Formats => Ok(code::formats()),
         Command::Guide => Ok(json!({ "guide": include_str!("../../../docs/language.md") })),
@@ -393,6 +413,14 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
             }
             Ok(Command::New { name: name.to_string() })
         }
+        ["import", from, folder] if ![from, folder].iter().any(|word| word.starts_with('-')) => {
+            if project.is_some() {
+                return Err("--project does not apply to import".to_string());
+            }
+            Ok(Command::Import { from: PathBuf::from(from), folder: PathBuf::from(folder) })
+        }
+        ["import", ..] => Err("import needs a KiCad project and the folder to make".to_string()),
+        ["export", options @ ..] => export_args(options),
         ["check"] => Ok(Command::Check),
         ["formats"] => Ok(Command::Formats),
         ["guide"] => Ok(Command::Guide),
@@ -461,6 +489,20 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
         words => Err(format!("unknown command `{}`", words.join(" "))),
     }?;
     Ok(CommandLine { project, command })
+}
+
+/// The options after `export`.
+fn export_args(options: &[&str]) -> Result<Command, String> {
+    let (mut out, mut force) = (None, false);
+    let mut rest = options.iter();
+    while let Some(option) = rest.next() {
+        match *option {
+            "--out" => out = Some(PathBuf::from(rest.next().ok_or("--out needs a directory")?)),
+            "--force" => force = true,
+            other => return Err(format!("unknown option `{other}`")),
+        }
+    }
+    Ok(Command::Export { out, force })
 }
 
 /// The options after `build`.

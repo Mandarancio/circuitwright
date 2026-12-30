@@ -26,6 +26,8 @@ circuitwright-cli --project blinker sim            # operating point, curves, he
 circuitwright-cli --project blinker sim --csv out  # and the curves as tables in out/
 circuitwright-cli --project blinker test           # only the tests; exit code 1 if one fails
 circuitwright-cli --project blinker build          # files for other tools in blinker/build/
+circuitwright-cli --project blinker export         # a KiCad project in blinker/kicad/
+circuitwright-cli import amp/amp.kicad_pro amp-ecl # a project of code from one of KiCad
 circuitwright-cli fmt --check blinker/main.ecl     # whether the code is laid out
 circuitwright-cli guide                            # the guide to the language, in Markdown
 circuitwright-cli formats                          # standard boards and cases, with their sizes
@@ -46,7 +48,32 @@ circuitwright-cli formats                          # standard boards and cases, 
   those two need `kicad-cli`. Files of the same name are replaced. Nothing is written when the
   code has errors.
 
-To check a project on each change, in CI for instance:
+## To and from KiCad
+
+`build` writes files to look at or to make the board from, and replaces them each
+time. `export` writes a project to go on with in KiCad: the schematic, the board
+with its tracks, the design rules and net classes, and libraries of the
+symbols, footprints and 3D models that KiCad has not. It goes to `kicad/`, or to
+`--out <dir>`. What was changed in KiCad since is replaced only with `--force`.
+
+`import <KiCad project> <folder>` makes a new folder of code, and changes nothing
+in the KiCad project. It needs `kicad-cli`, from KiCad 10.
+
+- Each sheet becomes a file, and the board `board.ecl`, with the parts,
+  tracks, vias and planes where they were. Symbols and footprints of the
+  project's own go to `library/`.
+- Names that the language does not take are changed: `USB_D+` becomes `USB_DP`.
+- The nets are compared with KiCad's before anything is kept.
+- `differences` lists what could not be taken over, such as areas to keep free of
+  copper; the beginning of `main.ecl` has the same list. The drawing of the
+  schematic is made anew.
+- A sheet that is used several times becomes a file for each use.
+
+In the application both are in the File menu, and the import in the welcome dialog.
+
+## In CI
+
+To check a project on each change:
 
 ```sh
 circuitwright-cli --project board check && circuitwright-cli --project board test

@@ -6,6 +6,7 @@
 //! file: [`index_symbols`] and [`index_footprint`] look only at what a list
 //! shows, and [`symbol`] reads one entry.
 
+use crate::sexpr::Sexp;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -352,6 +353,8 @@ pub struct Found {
     /// As it is drawn, all units in one: see [`whole`].
     pub symbol: LibSymbol,
     pub info: SymbolInfo,
+    /// Whether KiCad draws it the same: of one unit, and no pin for several.
+    pub plain: bool,
 }
 
 /// The symbol `id`, `Timer:NE555P`, from the nearest library that has it; or
@@ -414,11 +417,73 @@ pub fn symbol_in(library: &str, name: &str, text: &str) -> Option<Found> {
     // One that extends another is drawn like it, and has its own words.
     let drawn = parent.as_ref().and_then(|parent| entries.get(parent)).copied().unwrap_or(entry);
     let parsed = crate::sexpr::parse(drawn).ok()?;
-    let mut symbol = whole(library_symbol::parse(items(parsed.first()?))?);
+    let theirs = library_symbol::parse(items(parsed.first()?))?;
+    let pins = |symbol: &LibSymbol| {
+        let pins = symbol.pins.iter().map(|pin| (pin.number.clone(), pin.at.position));
+        pins.collect::<Vec<_>>()
+    };
+    let units = |symbol: &LibSymbol| symbol.pins.iter().map(|pin| pin.unit).max().unwrap_or(0);
+    let (before, one) = (pins(&theirs), units(&theirs) <= 1);
+    let mut symbol = whole(theirs);
+    let plain = one && before == pins(&symbol);
     symbol.lib_id = format!("{library}:{name}");
     let file = format!("(lib {drawn} {})", if parent.is_some() { entry } else { "" });
     let info = index_symbols(library, &file).pop()?;
-    Some(Found { symbol, info })
+    Some(Found { symbol, info, plain })
+}
+
+/// The expression of the symbol `id` as a sheet of KiCad's has it, by its
+/// whole id: one that extends another is that one with its own words.
+pub fn embedded(id: &str) -> Option<Sexp> {
+    let (library, name) = split_id(id)?;
+    let file = format!("{library}.kicad_sym");
+    let text = symbol_folders().into_iter().find_map(|(_, folder)| {
+        let text = std::fs::read_to_string(folder.join(&file)).ok()?;
+        symbol_in(library, name, &text).map(|_| text)
+    })?;
+    embedded_in(id, name, &text)
+}
+
+fn embedded_in(id: &str, name: &str, text: &str) -> Option<Sexp> {
+    let entry = |name: &str| {
+        let entry = inside(text).find(|entry| {
+            word(entry) == "symbol" && strings(entry).first().is_some_and(|first| first == name)
+        })?;
+        Some(items(crate::sexpr::parse(entry).ok()?.first()?).to_vec())
+    };
+    let second = |list: &[Sexp]| match list.get(1) {
+        Some(Sexp::String(text) | Sexp::Symbol(text)) => text.clone(),
+        _ => String::new(),
+    };
+    let is = |part: &Sexp, head: &str| matches!(items(part).first(), Some(Sexp::Symbol(word)) if word == head);
+    let own = entry(name)?;
+    let parent = own.iter().find(|part| is(part, "extends")).map(|part| second(items(part)));
+    let mut whole = match &parent {
+        None => own,
+        Some(parent) => {
+            let mut whole = entry(parent)?;
+            // Each property where the parent has it, and then the new ones.
+            for part in own.iter().filter(|part| is(part, "property")) {
+                let same = |other: &&mut Sexp| is(other, "property") && second(items(other)) == second(items(part));
+                if let Some(there) = whole.iter_mut().find(same) {
+                    *there = part.clone();
+                } else {
+                    let last = whole.iter().rposition(|part| is(part, "property")).map_or(2, |at| at + 1);
+                    whole.insert(last, part.clone());
+                }
+            }
+            for part in &mut whole {
+                if let (true, Sexp::List(unit)) = (is(part, "symbol"), part)
+                    && let Some(rest) = second(unit).strip_prefix(parent.as_str())
+                {
+                    unit[1] = Sexp::String(format!("{name}{rest}"));
+                }
+            }
+            whole
+        }
+    };
+    whole[1] = Sexp::String(id.into());
+    Some(Sexp::List(whole))
 }
 
 /// A library with the symbols of another added, in place of its own of the
@@ -603,6 +668,15 @@ mod tests {
         (symbol "VDD" (power) (symbol "VDD_1_1" (pin power_in line (at 0 0 90) (length 0) (name "") (number "1")))))"#;
 
     #[test]
+    fn a_sheet_has_a_symbol_with_all_that_it_extends() {
+        let text = crate::sexpr::write(&[embedded_in("My:AMP2", "AMP2", LIB).unwrap()]);
+        for part in ["(symbol \"My:AMP2\"", "\"AMP2_1_1\"", "\"AMP2_2_1\"", "\"Another\"", "\"opamp dual\""] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("extends") && !text.contains("An amplifier"), "{text}");
+    }
+
+    #[test]
     fn the_files_of_part_sites_are_looked_at_too() {
         let text = "(footprint A (layer F.Cu) (descr \"\") (tags Integrated)
             (pad 1 smd rect (at 0 0)) (pad J_2 smd rect (at 1 0)) (pad J_2 smd rect (at 2 0))
@@ -627,9 +701,10 @@ mod tests {
 
     #[test]
     fn the_units_of_a_symbol_become_one_part_without_touching() {
-        let Found { symbol, info } = symbol_in("My", "AMP2", LIB).unwrap();
+        let Found { symbol, info, plain } = symbol_in("My", "AMP2", LIB).unwrap();
         assert_eq!((symbol.lib_id.as_str(), info.description.as_str()), ("My:AMP2", "Another"));
         assert_eq!(symbol.pins.len(), 4, "the other style is left out");
+        assert!(!plain && symbol_in("My", "VDD", LIB).unwrap().plain, "KiCad has two units");
         assert!(on_grid(&symbol));
         let mut places: Vec<_> = symbol.pins.iter().map(|pin| (pin.at.position.x.0 * 1000.0) as i64).collect();
         places.sort_unstable();

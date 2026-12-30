@@ -10,6 +10,8 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Id, Key, RichText, Sense, Ui, pos2, vec2,
 };
 
+use cw_build::import::Imported;
+
 use crate::theme;
 
 const WIDTH: f32 = 540.0;
@@ -23,6 +25,8 @@ pub enum Choice {
     Open(PathBuf),
     /// A new project: a folder `name` in `parent`.
     Create { parent: PathBuf, name: String },
+    /// The project made of one of KiCad, and what there is to tell of it.
+    Imported { entry: PathBuf, told: String },
     /// This one off the list.
     Forget(PathBuf),
     /// Back to the project that is open.
@@ -34,11 +38,15 @@ pub enum Choice {
 enum Purpose {
     Open,
     Location,
+    /// Not a folder, but the project to import.
+    KiCad,
 }
 
 /// The form for a new project.
 #[derive(Debug)]
 struct Form {
+    /// The KiCad project to make it of.
+    from: Option<PathBuf>,
     name: String,
     location: String,
 }
@@ -57,6 +65,10 @@ pub struct Welcome {
     form: Option<Form>,
     /// The system's dialog, while it is open.
     picker: Option<(Purpose, Receiver<Option<PathBuf>>)>,
+    /// The import that is at work.
+    import: Option<Receiver<Result<Imported, String>>>,
+    /// Whether it is here for an import alone.
+    only_import: bool,
     /// Why the last choice did not work.
     pub error: Option<String>,
 }
@@ -84,7 +96,11 @@ impl Welcome {
         let frame = egui::Frame::popup(&ctx.style()).inner_margin(20.0);
         let modal = egui::Modal::new(Id::new("welcome")).frame(frame).show(ctx, |ui| {
             ui.set_width(WIDTH);
-            let title = if self.form.is_some() { "New project" } else { "Circuitwright" };
+            let title = match &self.form {
+                Some(Form { from: Some(_), .. }) => "Import from KiCad",
+                Some(_) => "New project",
+                None => "Circuitwright",
+            };
             ui.label(RichText::new(title).size(22.0).color(Color32::WHITE));
             if self.form.is_none() {
                 ui.weak("Circuits as code, with schematic, board and simulation beside it");
@@ -95,7 +111,7 @@ impl Welcome {
                 ui.add_space(6.0);
             }
             // The system's dialog goes first.
-            ui.add_enabled_ui(self.picker.is_none(), |ui| {
+            ui.add_enabled_ui(self.picker.is_none() && self.import.is_none(), |ui| {
                 let new = match self.form.is_some() {
                     true => self.new_project(ui),
                     false => self.choose(ui, over),
@@ -103,7 +119,10 @@ impl Welcome {
                 choice = choice.take().or(new);
             });
         });
-        if modal.should_close() && self.picker.is_none() {
+        if modal.should_close() && self.picker.is_none() && self.import.is_none() {
+            if self.only_import && over {
+                return Some(Choice::Close);
+            }
             if self.form.take().is_some() {
                 self.error = None;
             } else if over {
@@ -151,10 +170,14 @@ impl Welcome {
         ui.horizontal(|ui| {
             if primary(ui, true, "New project").clicked() {
                 self.error = None;
-                self.form = Some(Form { name: String::new(), location: self.usual_location() });
+                self.form = Some(Form { from: None, name: String::new(), location: self.usual_location() });
             }
             if ui.add(large("Open folder…")).clicked() {
                 self.pick(ui.ctx(), Purpose::Open, None);
+            }
+            let import = ui.add(large("Import from KiCad…"));
+            if import.on_hover_text("Makes a project of code of a KiCad project, which stays as it is").clicked() {
+                self.pick(ui.ctx(), Purpose::KiCad, None);
             }
             if over {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -171,7 +194,13 @@ impl Welcome {
         let mut browse = false;
         let mut back = false;
         let mut choice = None;
+        let mut import = None;
+        let working = self.import.is_some();
         if let Some(form) = &mut self.form {
+            if let Some(from) = &form.from {
+                ui.weak(format!("From {}, which stays as it is", from.display()));
+                ui.add_space(6.0);
+            }
             ui.label("Name");
             let name = egui::TextEdit::singleline(&mut form.name)
                 .id(Id::new("new project name"))
@@ -206,16 +235,28 @@ impl Welcome {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let enter = ui.input(|input| input.key_pressed(Key::Enter));
-                let create = primary(ui, problem.is_none(), "Create project").clicked();
-                if problem.is_none() && (create || enter) {
-                    choice = Some(Choice::Create { parent, name });
+                let action = if form.from.is_some() { "Import" } else { "Create project" };
+                let create = primary(ui, problem.is_none(), action).clicked();
+                if problem.is_none() && !working && (create || enter) {
+                    match &form.from {
+                        Some(from) => import = Some((from.clone(), parent.join(&name))),
+                        None => choice = Some(Choice::Create { parent, name }),
+                    }
                 }
                 back = ui.add(large("Back")).clicked();
+                if working {
+                    ui.spinner();
+                    ui.weak("Importing…");
+                }
             });
+        }
+        if let Some((from, folder)) = import {
+            self.start_import(ui.ctx(), from, folder);
         }
         if back {
             self.form = None;
             self.error = None;
+            self.only_import = false;
         }
         if browse {
             let from = self.form.as_ref().map(|form| expand(&form.location, self.home.as_deref()));
@@ -242,14 +283,52 @@ impl Welcome {
         }
     }
 
+    // ----- the import -----------------------------------------------------
+
+    /// Goes right to asking for a KiCad project.
+    pub fn import_kicad(&mut self, ctx: &egui::Context) {
+        self.only_import = true;
+        self.pick(ctx, Purpose::KiCad, None);
+    }
+
+    pub(crate) fn start_import(&mut self, ctx: &egui::Context, from: PathBuf, folder: PathBuf) {
+        self.error = None;
+        let (sender, receiver) = channel();
+        self.import = Some(receiver);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(cw_build::import::import(&from, &folder));
+            ctx.request_repaint();
+        });
+    }
+
+    /// The project, once it is there.
+    fn poll_import(&mut self, ctx: &egui::Context) -> Option<Choice> {
+        let done = match self.import.as_ref()?.try_recv() {
+            Ok(done) => done,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return None;
+            }
+            Err(TryRecvError::Disconnected) => Err("The import broke off".into()),
+        };
+        self.import = None;
+        match done {
+            Ok(made) => return Some(Choice::Imported { told: made.told(), entry: made.entry }),
+            Err(error) => self.error = Some(error),
+        }
+        None
+    }
+
     // ----- the system's dialog --------------------------------------------
 
-    /// Asks for a folder with the system's own dialog.
+    /// Asks for a folder, or a KiCad project, with the system's own dialog.
     fn pick(&mut self, ctx: &egui::Context, purpose: Purpose, from: Option<PathBuf>) {
         self.error = None;
         let title = match purpose {
             Purpose::Open => "Open a project",
             Purpose::Location => "Where to put the project",
+            Purpose::KiCad => "The KiCad project to import",
         };
         let mut dialog = rfd::FileDialog::new().set_title(title);
         if let Some(from) = from.filter(|from| from.is_dir()) {
@@ -259,7 +338,11 @@ impl Welcome {
         self.picker = Some((purpose, receiver));
         let ctx = ctx.clone();
         let ask = move || {
-            let _ = sender.send(dialog.pick_folder());
+            let picked = match purpose {
+                Purpose::KiCad => dialog.add_filter("KiCad projects", &["kicad_pro", "kicad_sch"]).pick_file(),
+                Purpose::Open | Purpose::Location => dialog.pick_folder(),
+            };
+            let _ = sender.send(picked);
             ctx.request_repaint();
         };
         // macOS shows dialogs on the main thread only.
@@ -271,6 +354,9 @@ impl Welcome {
     }
 
     fn poll(&mut self, ctx: &egui::Context) -> Option<Choice> {
+        if let Some(choice) = self.poll_import(ctx) {
+            return Some(choice);
+        }
         let (purpose, receiver) = self.picker.as_ref()?;
         let picked = match receiver.try_recv() {
             Ok(picked) => picked,
@@ -282,11 +368,25 @@ impl Welcome {
         };
         let purpose = *purpose;
         self.picker = None;
+        // Not wanted after all: back to where it was asked for.
+        if picked.is_none() && self.only_import && self.form.is_none() {
+            return Some(Choice::Close);
+        }
         self.picked(purpose, picked?)
+    }
+
+    /// As if the system's dialog had given this KiCad project.
+    #[cfg(test)]
+    pub(crate) fn found(&mut self, project: PathBuf) {
+        self.picked(Purpose::KiCad, project);
     }
 
     fn picked(&mut self, purpose: Purpose, folder: PathBuf) -> Option<Choice> {
         match purpose {
+            Purpose::KiCad => {
+                let name = cw_build::import::name(&folder).unwrap_or_default();
+                self.form = Some(Form { from: Some(folder), name, location: self.usual_location() });
+            }
             Purpose::Open => return Some(Choice::Open(folder)),
             Purpose::Location => {
                 if let Some(form) = &mut self.form {
@@ -448,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_picked_location_goes_into_the_form() {
-        let form = Form { name: "x".into(), location: "/old".into() };
+        let form = Form { from: None, name: "x".into(), location: "/old".into() };
         let mut welcome = Welcome { form: Some(form), ..Welcome::default() };
         assert_eq!(welcome.picked(Purpose::Location, "/new".into()), None);
         assert_eq!(welcome.form.as_ref().unwrap().location, "/new");

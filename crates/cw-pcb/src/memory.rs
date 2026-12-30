@@ -78,6 +78,9 @@ fn pads(board: &Board) -> BTreeMap<usize, String> {
             pad.drill,
             pad.layers,
         ));
+        if let (false, Some(pads)) = (pad.own.is_empty(), nets.get_mut(&pad.net).and_then(|pads| pads.last_mut())) {
+            *pads += &format!("{:.4?}\n", pad.own);
+        }
     }
     let text = |(net, mut pads): (usize, Vec<String>)| {
         pads.sort();
