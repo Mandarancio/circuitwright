@@ -6,7 +6,7 @@ use cw_lang::Span;
 use std::collections::BTreeSet;
 
 use cw_lang::ast::{
-    BoardItem, BoardText, Document, Item, PartLabel, Plane, SheetBlock, SheetItem, SheetOf, Spot, Term, Track,
+    BoardItem, BoardText, Document, Item, Keepout, PartLabel, Plane, SheetBlock, SheetItem, SheetOf, Spot, Term, Track,
 };
 use cw_lang::units::Value;
 use cw_pcb::Layer;
@@ -96,6 +96,15 @@ pub fn track(
         line += &format!(" width {}mm", number(width));
     }
     line
+}
+
+/// `keepout tracks, vias 0, 0 to 10, 10 on top`; without `what` it is free of
+/// all copper, and without `on` that is so on all layers.
+pub fn keepout(what: &[&str], corners: &[Point], on: &[&str]) -> String {
+    let what = if what.is_empty() { String::new() } else { format!("{} ", what.join(", ")) };
+    let corners: Vec<String> = corners.iter().map(|corner| point(*corner)).collect();
+    let on = if on.is_empty() { String::new() } else { format!(" on {}", on.join(", ")) };
+    format!("keepout {what}{}{on}", corners.join(" to "))
 }
 
 /// `plane GND on top within 0, 0 to 10, 0 to 10, 10`
@@ -315,6 +324,13 @@ impl<'a> Editor<'a> {
     pub fn plane_at(&self, span: Span) -> Option<&'a Plane> {
         self.items().find_map(|item| match item {
             BoardItem::Plane(plane) if plane.span == span => Some(plane),
+            _ => None,
+        })
+    }
+
+    pub fn keepout_at(&self, span: Span) -> Option<&'a Keepout> {
+        self.items().find_map(|item| match item {
+            BoardItem::Keepout(area) if area.span == span => Some(area),
             _ => None,
         })
     }
@@ -791,6 +807,7 @@ fn span_of(item: &BoardItem) -> Span {
         BoardItem::Route(item) => item.span,
         BoardItem::Layers(item) => item.span,
         BoardItem::Plane(item) => item.span,
+        BoardItem::Keepout(item) => item.span,
         BoardItem::Pair(item) => item.span,
         BoardItem::Match(item) => item.span,
         BoardItem::Shape(item) => item.span,
@@ -858,6 +875,12 @@ mod tests {
         assert_eq!(after, code.replace("1mm }\n", "1mm }\n    board {\n        place R1 at 0, 0\n    }\n"));
         let short = edited("circuit f { R1 = 1k }\n", |e| e.lay_out(at.to(0), &["place R1 at 0, 0".into()]));
         assert_eq!(short, "circuit f { R1 = 1k\n    board {\n        place R1 at 0, 0\n    }\n }\n");
+    }
+
+    #[test]
+    fn an_area_without_copper_is_written() {
+        assert_eq!(keepout(&[], &[[0.0, 0.0], [5.0, 5.5]], &[]), "keepout 0, 0 to 5, 5.5");
+        assert_eq!(keepout(&["tracks", "vias"], &[[1.0, 2.0], [5.0, 5.0]], &["top"]), "keepout tracks, vias 1, 2 to 5, 5 on top");
     }
 
     #[test]

@@ -313,6 +313,35 @@ pub fn sheet(entry: &Path) -> Result<cw_kicad::sch::SchematicFile, CliError> {
     Ok(export::sheet(sound(entry, &design)?, &find::name(entry)))
 }
 
+/// What boards can be made of, for `stackup` in the code.
+pub fn stackups(cwd: &Path, project: Option<&Path>) -> Value {
+    let entry = entry(cwd, project).ok();
+    let own = cw_doc::stackups::all(entry.as_deref().and_then(Path::parent));
+    let named = |name: &str| own.iter().any(|own| own.name == name);
+    let mut all: Vec<Value> = own
+        .iter()
+        .map(|own| {
+            let from = if own.project { "project" } else { "user" };
+            let mut told = json!({ "name": own.name, "from": from, "file": own.path });
+            match &own.read {
+                Ok((title, stackup)) => {
+                    told["title"] = json!(title);
+                    told["layers"] = json!(stackup.copper.len());
+                    told["thickness"] = json!(stackup.thickness());
+                }
+                Err(why) => told["error"] = json!(why),
+            }
+            told
+        })
+        .collect();
+    // One of the user's goes before a maker's of that name.
+    all.extend(cw_pcb::STACKUPS.iter().filter(|known| !named(known.name)).map(|known| {
+        let thickness = known.stackup().thickness();
+        json!({ "name": known.name, "from": "maker", "title": known.title, "layers": known.layers(), "thickness": thickness })
+    }));
+    json!({ "stackups": all, "user_folder": cw_lang::stackups::user_folder() })
+}
+
 /// The standard boards, for `format` in the code.
 pub fn formats() -> Value {
     let formats = cw_pcb::FORMATS.iter().map(|format| {

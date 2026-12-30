@@ -21,6 +21,7 @@ mod package;
 pub mod layout;
 pub mod section;
 pub mod serialize;
+pub mod stackups;
 mod symbol;
 pub mod tests;
 mod track;

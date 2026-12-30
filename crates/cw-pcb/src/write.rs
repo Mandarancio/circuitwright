@@ -2,6 +2,7 @@
 //! [`load`] reads. Gerber export runs on this output via
 //! `kicad-cli pcb export gerbers`.
 
+use crate::board::Keepout;
 use crate::board::{Board, Finish, Footprint, Layer, Model, Pad, PadShape, Segment, Text, Via, Zone};
 use crate::stackup::Stackup;
 use cw_kicad::sexpr::{self, Number, Sexp};
@@ -101,7 +102,7 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
         doc.push(edge_sexp("gr_rect", vec![point("start", min), point("end", max)]));
     }
     for footprint in &board.footprints {
-        doc.push(footprint_sexp(footprint, board.label(footprint), nets));
+        doc.push(footprint_sexp(footprint, board.label(footprint), nets, !board.unfitted.contains(&footprint.reference)));
     }
     for text in &board.texts {
         doc.push(Sexp::List(vec![
@@ -120,6 +121,9 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
     }
     for zone in &board.zones {
         doc.push(zone_sexp(zone, nets));
+    }
+    for area in &board.keepouts {
+        doc.push(keepout_sexp(area, &board.copper()));
     }
     doc.push(Sexp::List(vec![
         Sexp::Symbol("embedded_fonts".into()),
@@ -242,7 +246,7 @@ pub fn as_kicad(fp: &Footprint) -> Footprint {
     fp
 }
 
-fn footprint_sexp(fp: &Footprint, label: Option<Text>, nets: &[crate::board::Net]) -> Sexp {
+fn footprint_sexp(fp: &Footprint, label: Option<Text>, nets: &[crate::board::Net], fitted: bool) -> Sexp {
     let fp = &as_kicad(fp);
     let mut body = vec![
         Sexp::Symbol("footprint".into()),
@@ -265,6 +269,9 @@ fn footprint_sexp(fp: &Footprint, label: Option<Text>, nets: &[crate::board::Net
             Sexp::Symbol(if fp.pads.iter().all(|pad| pad.smd) { "smd" } else { "through_hole" }.into()),
         ]),
     ];
+    if let (false, Some(Sexp::List(attr))) = (fitted, body.last_mut()) {
+        attr.push(Sexp::Symbol("dnp".into()));
+    }
     for pad in fp.pads.iter().chain(&fp.windows) {
         body.push(pad_sexp(pad, nets));
     }
@@ -422,6 +429,32 @@ fn via_sexp(via: &Via) -> Sexp {
     ])
 }
 
+fn keepout_sexp(area: &Keepout, copper: &[Layer]) -> Sexp {
+    let symbol = |name: &str| Sexp::Symbol(name.into());
+    let pair = |name: &str, value: f64| Sexp::List(vec![symbol(name), num(value)]);
+    let mut layers = vec![symbol("layers")];
+    layers.extend(copper.iter().filter(|layer| area.on(**layer)).map(|layer| Sexp::String(layer.name().into())));
+    let bars = |name: &str, bars: bool| Sexp::List(vec![symbol(name), symbol(if bars { "not_allowed" } else { "allowed" })]);
+    Sexp::List(vec![
+        symbol("zone"),
+        Sexp::List(layers),
+        Sexp::List(vec![symbol("hatch"), symbol("edge"), num(0.5)]),
+        Sexp::List(vec![symbol("connect_pads"), pair("clearance", 0.0)]),
+        pair("min_thickness", 0.25),
+        Sexp::List(vec![symbol("filled_areas_thickness"), symbol("no")]),
+        Sexp::List(vec![
+            symbol("keepout"),
+            bars("tracks", area.tracks),
+            bars("vias", area.vias),
+            bars("pads", false),
+            bars("copperpour", area.planes),
+            bars("footprints", false),
+        ]),
+        Sexp::List(vec![symbol("fill"), pair("thermal_gap", 0.5), pair("thermal_bridge_width", 0.5)]),
+        Sexp::List(vec![symbol("polygon"), corners(&area.polygon)]),
+    ])
+}
+
 fn zone_sexp(zone: &Zone, nets: &[crate::board::Net]) -> Sexp {
     let symbol = |name: &str| Sexp::Symbol(name.into());
     let pair = |name: &str, value: f64| Sexp::List(vec![symbol(name), num(value)]);
@@ -528,6 +561,8 @@ mod tests {
     #[test]
     fn write_board_round_trips_through_load() {
         let board = Board {
+            keepouts: Vec::new(),
+            unfitted: Vec::new(),
             layers: Layer::stack(2),
             nets: vec![
                 Net { index: 0, name: String::new() },

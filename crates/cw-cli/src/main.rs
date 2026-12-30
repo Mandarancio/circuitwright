@@ -55,6 +55,8 @@ circuit code:
 
   formats                          the standard boards and cases, with their
                                    sizes in mm
+  stackups                         what boards can be made of: the makers',
+                                   the project's and your own
   fmt [--check] <file.ecl>...      lay out code; with --check only say which
                                    files are not, and fail if there are any
   guide                            the guide to the language, in Markdown
@@ -216,6 +218,8 @@ enum Command {
     Check,
     /// The standard boards.
     Formats,
+    /// The makers' stackups and the user's own.
+    Stackups,
     /// The guide to the language.
     Guide,
     Sim {
@@ -278,6 +282,7 @@ impl Command {
             Self::Export { .. } => "export",
             Self::Check => "check",
             Self::Formats => "formats",
+            Self::Stackups => "stackups",
             Self::Guide => "guide",
             Self::Sim { .. } => "sim",
             Self::Test => "test",
@@ -321,6 +326,7 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
         Command::Export { out, force } => code::export_kicad(cwd, project, out.as_deref(), *force),
         Command::Check => code::check(cwd, project),
         Command::Formats => Ok(code::formats()),
+        Command::Stackups => Ok(code::stackups(cwd, project)),
         Command::Guide => Ok(json!({ "guide": include_str!("../../../docs/language.md") })),
         Command::Sim { csv } => code::sim(cwd, project, csv.as_deref()),
         Command::Test => code::test(cwd, project),
@@ -423,6 +429,7 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
         ["export", options @ ..] => export_args(options),
         ["check"] => Ok(Command::Check),
         ["formats"] => Ok(Command::Formats),
+        ["stackups"] => Ok(Command::Stackups),
         ["guide"] => Ok(Command::Guide),
         ["sim"] => Ok(Command::Sim { csv: None }),
         ["sim", "--csv", folder] => Ok(Command::Sim { csv: Some(PathBuf::from(folder)) }),

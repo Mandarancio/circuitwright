@@ -173,7 +173,7 @@ fn after_an_equals_sign_come_the_kinds() {
     }
     assert!(!found.contains(&"circuit".into()) && !found.contains(&"res".into()));
     let code = "param pull = 10k\nR1 = resistor p|\n";
-    assert_eq!(labels(&[("main.ecl", code)]), ["pull", "model", "pkg"]);
+    assert_eq!(labels(&[("main.ecl", code)]), ["pull", "fitted", "model", "pkg"]);
 }
 
 #[test]
@@ -207,6 +207,15 @@ fn each_block_has_its_own_words() {
     assert!(at("R1 = 1k\nR1 -- out -- GND\nboard {\n    route |\n}\n").contains(&"all".to_string()));
     let code = format!("{FILTERS}F1 = lowpass\nboard {{\n    place |\n}}\n");
     assert_eq!(at(&code), ["F1.C1", "F1.R1"]);
+}
+
+#[test]
+fn stackups_and_areas_without_copper_are_offered() {
+    let ours = "layers = [\"copper 35um\", \"core 1.5mm 4.5\", \"copper 35um\"]\n";
+    let found = labels(&[("main.ecl", "board {\n    stackup |\n}\n"), ("stackups/House-2.toml", ours)]);
+    assert!(["house_2", "jlc04161h_7628"].iter().all(|name| found.iter().any(|label| label == name)), "{found:?}");
+    let found = labels(&[("main.ecl", "board {\n    keepout |\n}\n")]);
+    assert_eq!(found, ["planes", "tracks", "vias"]);
 }
 
 #[test]

@@ -31,6 +31,7 @@ circuitwright-cli import amp/amp.kicad_pro amp-ecl # a project of code from one 
 circuitwright-cli fmt --check blinker/main.ecl     # whether the code is laid out
 circuitwright-cli guide                            # the guide to the language, in Markdown
 circuitwright-cli formats                          # standard boards and cases, with their sizes
+circuitwright-cli stackups                         # the makers' stackups, the project's and your own
 ```
 
 - `check` fails with `problems` when the code has errors, and with
@@ -65,7 +66,7 @@ in the KiCad project. It needs `kicad-cli`, from KiCad 10.
 - Names that the language does not take are changed: `USB_D+` becomes `USB_DP`.
 - The nets are compared with KiCad's before anything is kept.
 - `differences` lists what could not be taken over, such as areas to keep free of
-  copper; the beginning of `main.ecl` has the same list. The drawing of the
+  parts; the beginning of `main.ecl` has the same list. The drawing of the
   schematic is made anew.
 - A sheet that is used several times becomes a file for each use.
 

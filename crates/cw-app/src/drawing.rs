@@ -291,6 +291,9 @@ impl Drawing {
                         fields: &fields,
                     };
                     drawing.placed(&placed);
+                    if symbol.dnp {
+                        drawing.crossed(&placed);
+                    }
                 }
                 Item::Wire(wire) => drawing.path(
                     wire.uuid,
@@ -555,6 +558,24 @@ impl Drawing {
 
     /// A placed library symbol: its body, its fields, then its pins, so that
     /// a point on a pin hits the pin and not what it overlaps.
+    /// Crosses out a part that is not to be fitted.
+    fn crossed(&mut self, placed: &Placed<'_>) {
+        let Some((lib, unit, _)) = placed.lib else { return };
+        let transform = Transform::new(placed.at);
+        let mut body = self.begin(placed.item, Part::Item, Ink::NoConnect);
+        for graphic in lib.graphics.iter().filter(|g| g.unit == 0 || g.unit == unit) {
+            body.graphic(graphic, &transform);
+        }
+        if body.bounds.is_empty() {
+            return;
+        }
+        let (min, max) = (xy(body.bounds.min), xy(body.bounds.max));
+        let mut cross = self.begin(placed.item, Part::Item, Ink::NoConnect);
+        cross.line(min, max, SYMBOL_WIDTH);
+        cross.line(Xy(min.0, max.1), Xy(max.0, min.1), SYMBOL_WIDTH);
+        self.push(cross);
+    }
+
     fn placed(&mut self, placed: &Placed<'_>) {
         let mut body = self.begin(placed.item, Part::Item, Ink::Symbol);
         let transform = Transform::new(placed.at);

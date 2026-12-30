@@ -197,6 +197,24 @@ fn a_plane_a_via_and_a_text_are_put_on_the_board() {
 }
 
 #[test]
+fn an_area_without_copper_is_drawn_and_changed() {
+    let mut window = editing(View::Pcb, BOARD);
+    window.click("Keep-out");
+    window.drag_on([2.0, 14.0], [12.0, 18.0]);
+    window.has("    keepout 2, 14 to 12, 18\n");
+    assert_eq!(window.board().keepouts.len(), 1);
+    window.hit(EguiKey::Escape);
+    window.drag_on([12.0, 18.0], [14.0, 19.0]);
+    window.has("    keepout 2, 14 to 12, 14 to 14, 19 to 2, 18\n");
+    window.click("vias");
+    window.has("    keepout tracks, planes 2, 14 to ");
+    // The keys are the view's when the mouse is back in it.
+    window.click_on([6.0, 14.0]);
+    window.hit(EguiKey::Delete);
+    assert!(!window.code().contains("keepout"));
+}
+
+#[test]
 fn the_name_of_a_part_is_moved_and_left_out() {
     let mut window = editing(View::Pcb, BOARD);
     let label = window.board().label(window.board().footprint_by_reference("R2").unwrap()).unwrap();

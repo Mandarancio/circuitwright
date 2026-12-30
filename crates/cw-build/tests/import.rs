@@ -67,8 +67,7 @@ fn label(kind: &str, name: &str, at: [f64; 2]) -> String {
     format!("({kind} \"{name}\" (at {} {} 0) (uuid \"{}\"))", at[0], at[1], uuid::Uuid::new_v4())
 }
 
-/// A sheet within the first one becomes a file of its own, and what the
-/// language has not is told.
+/// A sheet within the first one becomes a file of its own.
 #[test]
 fn sheets_become_files() {
     if !common::kicad() || !cw_pcb::library::installed() {
@@ -101,14 +100,14 @@ fn sheets_become_files() {
     let before = std::fs::read(there.join("two.kicad_sch")).unwrap();
 
     let made = import(&there, &dir.join("made")).unwrap();
-    assert_eq!(made.notes, ["Not to be fitted, which the language cannot say: R2"]);
+    assert_eq!(made.notes, [""; 0]);
     assert_eq!((made.parts, made.board), (3, false));
     let read = |file: &str| std::fs::read_to_string(dir.join("made").join(file)).unwrap();
     let (main, front) = (read("main.ecl"), read("front_end.ecl"));
     for line in ["import \"front_end.ecl\"", "V3V3 = rail(\"+3V3\", 3.3V)", "R1 = 4.7k note=\"1%\" pkg=0603"] {
         assert!(main.lines().any(|there| there == line), "{line}: {main}");
     }
-    assert!(front.contains("R2, R3 = 10k pkg=0603\n") && front.contains("R3.2 -- GND\n"), "{front}");
+    assert!(front.contains("R2 = 10k pkg=0603 fitted=no\nR3 = 10k pkg=0603\n") && front.contains("R3.2 -- GND\n"), "{front}");
     assert!(main.contains("USB_DP -- R1.1") && front.contains("USB_DP -- R2.1"), "{main}{front}");
     // Nothing is written to what is read, and nothing is replaced.
     assert_eq!(std::fs::read(there.join("two.kicad_sch")).unwrap(), before);

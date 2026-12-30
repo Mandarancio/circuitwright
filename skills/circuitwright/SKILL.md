@@ -30,6 +30,7 @@ answer with the same JSON.
 | see its pins and footprints | `show_part` | `circuitwright-cli part show <Lib:Name>` |
 | find a part on sale | `search_online` | `circuitwright-cli part online <words>` |
 | list standard boards and cases | `board_formats` | `circuitwright-cli formats` |
+| list stackups, the user's own too | `stackups` | `circuitwright-cli stackups` |
 | write KiCad files, Gerbers | `build` | `… build [--gerbers] [--glb]` |
 | start from a KiCad project | `import_kicad` | `circuitwright-cli import <file.kicad_pro> <new folder>` |
 | go on in KiCad | `export_kicad` | `… export` |

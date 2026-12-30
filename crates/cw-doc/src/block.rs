@@ -376,21 +376,15 @@ impl Unfold<'_, '_> {
                 }
                 BoardItem::Plane(plane) => {
                     let Some(nets) = self.names(&plane.nets, scope) else { continue };
-                    let within = plane.within.as_ref().map(|corners| {
-                        let corners: Vec<[Value; 2]> = match &corners[..] {
-                            // Turned, it is no longer told by two.
-                            [a, b] => vec![
-                                a.clone(),
-                                [b[0].clone(), a[1].clone()],
-                                b.clone(),
-                                [a[0].clone(), b[1].clone()],
-                            ],
-                            _ => corners.clone(),
-                        };
-                        corners.iter().map(&point).collect()
-                    });
+                    let within = plane.within.as_ref().map(|corners| whole(corners).iter().map(&point).collect());
                     BoardItem::Plane(ast::Plane { nets, layer: layer_of(&plane.layer), within, span })
                 }
+                BoardItem::Keepout(area) => BoardItem::Keepout(ast::Keepout {
+                    what: area.what.clone(),
+                    within: whole(&area.within).iter().map(&point).collect(),
+                    layers: area.layers.iter().filter_map(|layer| layer_of(&Some(layer.clone()))).collect(),
+                    span,
+                }),
                 BoardItem::Holes(holes) if holes.at.is_some() => {
                     BoardItem::Holes(ast::Holes { at: holes.at.as_ref().map(&point), span, ..holes.clone() })
                 }
@@ -447,3 +441,13 @@ impl Unfold<'_, '_> {
         }
     }
 }
+/// All corners of a region: turned, a rectangle is no longer told by two.
+fn whole(corners: &[[Value; 2]]) -> Vec<[Value; 2]> {
+    match corners {
+        [a, b] => {
+            vec![a.clone(), [b[0].clone(), a[1].clone()], b.clone(), [a[0].clone(), b[1].clone()]]
+        }
+        _ => corners.to_vec(),
+    }
+}
+

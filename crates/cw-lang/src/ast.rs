@@ -223,6 +223,7 @@ pub enum BoardItem {
     Route(Route),
     Layers(Layers),
     Plane(Plane),
+    Keepout(Keepout),
     Pair(Pair),
     Match(Match),
     Shape(Shape),
@@ -272,6 +273,18 @@ pub struct Plane {
     pub layer: Option<Ident>,
     /// The corners of the region it fills, if not all of the board.
     pub within: Option<Vec<[Value; 2]>>,
+    pub span: Span,
+}
+
+/// `keepout 40, 0 to 60, 12`, or `keepout planes 40, 0 to 60, 12 on top`: an
+/// area without copper.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keepout {
+    /// What may not be there, of `tracks`, `vias` and `planes`; empty for all.
+    pub what: Vec<Ident>,
+    pub within: Vec<[Value; 2]>,
+    /// The layers it is on; empty for all.
+    pub layers: Vec<Ident>,
     pub span: Span,
 }
 
@@ -371,8 +384,10 @@ pub struct Via {
 /// `stackup jlc04161h_7628`, or `stackup { copper 35um prepreg 0.2mm 4.4 … }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stackup {
-    /// That of a maker.
+    /// That of a maker, or the user's own.
     pub name: Option<Ident>,
+    /// The file it is in, when it is the user's own.
+    pub file: Option<crate::stackups::StackupFile>,
     /// Copper and what is between it, from the top.
     pub sheets: Vec<StackSheet>,
     /// How many layers of copper, where it says so.

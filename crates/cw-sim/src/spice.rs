@@ -228,7 +228,8 @@ fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
 
     let defined = defined(models);
     let mut modelled = Vec::new();
-    for symbol in &netlist.symbols {
+    // A part that is not fitted leaves its place open.
+    for symbol in netlist.symbols.iter().filter(|symbol| !symbol.dnp) {
         if let Some(model) = model_of(symbol, &defined) {
             let reference = symbol_ref(symbol);
             let mut connections = Vec::new();
@@ -691,7 +692,8 @@ pub fn not_simulated_with(netlist: &Netlist, models: &str) -> Vec<String> {
     let defined = defined(models);
     let left_out = |symbol: &&SymbolInstance| {
         let id = symbol.lib_id.rsplit(':').next().unwrap_or_default();
-        symbol_kind(symbol).is_none()
+        !symbol.dnp
+            && symbol_kind(symbol).is_none()
             && model_of(symbol, &defined).is_none()
             && !["GND", "PWR_FLAG"].contains(&id)
             && !id.starts_with("Conn_")
@@ -847,6 +849,16 @@ mod tests {
             name: "GND".into(),
         });
         list
+    }
+
+    #[test]
+    fn a_part_that_is_not_fitted_is_left_out() {
+        let mut list = divider();
+        list.symbols[1].dnp = true;
+        let emitted = emit(&list, &[]);
+        assert!(emitted.text.contains("R1 n1 0 10k") && !emitted.text.contains("R2 "), "{}", emitted.text);
+        list.symbols[1].lib_id = "elec-seed:unknown".into();
+        assert_eq!(not_simulated(&list), [""; 0]);
     }
 
     #[test]

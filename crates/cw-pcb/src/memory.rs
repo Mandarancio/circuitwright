@@ -147,7 +147,11 @@ fn whole(board: &Board, plan: &Plan, nets: &BTreeMap<usize, String>) -> String {
         })
         .collect();
     let loose = pads(board).remove(&0).unwrap_or_default();
-    digest(&format!("{} {all:?} {loose} {zones:?} {:.4?}", rules(board, plan), board.outline))
+    let mut text = format!("{} {all:?} {loose} {zones:?} {:.4?}", rules(board, plan), board.outline);
+    if !board.keepouts.is_empty() {
+        text += &format!(" {:.4?}", board.keepouts);
+    }
+    digest(&text)
 }
 
 impl Memory {
@@ -250,7 +254,11 @@ impl Kept {
         let covered = |at: [f64; 2], layer: Layer| {
             matches!(layer, Layer::Inner(_)) && board.plane_at(layer, at).is_some_and(|z| z.net != net)
         };
-        self.segments.iter().all(|track| {
+        let barred = |track: &Segment| {
+            board.keepouts.iter().any(|area| area.bars_track((track.start, track.end), track.width, track.layer))
+        };
+        let sunk = |via: &Via| board.keepouts.iter().any(|area| area.bars_via(via.at, via.size));
+        !self.segments.iter().any(barred) && !self.vias.iter().any(sunk) && self.segments.iter().all(|track| {
             clear(track.start, track.end, track.width, &|layer| layer == track.layer)
                 && within(track.start, track.end, track.width)
                 && !covered(track.start, track.layer)

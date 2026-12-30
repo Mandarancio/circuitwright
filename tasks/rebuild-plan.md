@@ -372,11 +372,13 @@ What comes after R13, in no fixed order.
     - [ ] Draw a pair over several layers
 - [x] Controlled impedance
     - [x] Stackup editor with real fab stackups, such as JLC's standard ones
+    - [x] Stackups of the user's own as files, for a project or for all
     - [x] One-line impedance rules per net, such as 90 ohm differential for USB
     - [x] Autorouter respects the calculated width and spacing
 - [x] A circuit laid out once and placed as a whole, as often as it is used
 - [x] Import of a KiCad project, and export of one to go on with in KiCad
-    - [ ] What the language has not: areas free of copper, parts not to be fitted
+    - [x] Areas free of copper (`keepout`) and parts not to be fitted (`fitted=no`)
+    - [ ] Areas free of copper that a library footprint brings along, as antennas do
 - [x] A video that shows a project from the first line to the Gerbers
 - [x] Check the autorouter is not hardwired to 4 layers, so 6 can come later:
   `layers 6` works; `layers auto` still stops at 4

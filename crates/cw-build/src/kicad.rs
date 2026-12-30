@@ -464,6 +464,7 @@ impl Own {
         let is_field = |item: &Sexp, name: &str| matches!(item, Sexp::List(item) if string(item, 0) == Some("property") && string(item, 1) == Some(name));
         let mut value = own.iter().find(|item| is_field(item, "Value")).cloned();
         let mut attr = node.iter().find(|item| head(item) == "attr").cloned();
+        let unfitted = symbol.is_some_and(|symbol| symbol.dnp);
         let mut drawing = Vec::new();
         if let Some(drawn) = drawn {
             // Its pads are the library's, on the nets of ours.
@@ -494,6 +495,11 @@ impl Own {
                     let layer = list("layer", [Sexp::String(if bottom { "B.Fab" } else { "F.Fab" }.into())]);
                     list("property", [name, text, place, layer, list("hide", [word("yes")])])
                 }).collect::<Vec<_>>());
+                if let (true, Some(Sexp::List(attr))) = (unfitted, &mut attr)
+                    && !attr.iter().any(|item| matches!(item, Sexp::Symbol(item) if item == "dnp"))
+                {
+                    attr.push(word("dnp"));
+                }
                 new.extend(attr);
             }
             None => {

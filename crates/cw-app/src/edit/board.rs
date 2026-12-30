@@ -26,15 +26,17 @@ enum Tool {
     Pair,
     Via,
     Plane,
+    Keepout,
     Text,
 }
 
-const TOOLS: [(Tool, &str, Key, &str); 6] = [
+const TOOLS: [(Tool, &str, Key, &str); 7] = [
     (Tool::Select, "Select", Key::S, "Pick something and drag it: parts, texts, names, corners of tracks and planes"),
     (Tool::Track, "Track", Key::X, "Lay a track: begin on a pad or a track, click its corners, and end on a pad. V goes through the board"),
     (Tool::Pair, "Pair", Key::D, "Lay two tracks side by side: click a pad of a pair, or a pad of each net, then the corners, and end on a pad"),
     (Tool::Via, "Via", Key::V, "Put a via on a track, a pad or a plane"),
     (Tool::Plane, "Plane", Key::P, "Fill a region with a net: drag a rectangle, or click its corners"),
+    (Tool::Keepout, "Keep-out", Key::K, "Keep a region free of copper: drag a rectangle, or click its corners"),
     (Tool::Text, "Text", Key::T, "Write on the silkscreen"),
 ];
 
@@ -193,16 +195,25 @@ fn hand_corners(workbench: &Workbench, board: &Board, track: Place) -> Vec<(Poin
     corners
 }
 
-/// The corners of a plane that has a region of its own.
+/// The corners of a plane that has a region of its own, or of an area
+/// without copper.
 fn plane_corners(workbench: &Workbench, plane: Place) -> Option<Vec<Point>> {
     let zone = plane_span(workbench, plane)?;
     let document = workbench.document.as_ref()?;
     let editor = edit::Editor::new(document, &[]);
+    if let Some(area) = editor.keepout_at(zone) {
+        return Some(edit::region(&area.within));
+    }
     editor.plane_at(zone)?.within.as_ref().map(|within| edit::region(within))
 }
 
 fn plane_span(workbench: &Workbench, plane: Place) -> Option<Span> {
-    workbench.hand.zones.iter().copied().find(|span| place_of(*span) == plane)
+    let mut all = workbench.hand.zones.iter().chain(&workbench.hand.keepouts);
+    all.find(|span| place_of(**span) == plane).copied()
+}
+
+fn is_keepout(workbench: &Workbench, at: Place) -> bool {
+    workbench.hand.keepouts.iter().any(|span| place_of(*span) == at)
 }
 
 fn track_span(workbench: &Workbench, track: Place) -> Option<Span> {
@@ -373,6 +384,7 @@ impl BoardEdit {
                         .on_hover_text("Give the shorter track of the two meanders, where there is room");
                 }
                 Tool::Via => _ = ui.weak("Click a track, a pad or a plane"),
+                Tool::Keepout => _ = ui.weak("No tracks, vias or planes there, on any layer"),
                 Tool::Plane => {
                     let nets = nets(workbench, &board);
                     if self.net.as_ref().is_none_or(|net| !nets.contains(net)) {
@@ -531,6 +543,10 @@ impl BoardEdit {
                 self.net_controls(ui, workbench, board, run.net);
             }
             Picked::Via(_) => _ = ui.label("Via"),
+            Picked::Plane(at) if is_keepout(workbench, *at) => {
+                ui.label("Keep free of");
+                self.keepout_controls(ui, workbench, *at);
+            }
             Picked::Plane(at) => {
                 ui.label("Plane");
                 if plane_corners(workbench, *at).is_none() {
@@ -764,11 +780,13 @@ impl BoardEdit {
             return Some(Picked::Part(part.reference.clone()));
         }
         // A plane by its edge: it is under everything.
-        workbench.hand.zones.iter().zip(&board.zones).find_map(|(span, zone)| {
+        let planes = workbench.hand.zones.iter().zip(&board.zones).map(|(span, zone)| (span, zone.layer == layer));
+        let areas = workbench.hand.keepouts.iter().zip(&board.keepouts).map(|(span, area)| (span, area.on(layer)));
+        areas.chain(planes).find_map(|(span, here)| {
             let corners = plane_corners(workbench, place_of(*span))?;
             let sides = corners.iter().zip(corners.iter().cycle().skip(1));
             let near = sides.map(|(a, b)| off_line(at, *a, *b).0).fold(f64::INFINITY, f64::min);
-            (near <= margin && zone.layer == layer).then(|| Picked::Plane(place_of(*span)))
+            (near <= margin && here).then(|| Picked::Plane(place_of(*span)))
         })
     }
 
@@ -984,6 +1002,12 @@ impl BoardEdit {
                 corners[at] = self.snap(to);
                 let Some(span) = plane_span(workbench, plane) else { return };
                 workbench.edit_code(|code| {
+                    if let Some(area) = code.keepout_at(span) {
+                        let words = |words: &'_ [cw_lang::ast::Ident]| words.iter().map(|word| word.name.clone()).collect::<Vec<_>>();
+                        let (what, on) = (words(&area.what), words(&area.layers));
+                        let [what, on] = [&what, &on].map(|words| words.iter().map(String::as_str).collect::<Vec<_>>());
+                        return code.replace(span, edit::keepout(&what, &corners, &on));
+                    }
                     let Some(plane) = code.plane_at(span) else { return };
                     let nets: Vec<&str> = plane.nets.iter().map(|net| net.name.as_str()).collect();
                     let on = plane.layer.as_ref().map(|layer| layer.name.as_str());
@@ -999,7 +1023,36 @@ impl BoardEdit {
         }
     }
 
+    /// What an area is free of, to choose.
+    fn keepout_controls(&mut self, ui: &mut Ui, workbench: &mut Workbench, at: Place) {
+        const WHAT: [&str; 3] = ["tracks", "vias", "planes"];
+        let Some(span) = plane_span(workbench, at) else { return };
+        let index = workbench.hand.keepouts.iter().position(|other| *other == span);
+        let Some(area) = index.and_then(|index| workbench.pcb.board.as_ref()?.keepouts.get(index)).cloned() else { return };
+        let Some(corners) = plane_corners(workbench, at) else { return };
+        let mut bars = [area.tracks, area.vias, area.planes];
+        let mut changed = false;
+        for (what, bars) in WHAT.iter().zip(&mut bars) {
+            changed |= ui.checkbox(bars, *what).changed();
+        }
+        // One that is free of nothing is none: that is what Delete is for.
+        if !changed || !bars.contains(&true) {
+            return;
+        }
+        let all = !bars.contains(&false);
+        let what: Vec<&str> = WHAT.iter().zip(bars).filter(|(_, bars)| *bars && !all).map(|(what, _)| *what).collect();
+        let on: Vec<String> = area.layers.iter().map(|layer| edit::layer(*layer)).collect();
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
+        let line = edit::keepout(&what, &corners, &on);
+        workbench.edit_code(|code| code.replace(span, line));
+    }
+
     fn fill(&mut self, workbench: &mut Workbench, layer: Layer, corners: &[Point]) {
+        if self.tool == Tool::Keepout {
+            let line = edit::keepout(&[], corners, &[]);
+            workbench.edit_code(|code| code.add(line));
+            return;
+        }
         let Some(net) = self.net.clone() else { return };
         let line = edit::plane(&[&net], Some(&edit::layer(layer)), Some(corners));
         workbench.edit_code(|code| code.add(line));
@@ -1322,7 +1375,7 @@ impl BoardEdit {
                     self.drag = picked.as_ref().and_then(|picked| self.grab(workbench, &board, from, picked, margin));
                     self.picked = picked;
                 }
-                Tool::Plane if self.draft.is_none() => self.drag = Some(Drag::Region(self.snap(from))),
+                Tool::Plane | Tool::Keepout if self.draft.is_none() => self.drag = Some(Drag::Region(self.snap(from))),
                 _ => {}
             }
         }
@@ -1352,7 +1405,7 @@ impl BoardEdit {
                 Tool::Track => self.click_track(workbench, &board, at, layer, margin),
                 Tool::Pair => self.click_pair(workbench, &board, at, layer, margin),
                 Tool::Via => self.click_via(workbench, &board, *layer, at, margin),
-                Tool::Plane => self.click_plane(workbench, *layer, at, margin),
+                Tool::Plane | Tool::Keepout => self.click_plane(workbench, *layer, at, margin),
                 Tool::Text => {
                     if !self.text.trim().is_empty() {
                         let side = if *layer == Layer::Bcu { Layer::Bcu } else { Layer::Fcu };

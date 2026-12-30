@@ -12,6 +12,7 @@ pub mod lexer;
 pub mod parser;
 pub mod project;
 pub mod span;
+pub mod stackups;
 pub mod units;
 
 pub use ast::Document;

@@ -300,6 +300,23 @@ fn a_stackup_is_chosen_for_the_board() {
 }
 
 #[test]
+fn a_stackup_of_the_projects_own_is_chosen() {
+    let mut window = Window::open();
+    let folder = window.dir.join("stackups");
+    std::fs::create_dir_all(&folder).unwrap();
+    let known = cw_pcb::stackup::known("jlc04161h_7628").unwrap().stackup();
+    cw_doc::stackups::save(&known, "House 4", &folder).unwrap();
+    window.desk.layout = Layout::single(View::Pcb);
+    window.frame(vec![]);
+    window.click("Stackup");
+    window.click("Of this project");
+    window.click("House 4 (4 layers)");
+    let workbench = &window.desk.workbench;
+    assert!(workbench.buffer.contains("    stackup house_4\n"), "{}", workbench.buffer);
+    assert_eq!(workbench.pcb.board.as_ref().unwrap().stackup.as_ref().unwrap().name, "house_4");
+}
+
+#[test]
 fn clicking_a_part_on_the_board_picks_it_everywhere() {
     let mut window = Window::open();
     let rect = window.area(View::Pcb).1;

@@ -83,6 +83,7 @@ pub(crate) fn code(
     }
     match &board.stackup {
         Some(stackup) if !stackup.name.is_empty() => add(edit::stackup(stackup)),
+        Some(stackup) if own_stackup(stackup).is_some() => add(own_stackup(stackup).unwrap_or_default()),
         _ if board.copper().len() > 2 => add(format!("layers {}", board.copper().len())),
         _ => {}
     }
@@ -123,6 +124,16 @@ pub(crate) fn code(
     add(String::new());
 
     planes(board, circuit, &nets, &moved, &mut add);
+    for area in &board.keepouts {
+        let bars = [("tracks", area.tracks), ("vias", area.vias), ("planes", area.planes)];
+        let all = bars.iter().all(|(_, bars)| *bars);
+        let what: Vec<&str> = bars.iter().filter(|(_, bars)| *bars && !all).map(|(what, _)| *what).collect();
+        let what = if what.is_empty() { String::new() } else { format!("{} ", what.join(", ")) };
+        let copper = board.copper();
+        let on: Vec<String> = copper.iter().filter(|layer| area.on(**layer)).map(|layer| edit::layer(*layer)).collect();
+        let on = if on.len() == copper.len() { String::new() } else { format!(" on {}", on.join(", ")) };
+        add(corners(&format!("keepout {what}"), &moved.all(&area.polygon), &on));
+    }
     add(String::new());
     tracks(board, circuit, &nets, &moved, width, &mut add, notes);
     if board.segments.is_empty() && board.vias.is_empty() {
@@ -130,14 +141,21 @@ pub(crate) fn code(
         add("# route all".into());
     }
     let keepouts = lists(&layout.items, "zone").filter(|zone| lists(zone, "keepout").next().is_some()).count();
-    if keepouts > 0 {
-        notes.push(format!("Areas to keep free of copper, which the language has not: {keepouts}"));
+    if keepouts > board.keepouts.len() {
+        let left = keepouts - board.keepouts.len();
+        notes.push(format!("Areas to keep free of parts or pads, which the language has not: {left}"));
     }
     lines.push("}".into());
     // An empty line has no indent, and there are no two of them.
     let mut lines: Vec<String> = lines.into_iter().map(|line| line.trim_end().to_string()).collect();
     lines.dedup_by(|a, b| a.is_empty() && b.is_empty());
     lines
+}
+
+/// The line for one that the user has for all projects.
+fn own_stackup(stackup: &cw_pcb::Stackup) -> Option<String> {
+    let own = cw_doc::stackups::all(None).into_iter().filter_map(|own| Some(own.read.ok()?.1));
+    own.into_iter().find(|own| own.alike(stackup)).map(|own| edit::stackup(&own))
 }
 
 /// The edge as `size` where it is a rectangle, round corners or not.

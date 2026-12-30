@@ -30,7 +30,7 @@ not find the program, give its whole path, from `which circuitwright-cli`:
 
 | Tools | What they do |
 |---|---|
-| `language_guide`, `board_formats` | the language, and the standard boards |
+| `language_guide`, `board_formats`, `stackups` | the language, the standard boards, and what boards are made of |
 | `new_project`, `read_code`, `write_code`, `format_code` | the code |
 | `check`, `test`, `simulate`, `nets`, `components` | what is right and wrong with it |
 | `rules`, `rule_guide`, `propose_rule` | the linter's rules, and new ones to suggest |

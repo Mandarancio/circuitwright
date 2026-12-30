@@ -176,7 +176,7 @@ pub fn report(
     }
 
     let mut parts: Vec<PartThermal> = Vec::new();
-    for symbol in &netlist.symbols {
+    for symbol in netlist.symbols.iter().filter(|symbol| !symbol.dnp) {
         let pins = pins_by_symbol.get(&symbol.uuid).cloned().unwrap_or_default();
         if pins.len() < 2 {
             continue; // a floating part dissipates nothing

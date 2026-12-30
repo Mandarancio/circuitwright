@@ -15,6 +15,8 @@ pub enum Violation {
     NetShort { first: String, second: String, net_a: usize, net_b: usize },
     /// A track is narrower than the board's minimum track width.
     TrackTooThin { index: usize, width: f64, minimum: f64 },
+    /// A track or a via is where there is to be none.
+    KeptOut { what: String },
     /// A pad is smaller than the board's minimum pad size.
     PadTooSmall { reference: String, number: String, width: f64, height: f64, minimum: f64 },
 }
@@ -29,6 +31,7 @@ impl std::fmt::Display for Violation {
             Violation::TrackTooThin { index, width, minimum } => {
                 write!(f, "track {index} is {width} mm wide, minimum is {minimum} mm")
             }
+            Violation::KeptOut { what } => write!(f, "{what} is in an area to be kept free of it (`keepout`)"),
             Violation::PadTooSmall { reference, number, width, height, minimum } => write!(
                 f,
                 "pad {reference}.{number} is {width}x{height} mm, minimum is {minimum} mm"
@@ -57,7 +60,23 @@ pub fn run_drc(board: &Board, min_track_width: f64, min_pad: f64) -> Vec<DrcChec
         nets_check(board),
         track_width_check(board, min_track_width),
         pad_size_check(board, min_pad),
+        keepout_check(board),
     ]
+}
+
+/// Tracks and vias in areas that are to be free of them.
+fn keepout_check(board: &Board) -> DrcCheck {
+    let mut violations = Vec::new();
+    for area in &board.keepouts {
+        let tracks = board.segments.iter().filter(|t| area.bars_track((t.start, t.end), t.width, t.layer));
+        violations.extend(tracks.map(|track| {
+            let ([x0, y0], [x1, y1]) = (track.start, track.end);
+            Violation::KeptOut { what: format!("track from ({x0}, {y0}) to ({x1}, {y1})") }
+        }));
+        let vias = board.vias.iter().filter(|via| area.bars_via(via.at, via.size));
+        violations.extend(vias.map(|via| Violation::KeptOut { what: format!("via at ({}, {})", via.at[0], via.at[1]) }));
+    }
+    DrcCheck { name: "Keep-out areas", violations }
 }
 
 /// Two pieces of copper of different nets that touch.

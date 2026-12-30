@@ -162,6 +162,9 @@ impl Field {
         if board.outline.len() >= 3 {
             self.keep_within(&board.outline, EDGE);
         }
+        for area in board.keepouts.iter().filter(|area| area.planes && area.on(zone.layer)) {
+            self.keep_to(&area.polygon, SPARE, false);
+        }
         // Another plane that lies over this one.
         for other in &board.zones {
             if other.layer == zone.layer && other.priority > zone.priority && foreign(other.net) {

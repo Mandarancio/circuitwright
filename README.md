@@ -71,7 +71,7 @@ instead of a long wire. Click a name, and dashed lines show where it goes on.
 - **Reuse:** lay a circuit out once and place it as a whole, turned or on the
   other side, as often as you need it.
 - **Impedance:** `pair D_P, D_N 90ohm` or `route RF 50ohm`. The widths follow from
-  the stackup, one of JLCPCB's or OSH Park's or your own.
+  the stackup, one of JLCPCB's or OSH Park's or your own, kept as a file.
 - **Simulation:** operating point, AC, transient and DC sweeps with ngspice,
   using the SPICE models of the makers, and an estimate of the heat on the board.
 - **Parts:** search in the KiCad libraries you have and among the parts of

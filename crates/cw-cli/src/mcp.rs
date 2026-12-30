@@ -146,6 +146,12 @@ const TOOLS: &[Tool] = &[
         arguments: &[],
     },
     Tool {
+        name: "stackups",
+        description: "What a board can be made of, for `stackup` in a board: the makers', the project's own files and the user's.",
+        effect: Effect::Reads,
+        arguments: &[PROJECT],
+    },
+    Tool {
         name: "rules",
         description: "The linter's rules for a project, and those that wait for the user's approval, with what each would warn of now.",
         effect: Effect::Reads,
@@ -286,6 +292,7 @@ impl Tool {
             "export_kicad" => vec!["export"],
             "format_code" => vec!["fmt", text("file")],
             "board_formats" => vec!["formats"],
+            "stackups" => vec!["stackups"],
             "rules" => vec!["rule", "list"],
             "rule_guide" => vec!["rule", "guide"],
             // The text goes in as on standard input.

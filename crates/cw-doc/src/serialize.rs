@@ -194,6 +194,9 @@ fn part_line(symbol: &SymbolInstance) -> String {
         };
         line.push_str(&format!(" {}={}", word(name), quoted(&property.value)));
     }
+    if symbol.dnp {
+        line.push_str(" fitted=no");
+    }
     line.push('\n');
     line
 }

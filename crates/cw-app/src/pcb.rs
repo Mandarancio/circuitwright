@@ -214,6 +214,16 @@ pub fn draw(
         }
     }
 
+    for area in &board.keepouts {
+        let ink = theme::WARN.gamma_multiply(if area.on(layer) { 0.7 } else { 0.25 });
+        let stroke = egui::Stroke::new(1.0, ink);
+        let step = f64::from(9.0 / mm(1.0).max(1e-3)).max(0.8);
+        for [a, b] in hatch(&area.polygon, step) {
+            painter.line_segment([at(a), at(b)], egui::Stroke::new(1.0, ink.gamma_multiply(0.5)));
+        }
+        painter.add(PathShape::closed_line(area.polygon.iter().map(|corner| at(*corner)).collect(), stroke));
+    }
+
     let heat: std::collections::HashMap<&str, egui::Color32> =
         scene.thermal.map(theme::warm_parts).unwrap_or_default();
     for footprint in &board.footprints {
@@ -306,6 +316,31 @@ fn letter(painter: &egui::Painter, centre: egui::Pos2, high: f32, text: &cw_pcb:
     let angle = -(text.rotation as f32).to_radians();
     let corner = egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
     painter.add(egui::epaint::TextShape::new(centre - corner, galley, ink).with_angle(angle));
+}
+
+/// Slanted lines over a polygon, `step` apart along its sides.
+fn hatch(polygon: &[[f64; 2]], step: f64) -> Vec<[[f64; 2]; 2]> {
+    // Each is where x + y is the same.
+    let sums = || polygon.iter().map(|at| at[0] + at[1]);
+    let (low, high) = (sums().fold(f64::INFINITY, f64::min), sums().fold(f64::NEG_INFINITY, f64::max));
+    let mut lines = Vec::new();
+    if !(low.is_finite() && step > 0.0) {
+        return lines;
+    }
+    for number in (low / step).ceil() as i64..=(high / step).floor() as i64 {
+        let sum = number as f64 * step;
+        let mut met: Vec<[f64; 2]> = Vec::new();
+        for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+            let (from, to) = (a[0] + a[1] - sum, b[0] + b[1] - sum);
+            if (from < 0.0) != (to < 0.0) {
+                let along = from / (from - to);
+                met.push([a[0] + along * (b[0] - a[0]), a[1] + along * (b[1] - a[1])]);
+            }
+        }
+        met.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        lines.extend(met.chunks_exact(2).map(|two| [two[0], two[1]]));
+    }
+    lines
 }
 
 /// The copper of each zone in strips, and its rim.

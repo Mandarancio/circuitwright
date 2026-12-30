@@ -50,7 +50,7 @@ fn export_in(dir: &Path, board: &Path) -> Result<Vec<u8>, GlbError> {
     let board = std::path::absolute(board).map_err(GlbError::Io)?;
     let output = Command::new("kicad-cli")
         .current_dir(dir)
-        .args(["pcb", "export", "glb", "--subst-models"])
+        .args(["pcb", "export", "glb", "--subst-models", "--no-dnp"])
         .args(["--include-tracks", "--include-pads", "--include-zones"])
         .args(["--include-silkscreen", "-o"])
         .arg(&out)

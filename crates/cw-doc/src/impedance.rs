@@ -41,12 +41,21 @@ const OFF: f64 = 0.1;
 /// The stackup that the code names or writes down.
 pub(crate) fn stackup(said: &ast::Stackup, warnings: &mut Vec<Diagnostic>) -> Option<Stackup> {
     let mut warn = |span: Span, message: String| warnings.push(Diagnostic::warning(span, message));
+    if let Some(file) = &said.file {
+        return match crate::stackups::read(file) {
+            Ok((_, stackup)) => Some(stackup),
+            Err(why) => {
+                warn(said.span, format!("{}: {why}", file.path.display()));
+                None
+            }
+        };
+    }
     if let Some(name) = &said.name {
         let found = stackup::known(&name.name);
         if found.is_none() {
             let known = cw_pcb::STACKUPS.iter().map(|known| known.name.to_string()).collect();
             let hint = did_you_mean(&name.name.to_lowercase(), known);
-            warn(name.span, format!("there is no stackup `{}`{hint}", name.name));
+            warn(name.span, format!("there is no stackup `{}`{hint}. One of your own is a file `stackups/{}.toml`", name.name, cw_lang::stackups::plain(&name.name)));
         }
         return found.map(stackup::Known::stackup);
     }

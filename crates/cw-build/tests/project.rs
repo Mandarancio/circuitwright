@@ -115,6 +115,8 @@ fn there_and_back(name: &str, entry: &Path) {
     assert_eq!(joined(&design), joined(&back), "{name}: {:?}", made.notes);
     let boards = [&design, &back].map(|design| design.lowered.as_ref().unwrap().board.as_ref().unwrap());
     let found = common::differences(boards[0], boards[1]);
+    assert_eq!(boards[0].unfitted, boards[1].unfitted);
+    assert_eq!(boards[0].keepouts, boards[1].keepouts);
     assert!(found.is_empty(), "{name}: {found:#?}");
     assert!(made.notes.is_empty(), "{name}: {:#?}", made.notes);
 }
@@ -145,9 +147,10 @@ fn parts_of_its_own() {
     let dir = common::scratch("project-own");
     let entry = dir.join("main.ecl");
     let code = "VCC = 3.3V\npart sensor { left 1 VDD, 2 GND right 3 OUT, 4 NC }\nU1 = sensor\nR1 = 10k pkg=0603\n\
-                C1 = 100nF pkg=0603\nJ1 = connector 3\nVCC -- (U1.VDD, R1.1, C1.1, J1.1)\n(U1.GND, C1.2, J1.3) -- GND\n\
-                OUT -- (U1.OUT, R1.2, J1.2)\nboard \"b\" {\n    size 40, 30\n    hole 3, 3 3.2mm\n    place U1 at 20, 12\n    place R1 at 30, 12 rotated 90\n\
-                    place C1 at 20, 22 rotated 30 on bottom\n    place J1 at 8, 12\n    text \"v1\" at 30, 25\n    route all\n    route VCC 0.4mm\n}\n";
+                C1 = 100nF pkg=0603\nR2 = 22k pkg=0603 fitted=no\nJ1 = connector 3\nVCC -- (U1.VDD, R1.1, C1.1, R2.1, J1.1)\n(U1.GND, C1.2, J1.3) -- GND\n\
+                OUT -- (U1.OUT, R1.2, R2.2, J1.2)\nboard \"b\" {\n    size 40, 30\n    hole 3, 3 3.2mm\n    place U1 at 20, 12\n    place R1 at 30, 12 rotated 90\n\
+                    place C1 at 20, 22 rotated 30 on bottom\n    place J1 at 8, 12\n    place R2 at 34, 12 rotated 90\n    plane GND\n\
+                    keepout 1, 24 to 12, 29\n    keepout tracks, planes 34, 20 to 39, 20 to 39, 28 on top\n    text \"v1\" at 30, 25\n    route all\n    route VCC 0.4mm\n}\n";
     std::fs::write(&entry, code).unwrap();
     there_and_back("code", &entry);
 }

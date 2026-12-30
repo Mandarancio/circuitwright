@@ -59,6 +59,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("board", "text", "on the silkscreen: `text \"v1.2\" at 10, 5 size 1.5`"),
     ("board", "label", "where a part's name is on the silkscreen, from the part: `label R1 at 0, -2`"),
     ("board", "plane", "fills a layer with a net: `plane GND on inner1`"),
+    ("board", "keepout", "an area without copper: `keepout 40, 0 to 60, 12`, or `keepout planes 40, 0 to 60, 12 on top`"),
     ("board", "size", "how large the board is, in mm: `size 100, 80 corner 3`"),
     ("board", "format", "a standard board or case: `format din_4`"),
     ("board", "outline", "the board's edge by its corners: `outline 0, 0 to 50, 0 to 50, 30`"),
@@ -113,6 +114,7 @@ pub(crate) fn word(word: &str) -> Option<&'static str> {
     WORDS.iter().find(|known| known.1 == word).map(|known| known.2)
 }
 
+const KEPT_OUT: [&str; 3] = ["tracks", "vias", "planes"];
 const LAYERS: [&str; 4] = ["top", "inner1", "inner2", "bottom"];
 
 /// The block the place is in, by its first word; `with` for the braces of an
@@ -243,9 +245,28 @@ impl Project {
                     }
                     "layers" if line.len() == 1 => vec![keyword("auto", "as few as the tracks need")],
                     "stackup" if line.len() == 1 => {
-                        cw_pcb::STACKUPS.iter().map(|known| keyword(known.name, known.title)).collect()
+                        let root = self.files.files.first().and_then(|entry| entry.parent());
+                        let own = cw_doc::stackups::all(root).into_iter().map(|own| {
+                            let title = own.read.map_or_else(|why| format!("cannot be read: {why}"), |read| read.0);
+                            keyword(&own.name, &title)
+                        });
+                        let mut all: Vec<Completion> = own.collect();
+                        for known in cw_pcb::STACKUPS {
+                            if all.iter().all(|own| own.label != known.name) {
+                                all.push(keyword(known.name, known.title));
+                            }
+                        }
+                        all
                     }
                     "layers" | "rules" | "stackup" => Vec::new(),
+                    "keepout" => match last {
+                        Some(Token::Number { .. }) => {
+                            words("on board").into_iter().filter(|word| ["to", "on"].contains(&word.label.as_str())).collect()
+                        }
+                        Some(Token::Comma) | None => KEPT_OUT.map(|word| keyword(word, "what may not be there")).to_vec(),
+                        Some(_) if line.len() == 1 => KEPT_OUT.map(|word| keyword(word, "what may not be there")).to_vec(),
+                        Some(_) => Vec::new(),
+                    },
                     // After the width: `route all 0.15mm at U3`.
                     "route" if matches!(last, Some(Token::Number { .. })) => {
                         words("on board").into_iter().filter(|word| word.label == "at").collect()
@@ -394,6 +415,7 @@ impl Project {
             Some(_) if !matches!(last, Token::RBrace | Token::RParen | Token::Comma) => {
                 let mut known = vec![
                     property("pkg", "its package: `pkg=0603`, or a footprint of KiCad, `pkg=\"Library:Name\"`"),
+                    property("fitted", "`fitted=no` for a part that has its place on the board, but is not soldered on"),
                     property("model", "its SPICE model, from a file that is imported"),
                 ];
                 known.extend(self.defs(scope, &[Kind::Param]));

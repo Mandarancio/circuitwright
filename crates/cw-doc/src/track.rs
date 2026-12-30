@@ -21,6 +21,8 @@ pub struct Hand {
     pub vias: Vec<Span>,
     /// Of its zones, while it has the layers that the code says.
     pub zones: Vec<Span>,
+    /// Of its areas without copper.
+    pub keepouts: Vec<Span>,
     pub texts: Vec<Span>,
 }
 

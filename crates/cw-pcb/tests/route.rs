@@ -3,7 +3,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use cw_pcb::{
+use cw_pcb::{Keepout, 
     Board, Footprint, Layer, Match, Net, Order, Pad, PadShape, Pair, Plan, Routed, Rules, Segment,
     Zone, autoroute, ratsnest,
 };
@@ -333,6 +333,68 @@ fn a_plane_on_a_board_of_two_layers_is_whole_around_the_tracks() {
             });
         }
     });
+}
+
+/// The run of [`planned`] checks that nothing is in the area.
+#[test]
+fn an_area_without_copper_stays_free_of_it() {
+    std::thread::scope(|scope| {
+        for seed in 1..=6 {
+            scope.spawn(move || {
+                let mut start = scattered(seed, 16);
+                plane(&mut start, 1, Layer::Bcu);
+                // Between the parts, where tracks would go otherwise.
+                let polygon = vec![[14.6, 3.6], [18.4, 3.6], [18.4, 14.4], [14.6, 14.4]];
+                let free = start.pads().all(|(part, pad)| {
+                    let [x, y] = part.pad_centre(pad);
+                    !(13.5..19.5).contains(&x) || !(2.6..15.4).contains(&y)
+                });
+                let area = Keepout { polygon, tracks: true, vias: true, planes: true, ..Keepout::default() };
+                start.keepouts.push(area.clone());
+                let board = routed(start.clone(), &all(&start, 0.25), &Rules::default());
+                if free {
+                    assert!(ratsnest(&board).is_empty(), "seed {seed}: {:?}", ratsnest(&board));
+                }
+                for corner in board.zones.iter().flat_map(|zone| zone.fill.iter().flatten()) {
+                    // Its edge may be that of the area.
+                    let within = (14.601..18.399).contains(&corner[0]) && (3.601..14.399).contains(&corner[1]);
+                    assert!(!within, "seed {seed}: the plane at {corner:?}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_track_goes_around_an_area_on_its_layers_only() {
+    let ends = || vec![part("A", [0.0, 0.0], vec![pad(1, [0.0, 0.0], [1.0, 1.0], 1, None)]), part("B", [20.0, 0.0], vec![pad(1, [0.0, 0.0], [1.0, 1.0], 1, None)])];
+    let with = |area: Keepout| {
+        let mut start = board(ends());
+        start.outline = vec![[-5.0, -8.0], [25.0, -8.0], [25.0, 8.0], [-5.0, 8.0]];
+        start.keepouts.push(Keepout { polygon: vec![[8.0, -2.0], [12.0, -2.0], [12.0, 2.0], [8.0, 2.0]], ..area });
+        let board = routed(start.clone(), &all(&start, 0.25), &Rules::default());
+        assert!(ratsnest(&board).is_empty());
+        length(&board, |_| true)
+    };
+    assert!(with(Keepout { tracks: true, ..Keepout::default() }) > 20.5);
+    // One for planes alone, or on the other side, is in nobody's way.
+    assert!((with(Keepout { planes: true, ..Keepout::default() }) - 20.0).abs() < 1e-6);
+    assert!((with(Keepout { tracks: true, layers: vec![Layer::Bcu], ..Keepout::default() }) - 20.0).abs() < 1e-6);
+}
+
+/// What has its pads where the plane is cut out is joined by tracks.
+#[test]
+fn a_plane_that_is_cut_out_joins_nothing_there() {
+    let one = |number| pad(number, [0.0, 0.0], [1.0, 1.0], 1, None);
+    let mut start = board(vec![part("A", [5.0, 5.0], vec![one(1)]), part("B", [9.0, 5.0], vec![one(1)]), part("C", [30.0, 5.0], vec![one(1)])]);
+    start.layers = Layer::stack(4);
+    start.outline = vec![[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [0.0, 10.0]];
+    plane(&mut start, 1, Layer::Inner(1));
+    let polygon = vec![[0.0, 0.0], [15.0, 0.0], [15.0, 10.0], [0.0, 10.0]];
+    start.keepouts.push(Keepout { polygon, planes: true, ..Keepout::default() });
+    let board = routed(start.clone(), &all(&start, 0.25), &Rules::default());
+    assert!(ratsnest(&board).is_empty(), "{:?}", ratsnest(&board));
+    assert!(board.vias.iter().all(|via| via.at[0] > 15.0), "{:?}", board.vias);
 }
 
 /// Two connectors with a pair on pins 2 and 3 of six, at the other end in

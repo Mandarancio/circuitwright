@@ -581,6 +581,7 @@ impl Parser {
                 Some("route") => parser.parse_route().map(BoardItem::Route),
                 Some("layers") => parser.parse_layers().map(BoardItem::Layers),
                 Some("plane") => parser.parse_plane().map(BoardItem::Plane),
+                Some("keepout") => parser.parse_keepout().map(BoardItem::Keepout),
                 Some("pair") => parser.parse_pair().map(BoardItem::Pair),
                 Some("match") => parser.parse_match().map(BoardItem::Match),
                 Some("size" | "format" | "outline") => parser.parse_shape().map(BoardItem::Shape),
@@ -590,7 +591,7 @@ impl Parser {
                 Some("text") => parser.parse_text().map(BoardItem::Text),
                 Some("label") => parser.parse_label().map(BoardItem::Label),
                 _ => {
-                    parser.expected("`place`, `route`, `track`, `via`, `plane`, `pair`, `match`, `text`, `label`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
+                    parser.expected("`place`, `route`, `track`, `via`, `plane`, `keepout`, `pair`, `match`, `text`, `label`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
                     None
                 }
             };
@@ -720,6 +721,29 @@ impl Parser {
         Some(Plane { nets, layer, within, span: self.since(start) })
     }
 
+    /// `keepout tracks, vias 40, 0 to 60, 12 on top`
+    fn parse_keepout(&mut self) -> Option<Keepout> {
+        let start = self.peek().span()?;
+        self.advance(); // 'keepout'
+        let mut what = Vec::new();
+        while let Some(word) = self.peek_word() {
+            if !["tracks", "vias", "planes"].contains(&word.as_str()) {
+                self.expected("`tracks`, `vias`, `planes` or the first corner, as in `keepout 40, 0 to 60, 12`");
+                return None;
+            }
+            what.push(self.expect_ident()?);
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        let within = self.parse_corners()?;
+        let mut layers = Vec::new();
+        if self.eat_word("on") {
+            layers = self.parse_nets()?;
+        }
+        Some(Keepout { what, within, layers, span: self.since(start) })
+    }
+
     /// `pair USB_P, USB_N 0.2mm gap 0.15mm`
     fn parse_pair(&mut self) -> Option<Pair> {
         let start = self.peek().span()?;
@@ -791,7 +815,7 @@ impl Parser {
             _ => {}
         }
         if name.is_some() && !matches!(self.peek(), Token::LBrace) {
-            return Some(Stackup { name, sheets: Vec::new(), count, layers: Vec::new(), span: self.since(start) });
+            return Some(Stackup { name, file: None, sheets: Vec::new(), count, layers: Vec::new(), span: self.since(start) });
         }
         let (mut layers, mut sheets) = (Vec::new(), Vec::new());
         let done = self.block("stackup", |parser| {
@@ -822,7 +846,7 @@ impl Parser {
             layers.push(Layer { name: name.name, name_span: name.span, props, span });
             done
         });
-        done.then(|| Stackup { name, sheets, count, layers, span: self.since(start) })
+        done.then(|| Stackup { name, file: None, sheets, count, layers, span: self.since(start) })
     }
 
     fn parse_rules(&mut self) -> Option<Rules> {

@@ -400,10 +400,6 @@ impl Circuit {
             lines.push(Line { file, text: String::new() });
             self.nets_of(file, &mut lines, notes);
         }
-        let unfitted: Vec<&str> = self.parts.iter().filter(|part| !part.fitted).map(|part| part.name.as_str()).collect();
-        if !unfitted.is_empty() {
-            notes.push(format!("Not to be fitted, which the language cannot say: {}", some(&unfitted)));
-        }
         lines
     }
 
@@ -413,7 +409,7 @@ impl Circuit {
         // Alike parts in one line, at the place of the first.
         let mut alike: Vec<(String, Vec<&str>)> = Vec::new();
         for part in parts {
-            let is = part.is();
+            let is = part.is() + if part.fitted { "" } else { " fitted=no" };
             match alike.iter_mut().find(|line| line.0 == is) {
                 Some(line) => line.1.push(&part.name),
                 None => alike.push((is, vec![&part.name])),

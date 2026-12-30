@@ -338,6 +338,7 @@ pub(crate) fn draw(circuit: &Elaborator, layout: &Layout, wanted: impl Fn(&Part)
         }
         let mut symbol = SymbolInstance::new(&part.symbol, at);
         symbol.source = Some(source(part.span));
+        symbol.dnp = !part.fitted;
         symbol.properties.push(prop("Reference", &part.reference));
         if let Some(value) = &part.value {
             symbol.properties.push(prop("Value", value));
@@ -872,6 +873,42 @@ fn planes_on(
     (planes, implied, spans)
 }
 
+/// The areas without copper, and where the code says them.
+fn keepouts(
+    items: &[ast::BoardItem],
+    layers: &[PcbLayer],
+    warnings: &mut Vec<Diagnostic>,
+) -> (Vec<pcb::Keepout>, Vec<Span>) {
+    let (mut areas, mut spans) = (Vec::new(), Vec::new());
+    for item in items {
+        let ast::BoardItem::Keepout(said) = item else { continue };
+        let mut on = Vec::new();
+        for layer in &said.layers {
+            match side(&layer.name).filter(|on| layers.contains(on)) {
+                Some(layer) => on.push(layer),
+                None => {
+                    let message = format!("there is no layer `{}` on this board", layer.name);
+                    warnings.push(Diagnostic::warning(layer.span, message));
+                }
+            }
+        }
+        // On none of the layers it names it is not on all.
+        if on.is_empty() && !said.layers.is_empty() {
+            continue;
+        }
+        let bars = |what: &str| said.what.is_empty() || said.what.iter().any(|word| word.name == what);
+        areas.push(pcb::Keepout {
+            layers: on,
+            polygon: region(&said.within),
+            tracks: bars("tracks"),
+            vias: bars("vias"),
+            planes: bars("planes"),
+        });
+        spans.push(said.span);
+    }
+    (areas, spans)
+}
+
 /// `planes` as what the board has. `whole` is the region of one that has
 /// none of its own.
 fn zones(planes: Vec<Plane>, whole: &[[f64; 2]], clearance: f64) -> Vec<pcb::Zone> {
@@ -898,6 +935,7 @@ fn zones(planes: Vec<Plane>, whole: &[[f64; 2]], clearance: f64) -> Vec<pcb::Zon
 fn named_layers(items: &[ast::BoardItem]) -> usize {
     let named = items.iter().flat_map(|item| match item {
         ast::BoardItem::Plane(plane) => plane.layer.iter().collect::<Vec<_>>(),
+        ast::BoardItem::Keepout(area) => area.layers.iter().collect(),
         ast::BoardItem::Track(track) => track.corners.iter().filter_map(|c| c.layer.as_ref()).collect(),
         _ => Vec::new(),
     });
@@ -1171,6 +1209,7 @@ fn board_from(
             ast::BoardItem::Shape(_)
             | ast::BoardItem::Holes(_)
             | ast::BoardItem::Plane(_)
+            | ast::BoardItem::Keepout(_)
             | ast::BoardItem::Track(_)
             | ast::BoardItem::Via(_)
             | ast::BoardItem::Text(_)
@@ -1214,6 +1253,10 @@ fn board_from(
     let outline = shape(items, &symbols, &mut footprints, warnings);
     let thickness = stackup.as_ref().map_or(1.6, |stackup| stackup.thickness());
     let mut board = PcbBoard { layers, nets, footprints, outline, thickness, stackup, ..PcbBoard::default() };
+    let unfitted = symbols.iter().filter(|symbol| symbol.dnp);
+    board.unfitted = unfitted.filter_map(|symbol| symbol_reference(symbol)).collect();
+    let (areas, area_spans) = keepouts(items, &board.layers, warnings);
+    board.keepouts = areas;
     for item in items {
         let ast::BoardItem::Place(place) = item else { continue };
         if let Some(part) = board.footprint_by_reference(&place.part.name)
@@ -1242,6 +1285,7 @@ fn board_from(
     routing.impedances = impedances;
     let mut hand = track::lay(items, pins, &routing.asked, track_width, &mut board, warnings);
     hand.zones = plane_spans;
+    hand.keepouts = area_spans;
     letter(items, &mut board, &mut hand, warnings);
     (board, routing, hand)
 }

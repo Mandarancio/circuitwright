@@ -11,6 +11,8 @@
 //!
 //! A file of SPICE models becomes an [`Item::Models`] with its text.
 //!
+//! A `stackup` that the user has a file for gets it, see [`stackups`].
+//!
 //! Spans tell the file they are in, as an index into
 //! [`ProjectFiles::files`].
 
@@ -18,10 +20,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::ast::{Document, Import, ImportNames, Item, ModelFile, Module, SheetBlock, SheetOf, is_model_file};
+use crate::ast::{BoardItem, Document, Import, ImportNames, Item, ModelFile, Module, SheetBlock, SheetOf, is_model_file};
 use crate::diagnostic::Diagnostic;
 use crate::parser::parse_file;
 use crate::span::{Span, span_text};
+use crate::stackups;
 
 /// A resolved multi-file project.
 #[derive(Debug, Clone, Default)]
@@ -76,6 +79,15 @@ pub fn resolve_with(
         if let Item::Sheet(SheetBlock { of: SheetOf::File { name, number, .. }, .. }) = item {
             let named = |file: &PathBuf| file.ends_with(&*name) || file.with_extension("").ends_with(&*name);
             *number = project.files.iter().position(named).map(|at| at as u32);
+        }
+        if let Item::Board(board) = item {
+            for item in &mut board.items {
+                if let BoardItem::Stackup(said) = item
+                    && let Some(name) = &said.name
+                {
+                    said.file = stackups::find(&name.name, root);
+                }
+            }
         }
     }
     project

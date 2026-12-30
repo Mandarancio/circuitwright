@@ -1237,6 +1237,7 @@ impl Workbench {
     fn watch(&mut self, mut files: Vec<PathBuf>) {
         if let Some(entry) = self.sources.first() {
             files.extend(rules::watched(&entry.path));
+            files.extend(lang::stackups::watched(entry.path.parent().unwrap_or(&self.root)));
         }
         files.extend(self.open_file.clone());
         files.extend(self.pcb.file.clone());
@@ -1296,7 +1297,8 @@ impl Workbench {
         if let Some(board) = self.pcb.file.clone().filter(|board| changed.contains(board)) {
             self.load_board(&board);
         }
-        let folders = self.sources.first().map(|entry| rules::watched(&entry.path)).unwrap_or_default();
+        let mut folders = self.sources.first().map(|entry| rules::watched(&entry.path)).unwrap_or_default();
+        folders.extend(lang::stackups::watched(&self.root));
         let of_rules = |path: &PathBuf| has_extension(path, "toml") || folders.contains(path);
         if changed.iter().any(|path| has_extension(path, "ecl") || of_rules(path)) {
             self.refresh();

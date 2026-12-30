@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use cw_kicad::sexpr::{self, Sexp};
 
+use crate::board::Keepout;
 use crate::stackup::{STACKUPS, Sheet, Stackup};
 use crate::board::{
     Board, Finish, Footprint, Layer, Model, Net, Pad, PadShape, Segment, Text, Via, Zone,
@@ -166,7 +167,10 @@ fn parse_board(items: &[Sexp]) -> Board {
                 }
             }
             "zone" => {
-                board.zones.extend(parse_zones(fields));
+                match fields.iter().filter_map(as_list).find(|inner| head(inner) == Some("keepout")) {
+                    Some(bars) => board.keepouts.extend(parse_keepout(fields, bars)),
+                    None => board.zones.extend(parse_zones(fields)),
+                }
             }
             "gr_text" => board.texts.extend(parse_text(fields)),
             "gr_line" | "gr_arc" | "gr_rect" | "gr_poly" | "gr_circle" => edges.extend(parse_edge(name, fields)),
@@ -344,15 +348,7 @@ fn parse_stackup(fields: &[Sexp]) -> Option<Stackup> {
         return None;
     }
     // The file does not tell all that is known of a maker's.
-    let alike = |known: &Stackup| {
-        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
-        known.copper.len() == stackup.copper.len()
-            && known.copper.iter().zip(&stackup.copper).all(|(a, b)| near(*a, *b))
-            && known.between.iter().zip(&stackup.between).all(|(a, b)| {
-                a.core == b.core && near(a.thickness, b.thickness) && near(a.er, b.er)
-            })
-    };
-    let known = STACKUPS.iter().map(|known| known.stackup()).find(alike);
+    let known = STACKUPS.iter().map(|known| known.stackup()).find(|known| known.alike(&stackup));
     Some(known.unwrap_or(stackup))
 }
 
@@ -692,6 +688,44 @@ fn parse_via(fields: &[Sexp]) -> Option<Via> {
 }
 
 /// A zone, one for each layer it is on.
+/// An area that `bars` keeps free. What it says of pads and parts is left
+/// out, and so is one that is about these alone.
+fn parse_keepout(fields: &[Sexp], bars: &[Sexp]) -> Option<Keepout> {
+    let bars = |name: &str| {
+        let field = bars.iter().filter_map(as_list).find(|inner| head(inner) == Some(name));
+        field.and_then(|field| field.get(1)).is_some_and(|word| matches!(word, Sexp::Symbol(word) if word == "not_allowed"))
+    };
+    let mut area = Keepout {
+        tracks: bars("tracks"),
+        vias: bars("vias"),
+        planes: bars("copperpour"),
+        ..Keepout::default()
+    };
+    let mut all = false;
+    for inner in fields.iter().filter_map(as_list) {
+        match head(inner) {
+            Some("layer" | "layers") => {
+                for name in inner[1..].iter().filter_map(as_string) {
+                    match name {
+                        "*.Cu" => all = true,
+                        "F&B.Cu" => area.layers.extend([Layer::Fcu, Layer::Bcu]),
+                        name => area.layers.extend(Layer::from_name(name)),
+                    }
+                }
+            }
+            Some("polygon") => area.polygon = parse_polygon(inner),
+            _ => {}
+        }
+    }
+    if area.polygon.len() < 3 || !(area.tracks || area.vias || area.planes) || area.layers.is_empty() && !all {
+        return None;
+    }
+    if all {
+        area.layers.clear();
+    }
+    Some(area)
+}
+
 fn parse_zones(fields: &[Sexp]) -> Vec<Zone> {
     let mut zone = Zone::default();
     let mut layers = Vec::new();
@@ -746,6 +780,9 @@ fn parse_polygon(fields: &[Sexp]) -> Vec<[f64; 2]> {
         }
         for pt in &inner[1..] {
             let Some(xy) = as_list(pt) else { continue };
+            if head(xy) == Some("arc") {
+                corners.extend(arc(xy).unwrap_or_default());
+            }
             if head(xy) != Some("xy") {
                 continue;
             }

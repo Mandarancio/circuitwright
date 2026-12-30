@@ -39,6 +39,8 @@ pub(crate) struct Part {
     pub value: Option<String>,
     pub props: Vec<(String, String)>,
     pub model: Option<Model>,
+    /// Whether it is to be soldered on: not with `fitted=no`.
+    pub fitted: bool,
     pub span: Span,
     /// The scope it is in.
     pub scope: usize,
@@ -688,10 +690,17 @@ impl<'a> Elaborator<'a> {
         }
         let mut fields = Vec::new();
         let mut given = None;
+        let mut fitted = true;
         for prop in props {
             let value = plain(self.value(&prop.value, scope, prop.span)?);
             if prop.name.name == "model" {
                 given = Some(value);
+            } else if prop.name.name == "fitted" {
+                match value.as_str() {
+                    "no" => fitted = false,
+                    "yes" => {}
+                    _ => return fail(prop.span, format!("a part is `fitted=no` or `fitted=yes`, not `{value}`")),
+                }
             } else if prop.name.name != "ref" {
                 fields.push((prop.name.name.clone(), value));
             } else if value != name.name {
@@ -720,6 +729,7 @@ impl<'a> Elaborator<'a> {
                 .or(chip.name),
             props: fields,
             model,
+            fitted,
             span: assign.span,
             scope,
         });

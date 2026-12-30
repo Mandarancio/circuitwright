@@ -163,3 +163,40 @@ fn a_via_can_have_a_size_of_its_own() {
     assert_eq!((own.size, own.drill), (1.0, 0.5));
     assert!(usual.size < 1.0 && usual.drill < 0.5, "{usual:?}");
 }
+
+#[test]
+fn an_area_without_copper_is_on_the_layers_it_names() {
+    let of = |line: &str| {
+        let made = made(&format!("R1 = 1k\nR1.1 -- GND\nboard {{\n    size 30, 20\n    place R1 at 10, 10\n    {line}\n}}\n"));
+        (made.board.unwrap().keepouts, made.warnings)
+    };
+    let (all, none) = (of("keepout 20, 0 to 30, 20").0, of("keepout 20, 0 to 30, 20 on inner3"));
+    assert_eq!(all[0].polygon, [[20.0, 0.0], [30.0, 0.0], [30.0, 20.0], [20.0, 20.0]]);
+    assert!(all[0].tracks && all[0].vias && all[0].planes && all[0].on(Layer::Bcu));
+    assert!(none.0.is_empty() && none.1.iter().any(|warning| warning.message.contains("no layer `inner3`")));
+    let some = &of("keepout tracks, planes 20, 0 to 30, 0 to 30, 20 on top").0[0];
+    assert!(some.tracks && !some.vias && some.planes && some.on(Layer::Fcu) && !some.on(Layer::Bcu));
+    assert_eq!(some.polygon.len(), 3);
+    assert!(!cw_lang::parse("board { keepout parts 0, 0 to 5, 5 }").1.is_empty());
+}
+
+/// A circuit takes its areas with it, also to the other side.
+#[test]
+fn an_area_goes_along_with_its_circuit() {
+    let made = made(
+        "circuit front {\n    R1 = 1k\n    R1.1 -- GND\n    board {\n        place R1 at 2, 2\n        keepout 4, 0 to 6, 3 on top\n    }\n}\n\
+         A1 = front\nboard {\n    size 50, 50\n    place A1 at 20, 20 rotated 90 on bottom\n}\n",
+    );
+    let areas = made.board.unwrap().keepouts;
+    assert_eq!((areas.len(), areas[0].polygon.len(), &areas[0].layers[..]), (1, 4, &[Layer::Bcu][..]));
+    assert!(areas[0].polygon.iter().all(|at| (at[0] - 20.0).hypot(at[1] - 20.0) < 7.0), "{areas:?}");
+}
+
+#[test]
+fn a_part_that_is_not_fitted_has_its_place_only() {
+    let made = made("VCC = 5V\nR1, R2 = 1k\nR3 = 1k fitted=no\nVCC -- R1 -- out -- (R2, R3) -- GND\nboard {\n    place R3 at 5, 5\n}\n");
+    assert_eq!(made.board.as_ref().unwrap().unfitted, ["R3"]);
+    assert!(cw_doc::serialize(&made.schematic, &made.library).contains("fitted=no"));
+    let (document, ..) = cw_lang::parse("R1 = 1k fitted=maybe\n");
+    assert!(lower(&document).unwrap_err().message.contains("`fitted=no`"));
+}

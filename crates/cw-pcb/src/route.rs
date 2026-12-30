@@ -19,6 +19,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::atomic::AtomicBool;
 
+use crate::board::Keepout;
 use crate::board::{Board, Layer, Pad, Segment, Via, Zone};
 use crate::drc::pad_on;
 use crate::geometry::{inside, line_to_pad, sides, to_line};
@@ -792,6 +793,7 @@ impl<'a> Router<'a> {
         router.fix(board);
         router.fix_edge(board);
         router.fix_planes(board);
+        router.fix_keepouts(board);
         router.close(depth);
         router.find_necks();
         router.find_goal_nodes(board);
@@ -965,9 +967,52 @@ impl<'a> Router<'a> {
                 }
             }
         }
+        // Where there is no copper of it, there is nothing to end on.
+        let edge = self.rules.via_size / 2.0;
+        for (area, layer) in board.keepouts.iter().filter(|area| area.planes).flat_map(|area| {
+            (0..self.layers.len()).filter(|layer| area.on(self.layers[*layer])).map(move |layer| (area, layer))
+        }) {
+            for (node, off) in self.near(area, edge) {
+                let over = &mut self.over[node + layer * nodes];
+                *over = if off <= 0.0 { (0, false) } else { (over.0, false) };
+            }
+        }
         for (node, (net, _)) in self.over.iter().enumerate().filter(|(_, over)| over.0 != 0) {
             if matches!(self.layers[node / nodes], Layer::Inner(_)) {
                 self.fixed.iter_mut().for_each(|fixed| take(&mut fixed[node], *net as usize));
+            }
+        }
+    }
+
+    /// The nodes in an area and up to `reach` from it, each with how far it is
+    /// off.
+    fn near(&self, area: &Keepout, reach: f64) -> Vec<(usize, f64)> {
+        let corner = |pick: fn(f64, f64) -> f64, from: f64| {
+            [0, 1].map(|axis| area.polygon.iter().map(|at| at[axis]).fold(from, pick))
+        };
+        let (min, max) = (corner(f64::min, f64::INFINITY), corner(f64::max, f64::NEG_INFINITY));
+        let nodes = self.around(min, max, reach).map(|node| (node as usize, self.position(node)));
+        nodes.map(|(node, at)| (node, area.off(at, at))).filter(|(_, off)| *off < reach).collect()
+    }
+
+    /// Keeps tracks and vias out of the areas that are to be free of them.
+    fn fix_keepouts(&mut self, board: &Board) {
+        let nodes = self.nodes();
+        // Between two nodes a track may come nearer than at them.
+        let room = |width: f64| (width * width / 4.0 + self.pitch * self.pitch / 2.0).sqrt();
+        let rooms: Vec<f64> = self.widths.iter().map(|width| room(*width)).collect();
+        let via = self.rules.via_size / 2.0;
+        let widest = rooms.iter().copied().fold(via, f64::max);
+        for area in &board.keepouts {
+            for (node, off) in self.near(area, widest) {
+                for (class, _) in rooms.iter().enumerate().filter(|(_, room)| area.tracks && off < **room) {
+                    for layer in (0..self.layers.len()).filter(|layer| area.on(self.layers[*layer])) {
+                        self.fixed[class][node + layer * nodes] = TAKEN;
+                    }
+                }
+                if area.vias && off < via {
+                    self.fixed_vias[node] = TAKEN;
+                }
             }
         }
     }

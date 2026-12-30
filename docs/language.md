@@ -87,6 +87,9 @@ inductors and LEDs, SOD-123 for diodes, TO-92 for transistors and a pin header
 for connectors. A size is enough for another chip, `R1 = 10k pkg=0603`, and any
 footprint can be named in full: `pkg="Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P7.62mm_Horizontal"`.
 
+`R2 = 10k fitted=no` is a part that is not soldered on: it has its pads on the
+board, but is not in the parts list, the simulation or the 3D view.
+
 ## The linter
 
 What looks like a mistake is a warning with the name of its rule:
@@ -419,6 +422,17 @@ board {
 Two points are the corners of a rectangle, more are those of any shape. One
 plane may lie inside another, but not overlap it partly.
 
+`keepout` keeps an area free of copper, such as the one under an antenna:
+
+```ecl
+board {
+    keepout 40, 0 to 60, 12                  # no tracks, vias or planes, on any layer
+    keepout planes 0, 0 to 8, 8 on inner1    # only `tracks`, `vias` or `planes`
+}
+```
+
+Its corners are given like those of a plane. Pads may be there.
+
 ### Pairs and equal lengths
 
 ```ecl
@@ -466,6 +480,18 @@ board {
         copper 35um
     }
 }
+```
+
+One to use again is a file, `stackups/house_4.toml` in the project, or in
+`~/.config/circuitwright/stackups/` for all projects. `stackup house_4` then names
+it. The project's file goes before the user's, and that before a maker's:
+
+```toml
+title = "Our maker, 4 layers"
+layers = ["copper 35um", "prepreg 0.2mm 4.4", "copper 17um", "core 1.1mm 4.6",
+          "copper 17um", "prepreg 0.2mm 4.4", "copper 35um"]
+etch = "18um"    # how much narrower a track is above than below; can be left out
+mask = { over_copper = "15um", over_board = "30um", er = 3.8 }    # so can this
 ```
 
 ## Older forms

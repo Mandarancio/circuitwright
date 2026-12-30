@@ -38,6 +38,12 @@ pub struct AreaState {
     size: Option<[f64; 3]>,
     /// The stackup in the fields of its menu, while that is open.
     stackup: Option<cw_pcb::Stackup>,
+    /// The user's own stackups, while the menu is open, and the name for one
+    /// to keep.
+    own_stackups: Option<Vec<cw_doc::stackups::Custom>>,
+    stackup_name: String,
+    /// Why the last could not be kept.
+    stackup_error: Option<String>,
     layer: Layer,
     rats: bool,
     heat: bool,
@@ -91,6 +97,9 @@ impl Default for AreaState {
             pcb: Nav::default(),
             size: None,
             stackup: None,
+            own_stackups: None,
+            stackup_name: String::new(),
+            stackup_error: None,
             layer: Layer::Fcu,
             rats: true,
             heat: true,
@@ -360,12 +369,42 @@ fn stackup_menu(ui: &mut Ui, state: &mut AreaState, workbench: &mut Workbench) {
     let mut chosen = None;
     let menu = ui.menu_button("Stackup", |ui| {
         ui.set_min_width(260.0);
-        let title = |name: &str| cw_pcb::stackup::known(name).map(|known| known.title);
+        let customs = state.own_stackups.get_or_insert_with(|| cw_doc::stackups::all(Some(&workbench.root)));
+        let title = |name: &str| {
+            let own = customs.iter().find(|own| own.name == name).and_then(|own| own.read.as_ref().ok());
+            let known = || cw_pcb::stackup::known(name).map(|known| known.title.to_string());
+            own.map(|own| own.0.clone()).or_else(known)
+        };
         ui.weak(match &now {
             Some(now) if !said => format!("The code says none. Usual is {}", now.name),
-            Some(now) => title(&now.name).unwrap_or("One of its own").to_string(),
+            Some(now) => title(&now.name).unwrap_or("One of its own".into()),
             None => "The code says none".into(),
         });
+        for (project, heading) in [(true, "Of this project"), (false, "Yours")] {
+            let mut own = customs.iter().filter(|own| own.project == project).peekable();
+            if own.peek().is_none() {
+                continue;
+            }
+            ui.menu_button(heading, |ui| {
+                for own in own {
+                    let on = said && now.as_ref().is_some_and(|now| now.name == own.name);
+                    match &own.read {
+                        Ok((title, stackup)) => {
+                            let text = format!("{title} ({} layers)", stackup.copper.len());
+                            let path = own.path.display().to_string();
+                            if ui.selectable_label(on, text).on_hover_text(path).clicked() {
+                                chosen = Some(stackup.clone());
+                                ui.close();
+                            }
+                        }
+                        Err(why) => {
+                            let bad = ui.add_enabled(false, egui::Button::new(&own.name));
+                            bad.on_disabled_hover_text(format!("{}: {why}", own.path.display()));
+                        }
+                    }
+                }
+            });
+        }
         for layers in [2, 4, 6] {
             ui.menu_button(format!("{layers} layers"), |ui| {
                 for known in cw_pcb::STACKUPS.iter().filter(|known| known.layers() == layers) {
@@ -387,6 +426,36 @@ fn stackup_menu(ui: &mut Ui, state: &mut AreaState, workbench: &mut Workbench) {
                 chosen = Some(cw_pcb::Stackup { name: String::new(), ..own.clone() });
                 ui.close();
             }
+            ui.separator();
+            ui.label("Keep these under a name");
+            let name = egui::TextEdit::singleline(&mut state.stackup_name).hint_text("house_4");
+            ui.add(name.desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                let named = !state.stackup_name.trim().is_empty();
+                let project = ui.add_enabled(named, egui::Button::new("For this project"));
+                let project = project.on_hover_text("Writes a file to the project's folder `stackups`");
+                let user = ui.add_enabled(named, egui::Button::new("For all projects"));
+                let user = user.on_hover_text("Writes a file to your configuration, for every project");
+                let folder = if project.clicked() {
+                    Some(workbench.root.join(cw_lang::stackups::FOLDER))
+                } else if user.clicked() {
+                    cw_lang::stackups::user_folder()
+                } else {
+                    None
+                };
+                let Some(folder) = folder else { return };
+                match cw_doc::stackups::save(own, &state.stackup_name, &folder) {
+                    Ok(stackup) => {
+                        chosen = Some(stackup);
+                        state.stackup_name.clear();
+                        ui.close();
+                    }
+                    Err(why) => state.stackup_error = Some(why),
+                }
+            });
+            if let Some(why) = &state.stackup_error {
+                ui.colored_label(theme::BAD, why);
+            }
         }
         if !workbench.impedances.is_empty() {
             ui.separator();
@@ -401,7 +470,7 @@ fn stackup_menu(ui: &mut Ui, state: &mut AreaState, workbench: &mut Workbench) {
     });
     menu.response.on_hover_text("What the board is made of, which gives the widths for an impedance");
     if menu.inner.is_none() {
-        state.stackup = None;
+        (state.stackup, state.own_stackups, state.stackup_error) = (None, None, None);
     }
     if let Some(stackup) = chosen {
         workbench.edit_code(|code| code.stackup(&stackup));

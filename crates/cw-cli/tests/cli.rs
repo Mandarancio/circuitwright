@@ -1137,6 +1137,43 @@ fn help_is_no_error() {
     }
 }
 
+/// A file in the user's configuration is for all projects, and one in the
+/// project goes before it.
+#[test]
+fn a_stackup_of_ones_own_is_used() {
+    let scratch = code("R1, R2 = 1k\nR1 -- a -- R2\nboard { place R1 at 5, 5 place R2 at 15, 5 stackup House-4 }\n");
+    let run = |command: &str| {
+        let run = Command::new(env!("CARGO_BIN_EXE_circuitwright-cli"))
+            .arg(command)
+            .current_dir(scratch.path())
+            .env("XDG_CONFIG_HOME", scratch.path().join("config"))
+            .output()
+            .unwrap();
+        let text = if run.stdout.is_empty() { run.stderr } else { run.stdout };
+        String::from_utf8(text).unwrap()
+    };
+    assert!(run("check").contains("there is no stackup `House-4`"));
+    let write = |folder: &str, core: &str| {
+        let folder = scratch.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!("title = \"Ours\"\nlayers = [\"copper 35um\", \"prepreg 0.2mm 4.4\", \"copper 17um\", \"core {core} 4.6\", \"copper 17um\", \"prepreg 0.2mm 4.4\", \"copper 35um\"]\n");
+        std::fs::write(folder.join("house_4.toml"), text).unwrap();
+    };
+    let listed = || {
+        let all: Value = serde_json::from_str(&run("stackups")).unwrap();
+        all["stackups"].as_array().unwrap().iter().find(|one| one["name"] == "house_4").cloned().unwrap()
+    };
+    write("config/circuitwright/stackups", "1mm");
+    assert_eq!((&listed()["from"], &listed()["layers"]), (&json!("user"), &json!(4)));
+    let checked = run("check");
+    assert!(checked.contains("house_4") && !checked.contains("there is no stackup"), "{checked}");
+    write("stackups", "0.5mm");
+    let own = listed();
+    assert_eq!((&own["from"], own["thickness"].as_f64().unwrap() < 1.1), (&json!("project"), true), "{own}");
+    std::fs::write(scratch.path().join("stackups/house_4.toml"), "layers = [\"brass 1mm\"]").unwrap();
+    assert!(run("check").contains("house_4.toml: in `layers`"), "{}", run("check"));
+}
+
 #[test]
 fn the_standard_boards_are_listed() {
     let run = Scratch::new().run(&["formats"]);

@@ -24,7 +24,7 @@ pub struct Mask {
 /// All sizes are in millimetres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stackup {
-    /// One of [`STACKUPS`]; empty for another.
+    /// One of [`STACKUPS`] or of the user's own; empty for another.
     pub name: String,
     /// How thick each layer of copper is, from the top.
     pub copper: Vec<f64>,
@@ -241,6 +241,16 @@ impl Stackup {
         Self { name: String::new(), copper, between, mask: JLC_MASK, etch: 0.0 }
     }
 
+    /// Whether another has the same sheets, whatever it is called.
+    pub fn alike(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        self.copper.len() == other.copper.len()
+            && self.copper.iter().zip(&other.copper).all(|(a, b)| near(*a, *b))
+            && self.between.iter().zip(&other.between).all(|(a, b)| {
+                a.core == b.core && near(a.thickness, b.thickness) && near(a.er, b.er)
+            })
+    }
+
     /// All of it, the mask on both sides included.
     pub fn thickness(&self) -> f64 {
         let between: f64 = self.between.iter().map(|sheet| sheet.thickness).sum();
@@ -261,7 +271,7 @@ impl Board {
         let Some(own) = copper.iter().position(|other| *other == layer) else { return [None; 2] };
         let has = |layer: &&Layer| {
             let zones = self.zones.iter().filter(|zone| zone.layer == **layer);
-            { zones }.any(|zone| at.iter().all(|at| zone.has(*at)))
+            { zones }.any(|zone| at.iter().all(|at| zone.has(*at) && !self.bare_at(**layer, *at)))
         };
         [copper[..own].iter().rev().find(has).copied(), copper[own + 1..].iter().find(has).copied()]
     }

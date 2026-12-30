@@ -292,6 +292,43 @@ pub struct Zone {
     pub fill: Vec<Vec<[f64; 2]>>,
 }
 
+/// An area without some kinds of copper.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Keepout {
+    /// The layers it is on; empty for all.
+    pub layers: Vec<Layer>,
+    pub polygon: Vec<[f64; 2]>,
+    /// What may not be there.
+    pub tracks: bool,
+    pub vias: bool,
+    pub planes: bool,
+}
+
+impl Keepout {
+    pub fn on(&self, layer: Layer) -> bool {
+        self.layers.is_empty() || self.layers.contains(&layer)
+    }
+
+    /// How far a line is from it; nothing when any of it is within.
+    pub fn off(&self, from: [f64; 2], to: [f64; 2]) -> f64 {
+        use crate::geometry::{between_lines, inside, sides};
+        if inside(from, &self.polygon) || inside(to, &self.polygon) {
+            return 0.0;
+        }
+        sides(&self.polygon).map(|side| between_lines((from, to), side)).fold(f64::INFINITY, f64::min)
+    }
+
+    /// Whether a track would be in it.
+    pub fn bars_track(&self, line: ([f64; 2], [f64; 2]), width: f64, layer: Layer) -> bool {
+        self.tracks && self.on(layer) && self.off(line.0, line.1) < width / 2.0 - 1e-6
+    }
+
+    /// Whether a via would be, which goes through all layers.
+    pub fn bars_via(&self, at: [f64; 2], size: f64) -> bool {
+        self.vias && self.off(at, at) < size / 2.0 - 1e-6
+    }
+}
+
 /// A net of the board: a name and the pads/tracks/vias/zones that carry it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Net {
@@ -368,6 +405,10 @@ pub struct Board {
     pub vias: Vec<Via>,
     /// The zones, in file order.
     pub zones: Vec<Zone>,
+    /// The areas without copper.
+    pub keepouts: Vec<Keepout>,
+    /// The references of the parts that are not to be fitted.
+    pub unfitted: Vec<String>,
     /// The texts on the silkscreen, but for the parts' references.
     pub texts: Vec<Text>,
     /// The references that are not in their usual place.
@@ -418,8 +459,16 @@ impl Board {
         self.footprints.iter().flat_map(|f| f.pads.iter().map(move |p| (f, p)))
     }
 
+    /// Whether planes are kept off a place.
+    pub fn bare_at(&self, layer: Layer, at: [f64; 2]) -> bool {
+        self.keepouts.iter().any(|area| area.planes && area.on(layer) && crate::geometry::inside(at, &area.polygon))
+    }
+
     /// The zone a layer has at a place, the one on top.
     pub fn plane_at(&self, layer: Layer, at: [f64; 2]) -> Option<&Zone> {
+        if self.bare_at(layer, at) {
+            return None;
+        }
         let there = |zone: &&Zone| zone.layer == layer && crate::geometry::inside(at, &zone.polygon);
         self.zones.iter().filter(there).max_by_key(|zone| zone.priority)
     }
