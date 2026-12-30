@@ -9,6 +9,7 @@ use cw_netlist::Netlist;
 
 use crate::arrange::arrange;
 use crate::elaborate::Elaborator;
+use crate::layout::Layouts;
 use crate::lower::{LowerError, draw, symbol_reference};
 
 /// Which part of the circuit something is.
@@ -38,6 +39,8 @@ pub struct Sheet {
     pub schematic: Schematic,
     /// Its nets, by the names they have in the whole circuit.
     pub netlist: Netlist,
+    /// Whether its parts are where the code puts them.
+    pub put: bool,
 }
 
 /// Draws only the `parts` of a circuit, by their references. A net that goes
@@ -45,13 +48,15 @@ pub struct Sheet {
 /// `whole` has the nets of the whole circuit.
 pub fn draw_section(
     document: &ast::Document,
+    section: &Subsheet,
     parts: &[String],
     whole: &Netlist,
 ) -> Result<Sheet, LowerError> {
-    let circuit = Elaborator::new(document)?;
+    let mut circuit = Elaborator::new(document)?;
+    let layout = Layouts::new(document, &mut circuit).of(Some(section));
     let wanted: BTreeSet<&str> = parts.iter().map(String::as_str).collect();
-    let drawing = draw(&circuit, |part| wanted.contains(part.reference.as_str()));
-    let schematic = arrange(drawing, &circuit.library);
+    let drawing = draw(&circuit, &layout, |part| wanted.contains(part.reference.as_str()));
+    let (schematic, put) = arrange(drawing, &circuit.library);
     let mut netlist = cw_netlist::resolve(&schematic, &circuit.library);
     let names: HashMap<(String, &str), &str> = pins(whole)
         .flat_map(|(net, pins)| pins.into_iter().map(move |pin| (pin, whole.nets[net].name.as_str())))
@@ -62,7 +67,7 @@ pub fn draw_section(
     for (net, name) in netlist.nets.iter_mut().zip(called) {
         net.name = name.unwrap_or_else(|| net.name.clone());
     }
-    Ok(Sheet { schematic, netlist })
+    Ok(Sheet { schematic, netlist, put })
 }
 
 /// The pins of each net, by the reference of their part and their number.

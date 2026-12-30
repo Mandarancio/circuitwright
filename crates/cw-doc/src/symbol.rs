@@ -6,7 +6,7 @@ use cw_kicad::sch::{Fill, Graphic, LibPin, LibSymbol, PinType, Shape};
 use cw_lang::ast::Side;
 
 /// The schematic's grid, 50 mil, which every pin must be on.
-pub(crate) const GRID: f64 = 1.27;
+pub const GRID: f64 = 1.27;
 
 /// A pin to draw: its number, its name and its side of the box.
 pub(crate) type Pin = (String, String, Side);

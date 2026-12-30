@@ -90,10 +90,28 @@ pub fn check(cwd: &Path, project: Option<&Path>) -> Result<Value, CliError> {
         let violations = cw_build::violations(board);
         let broken = violations.len();
         let unrouted = cw_pcb::ratsnest(board).len();
+        let impedances = lowered.routing.impedances.iter().map(|one| {
+            let on = one.on.iter().map(|(layer, width, gap, ohms)| {
+                json!({
+                    "layer": cw_build::edit::layer(*layer),
+                    "width_mm": width,
+                    "gap_mm": gap,
+                    "ohm": (ohms * 10.0).round() / 10.0,
+                })
+            });
+            json!({ "nets": one.nets, "asked_ohm": one.ohms, "on": on.collect::<Vec<_>>() })
+        });
+        let impedances: Vec<Value> = impedances.collect();
         document["board"] = json!({
             "violations": violations,
             "unrouted": unrouted,
             "layers": board.copper().len(),
+            "stackup": board.stackup.as_ref().map(|stackup| match stackup.name.as_str() {
+                "" => "own",
+                name => name,
+            }),
+            "thickness_mm": board.thickness,
+            "impedances": impedances,
             "outline_in_code": board.outline.len() >= 3,
         });
         if broken > 0 {

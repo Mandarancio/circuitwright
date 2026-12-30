@@ -235,6 +235,8 @@ mod tests {
 
     fn pad(number: &str, net: usize, at: [f64; 2]) -> Pad {
         Pad {
+            slot: None,
+            finish: None,
             number: number.into(),
             smd: true,
             shape: PadShape::Roundrect,
@@ -263,6 +265,7 @@ mod tests {
         }
         for (net, pads) in pads_by_net {
             board.footprints.push(Footprint {
+                windows: Vec::new(),
                 library_id: "R".into(),
                 reference: format!("R{net}"),
                 uuid: format!("f{net}"),
@@ -359,6 +362,7 @@ mod tests {
     fn footprint_rotation_is_applied() {
         let mut board = board(vec![]);
         board.footprints.push(Footprint {
+            windows: Vec::new(),
             library_id: "R".into(),
             reference: "R1".into(),
             uuid: "f1".into(),

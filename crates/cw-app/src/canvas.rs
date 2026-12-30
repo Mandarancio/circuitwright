@@ -44,7 +44,7 @@ pub struct Scene<'a> {
 }
 
 /// Where a symbol is on its sheet.
-fn extent(symbol: &cw_core::schematic::SymbolInstance, drawing: &Drawing) -> Bounds {
+pub(crate) fn extent(symbol: &cw_core::schematic::SymbolInstance, drawing: &Drawing) -> Bounds {
     drawing
         .elements()
         .iter()
@@ -72,6 +72,16 @@ pub fn show(
     scene: &Scene,
     nav: &mut Nav,
 ) -> Option<Click<uuid::Uuid>> {
+    draw(ui, rect, scene, nav).0
+}
+
+/// Like [`show`], and also returns what the mouse does there.
+pub fn draw(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    scene: &Scene,
+    nav: &mut Nav,
+) -> (Option<Click<uuid::Uuid>>, egui::Response) {
     let drawing = scene.drawing;
     let response = nav.interact(ui, rect, drawing.bounds());
     let painter = ui.painter().with_clip_rect(rect);
@@ -91,7 +101,7 @@ pub fn show(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     }
-    if clicked.as_ref().is_some_and(|click| click.twice && click.on.is_none()) {
+    if clicked.as_ref().is_some_and(|click| click.twice && click.on.is_none()) && !nav.hands {
         nav.fit();
         ui.ctx().request_repaint();
     }
@@ -233,7 +243,7 @@ pub fn show(
             }
         }
     }
-    clicked
+    (clicked, response)
 }
 
 /// Whether a click on `item` picks something: a part or a net.

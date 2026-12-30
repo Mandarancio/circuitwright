@@ -8,7 +8,9 @@
 //! two never drift apart once saved.
 
 mod arrange;
+pub mod block;
 mod elaborate;
+pub mod impedance;
 pub mod learn;
 pub mod lint;
 pub mod rules;
@@ -16,17 +18,23 @@ pub mod lower;
 pub mod meaning;
 mod models;
 mod package;
+pub mod layout;
 pub mod section;
 pub mod serialize;
 mod symbol;
 pub mod tests;
 mod track;
 
-pub use elaborate::{kind_pins, kinds, pin_called};
+pub use elaborate::{enters_by, kind_pins, kinds, pin_called, symbol_pins};
+pub use block::{Block, Shift, Spot};
+pub use impedance::Impedance;
 pub use lint::lint;
 pub use rules::Rules;
 pub use lower::{lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};
 pub use meaning::{Meanings, Thing};
+pub use track::Hand;
+pub use layout::{Put, Way};
+pub use symbol::GRID;
 pub use section::{Section, Sheet, Subsheet, draw_section};
 pub use serialize::serialize;
 pub use tests::{Outcome, TestResult, all_passed};

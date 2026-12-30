@@ -7,10 +7,13 @@
 //! the file — stackup, silkscreen, keepouts — is ignored; the board model is
 //! the view's contract, not a full KiCad clone.
 
+use std::collections::HashMap;
+
 use cw_kicad::sexpr::{self, Sexp};
 
+use crate::stackup::{STACKUPS, Sheet, Stackup};
 use crate::board::{
-    Board, Footprint, Layer, Model, Net, Pad, PadShape, Segment, Via, Zone,
+    Board, Finish, Footprint, Layer, Model, Net, Pad, PadShape, Segment, Text, Via, Zone,
 };
 
 /// A load failure: the file is not a `.kicad_pcb`, or it cannot be parsed.
@@ -120,11 +123,16 @@ fn parse_board(items: &[Sexp]) -> Board {
             "zone" => {
                 board.zones.extend(parse_zones(fields));
             }
+            "gr_text" => board.texts.extend(parse_text(fields)),
             "gr_line" | "gr_arc" | "gr_rect" | "gr_poly" | "gr_circle" => edges.extend(parse_edge(name, fields)),
             "layers" => {
                 let names = fields[1..].iter().filter_map(as_list).filter_map(|l| l.get(1));
                 board.layers = names.filter_map(as_string).filter_map(Layer::from_name).collect();
                 board.layers.sort();
+            }
+            "setup" => {
+                let stackup = fields.iter().filter_map(as_list).find(|inner| head(inner) == Some("stackup"));
+                board.stackup = stackup.and_then(parse_stackup);
             }
             "general" => {
                 if let Some(thickness) = parse_thickness(fields) {
@@ -237,6 +245,65 @@ fn parse_net(fields: &[Sexp]) -> Option<Net> {
     Some(Net { index, name })
 }
 
+/// What `(setup (stackup …))` says of the copper and what is between it.
+fn parse_stackup(fields: &[Sexp]) -> Option<Stackup> {
+    let mut stackup = Stackup::new(Vec::new(), Vec::new());
+    let mut sheets: Vec<Sheet> = Vec::new();
+    for fields in fields.iter().filter_map(as_list).filter(|inner| head(inner) == Some("layer")) {
+        // A dielectric may be of several sheets, one after `addsublayer`.
+        let mut parts: Vec<HashMap<&str, &Sexp>> = vec![HashMap::new()];
+        for field in &fields[1..] {
+            match field {
+                Sexp::Symbol(word) if word == "addsublayer" => parts.push(HashMap::new()),
+                _ => {
+                    let inner = as_list(field).and_then(|inner| Some((head(inner)?, inner.get(1)?)));
+                    if let (Some((name, value)), Some(part)) = (inner, parts.last_mut()) {
+                        part.insert(name, value);
+                    }
+                }
+            }
+        }
+        let number = |part: &HashMap<&str, &Sexp>, name: &str| part.get(name).and_then(|value| as_number(value));
+        let kind = parts[0].get("type").and_then(|kind| as_string(kind)).unwrap_or_default().to_string();
+        match kind.as_str() {
+            "copper" => {
+                if !stackup.copper.is_empty() {
+                    stackup.between.push(Sheet::joined(&std::mem::take(&mut sheets))?);
+                }
+                stackup.copper.push(number(&parts[0], "thickness")?);
+            }
+            "core" | "prepreg" => {
+                for part in &parts {
+                    let (thickness, er) = (number(part, "thickness")?, number(part, "epsilon_r").unwrap_or(4.5));
+                    sheets.push(Sheet { core: kind == "core", thickness, er: er.max(1.0) });
+                }
+            }
+            "Top Solder Mask" => {
+                let mask = &mut stackup.mask;
+                if let Some(thickness) = number(&parts[0], "thickness") {
+                    (mask.over_copper, mask.over_board) = (thickness, 2.0 * thickness);
+                }
+                mask.er = number(&parts[0], "epsilon_r").unwrap_or(mask.er);
+            }
+            _ => {}
+        }
+    }
+    if stackup.copper.len() < 2 {
+        return None;
+    }
+    // The file does not tell all that is known of a maker's.
+    let alike = |known: &Stackup| {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        known.copper.len() == stackup.copper.len()
+            && known.copper.iter().zip(&stackup.copper).all(|(a, b)| near(*a, *b))
+            && known.between.iter().zip(&stackup.between).all(|(a, b)| {
+                a.core == b.core && near(a.thickness, b.thickness) && near(a.er, b.er)
+            })
+    };
+    let known = STACKUPS.iter().map(|known| known.stackup()).find(alike);
+    Some(known.unwrap_or(stackup))
+}
+
 fn parse_thickness(fields: &[Sexp]) -> Option<f64> {
     for item in fields {
         let Some(inner) = as_list(item) else { continue };
@@ -258,6 +325,7 @@ fn parse_footprint(fields: &[Sexp]) -> Option<Footprint> {
     let mut rotation = 0.0;
     let mut layer = Layer::Fcu;
     let mut pads = Vec::new();
+    let mut windows = Vec::new();
     let mut models = Vec::new();
 
     for item in &fields[1..] {
@@ -291,7 +359,8 @@ fn parse_footprint(fields: &[Sexp]) -> Option<Footprint> {
             "pad" => {
                 if let Some(mut pad) = parse_pad(inner) {
                     pad.footprint = uuid.clone();
-                    pads.push(pad);
+                    let window = pad.layers.is_empty() && pad.drill.is_none() && pad.finish.is_some();
+                    if window { windows.push(pad) } else { pads.push(pad) }
                 }
             }
             _ => {}
@@ -306,8 +375,40 @@ fn parse_footprint(fields: &[Sexp]) -> Option<Footprint> {
         rotation,
         layer,
         pads,
+        windows,
         models,
     })
+}
+
+/// `(gr_text "v1.2" (at 10 5 90) (layer "F.SilkS") …)`, if it is on the
+/// silkscreen.
+fn parse_text(fields: &[Sexp]) -> Option<Text> {
+    let of = |name: &str| fields.iter().filter_map(as_list).find(|inner| head(inner) == Some(name));
+    let layer = match of("layer")?.get(1).and_then(as_string)? {
+        "F.SilkS" => Layer::Fcu,
+        "B.SilkS" => Layer::Bcu,
+        _ => return None,
+    };
+    let at = of("at")?;
+    let number = |index: usize| at.get(index).and_then(as_number);
+    let font = of("effects").and_then(|all| all.iter().filter_map(as_list).find(|i| head(i) == Some("font")));
+    let size = font.and_then(|all| all.iter().filter_map(as_list).find(|i| head(i) == Some("size")));
+    Some(Text {
+        text: fields.get(1).and_then(as_string)?.to_string(),
+        at: [number(1)?, number(2)?],
+        rotation: number(3).unwrap_or(0.0),
+        size: size.and_then(|size| size.get(1).and_then(as_number)).unwrap_or(crate::board::LETTERS),
+        layer,
+    })
+}
+
+/// The sides that `F.Mask` or `*.Paste` is on.
+fn sides(name: &str) -> &'static [Layer] {
+    match name.split('.').next() {
+        Some("F") => &[Layer::Fcu],
+        Some("B") => &[Layer::Bcu],
+        _ => &[Layer::Fcu, Layer::Bcu],
+    }
 }
 
 /// `(pad <number> <smd|thru_hole> <shape> ...)` — one pad of a footprint.
@@ -322,6 +423,8 @@ fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
     let mut rotation = 0.0;
     let mut size = [0.0_f64; 2];
     let mut layers = Vec::new();
+    let mut finish = Finish::default();
+    let mut slot = None;
     let mut drill = None;
     let mut net = 0usize;
 
@@ -357,13 +460,20 @@ fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
                 for item in &inner[1..] {
                     match as_string(item) {
                         Some("*.Cu" | "F&B.Cu") => layers.extend([Layer::Fcu, Layer::Bcu]),
+                        Some(name) if name.ends_with(".Mask") => finish.mask.extend(sides(name)),
+                        Some(name) if name.ends_with(".Paste") => finish.paste.extend(sides(name)),
                         name => layers.extend(name.and_then(Layer::from_name)),
                     }
                 }
             }
             "drill" => {
-                // `(drill <x> <y>)` or `(drill <x>)`.
-                drill = inner.iter().filter_map(as_number).next();
+                // `(drill <x>)` or `(drill oval <x> <y>)`.
+                let sizes: Vec<f64> = inner.iter().filter_map(as_number).collect();
+                drill = sizes.iter().copied().reduce(f64::min);
+                slot = match sizes[..] {
+                    [x, y] if x != y => Some([x, y]),
+                    _ => None,
+                };
             }
             "net" => {
                 net = inner.get(1).and_then(as_number).map(|v| v as usize).unwrap_or(0);
@@ -381,6 +491,9 @@ fn parse_pad(fields: &[Sexp]) -> Option<Pad> {
         size,
         layers,
         drill,
+        slot,
+        // One that names neither is a board of ours of old, or a bare hole.
+        finish: (finish != Finish::default()).then_some(finish),
         net,
         footprint: String::new(),
     })

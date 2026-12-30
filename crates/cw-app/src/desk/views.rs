@@ -17,6 +17,8 @@ use super::keys::Keys;
 use super::modes::Modes;
 use super::shelf::{self, Look};
 use crate::assistant::Assistant;
+use crate::edit::sheet::Shown;
+use crate::edit::{BoardEdit, SheetEdit};
 use crate::layout::View;
 use crate::nav::{Click, Nav};
 use crate::parts::Shelf;
@@ -34,6 +36,8 @@ pub struct AreaState {
     pcb: Nav,
     /// The width, the height and the corners being chosen for the board.
     size: Option<[f64; 3]>,
+    /// The stackup in the fields of its menu, while that is open.
+    stackup: Option<cw_pcb::Stackup>,
     layer: Layer,
     rats: bool,
     heat: bool,
@@ -41,6 +45,8 @@ pub struct AreaState {
     look: Look,
     /// How far the schematic, the PCB and the 3D view follow what is picked.
     follows: [Follow; 3],
+    pub(super) sheet_edit: SheetEdit,
+    pub(super) board_edit: BoardEdit,
 }
 
 /// How much of a sheet is to be seen around a part, in millimetres each way,
@@ -84,12 +90,15 @@ impl Default for AreaState {
             part: None,
             pcb: Nav::default(),
             size: None,
+            stackup: None,
             layer: Layer::Fcu,
             rats: true,
             heat: true,
             viewer: Viewer::default(),
             look: Look::default(),
             follows: Default::default(),
+            sheet_edit: SheetEdit::default(),
+            board_edit: BoardEdit::default(),
         }
     }
 }
@@ -109,6 +118,12 @@ impl AreaState {
 
 #[cfg(test)]
 impl AreaState {
+    /// Where a place of the sheet or of the board is on the screen.
+    pub fn on_screen(&self, view: View, at: [f64; 2]) -> egui::Pos2 {
+        let nav = if view == View::Pcb { &self.pcb } else { &self.schematic };
+        nav.to_screen(nav.seen.unwrap(), at)
+    }
+
     /// The middle and the scale of the schematic and of the PCB, and the
     /// camera's target.
     pub fn looks(&self) -> [[f64; 3]; 3] {
@@ -172,11 +187,14 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             }
         }
         View::Schematic => {
+            edit_toggle(ui, &mut state.sheet_edit.on, workbench.schematic.is_some() && workbench.document.is_some());
             part_menu(ui, state, workbench);
             heat_toggle(ui, state, workbench);
             fit_button(ui, view, state);
         }
         View::Pcb => {
+            let of_code = workbench.pcb.file.is_none() && workbench.document.is_some();
+            edit_toggle(ui, &mut state.board_edit.on, of_code && workbench.pcb.board.is_some());
             let layers = match &workbench.pcb.board {
                 Some(board) => board.copper(),
                 None => Layer::stack(2),
@@ -192,6 +210,7 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             }
             if workbench.pcb.file.is_none() && workbench.document.is_some() {
                 shape_menu(ui, state, workbench);
+                stackup_menu(ui, state, workbench);
                 let unwritten = workbench.pcb.board.as_ref().and_then(cw_build::shape::unwritten);
                 if let Some(change) = unwritten
                     && ui
@@ -331,6 +350,86 @@ fn shape_menu(ui: &mut Ui, state: &mut AreaState, workbench: &mut Workbench) {
     }
 }
 
+/// Chooses what the board is made of, a maker's stackup or one of its own,
+/// and tells the widths that follow from it.
+fn stackup_menu(ui: &mut Ui, state: &mut AreaState, workbench: &mut Workbench) {
+    let Some(board) = &workbench.pcb.board else { return };
+    let said = board.stackup.is_some();
+    let now = board.stack();
+    let copper = board.copper();
+    let mut chosen = None;
+    let menu = ui.menu_button("Stackup", |ui| {
+        ui.set_min_width(260.0);
+        let title = |name: &str| cw_pcb::stackup::known(name).map(|known| known.title);
+        ui.weak(match &now {
+            Some(now) if !said => format!("The code says none. Usual is {}", now.name),
+            Some(now) => title(&now.name).unwrap_or("One of its own").to_string(),
+            None => "The code says none".into(),
+        });
+        for layers in [2, 4, 6] {
+            ui.menu_button(format!("{layers} layers"), |ui| {
+                for known in cw_pcb::STACKUPS.iter().filter(|known| known.layers() == layers) {
+                    let on = said && now.as_ref().is_some_and(|now| now.name == known.name);
+                    if ui.selectable_label(on, known.title).on_hover_text(known.name).clicked() {
+                        chosen = Some(known.stackup());
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if let Some(now) = &now {
+            ui.separator();
+            let own = state.stackup.get_or_insert_with(|| now.clone());
+            sheets(ui, own, &copper);
+            let other = own.copper != now.copper || own.between != now.between;
+            let hint = "Write these sheets into the code";
+            if ui.add_enabled(other, egui::Button::new("Use these")).on_hover_text(hint).clicked() {
+                chosen = Some(cw_pcb::Stackup { name: String::new(), ..own.clone() });
+                ui.close();
+            }
+        }
+        if !workbench.impedances.is_empty() {
+            ui.separator();
+        }
+        for one in &workbench.impedances {
+            let Some((layer, width, gap, _)) = one.on.first() else { continue };
+            let gap = gap.map_or(String::new(), |gap| format!(", {gap:.3} mm apart"));
+            let on = cw_build::edit::layer(*layer);
+            ui.label(format!("{}: {} ohm", one.nets.join(", "), one.ohms));
+            ui.weak(format!("{width:.3} mm wide{gap} on {on}"));
+        }
+    });
+    menu.response.on_hover_text("What the board is made of, which gives the widths for an impedance");
+    if menu.inner.is_none() {
+        state.stackup = None;
+    }
+    if let Some(stackup) = chosen {
+        workbench.edit_code(|code| code.stackup(&stackup));
+    }
+}
+
+/// The sheets of a stackup, with fields for their thicknesses.
+fn sheets(ui: &mut Ui, stackup: &mut cw_pcb::Stackup, copper: &[Layer]) {
+    egui::Grid::new("sheets").num_columns(3).show(ui, |ui| {
+        for index in 0..stackup.copper.len() {
+            ui.label(copper.get(index).map_or(String::new(), |layer| layer.name().to_string()));
+            let mut thickness = stackup.copper[index] * 1e3;
+            let field = egui::DragValue::new(&mut thickness).range(5.0..=210.0).speed(0.5).max_decimals(1);
+            if ui.add(field.suffix(" um")).changed() {
+                stackup.copper[index] = thickness / 1e3;
+            }
+            ui.end_row();
+            let Some(sheet) = stackup.between.get_mut(index) else { continue };
+            ui.weak(if sheet.core { "core" } else { "prepreg" });
+            let field = egui::DragValue::new(&mut sheet.thickness).range(0.02..=3.2).speed(0.005).max_decimals(4);
+            ui.add(field.suffix(" mm"));
+            let field = egui::DragValue::new(&mut sheet.er).range(1.0..=15.0).speed(0.01).max_decimals(2);
+            ui.add(field.prefix("er ")).on_hover_text("The dielectric constant");
+            ui.end_row();
+        }
+    });
+}
+
 /// Chooses what of the circuit the sheet shows: all of it, what a file
 /// places, or a circuit in use.
 fn part_menu(ui: &mut Ui, state: &mut AreaState, workbench: &Workbench) {
@@ -370,6 +469,14 @@ fn part_menu(ui: &mut Ui, state: &mut AreaState, workbench: &Workbench) {
         state.part = part;
         state.schematic.fit();
     }
+}
+
+/// Turns the tools for changing a drawing on and off.
+fn edit_toggle(ui: &mut Ui, on: &mut bool, can: bool) {
+    ui.add_enabled_ui(can, |ui| {
+        ui.toggle_value(on, "Edit")
+            .on_hover_text("Change this with the mouse. Every change is written into the code")
+    });
 }
 
 fn fit_button(ui: &mut Ui, view: View, state: &mut AreaState) {
@@ -497,8 +604,12 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
         empty(ui, rect, "An empty circuit", "Add a part in the code, such as  R1 = res \"10k\"");
         return;
     }
+    let editing = state.sheet_edit.on && workbench.document.is_some();
+    state.schematic.hands = editing;
+    // What is changed by hand is not to move away from it.
+    let follow = *follow && !editing;
     let (aim, parts) = workbench.aim();
-    let sent = state.follows[0].sets_out(ui, aim) && *follow;
+    let sent = state.follows[0].sets_out(ui, aim) && follow;
     // Parts that are no longer there are on no sheet.
     if sent && !canvas::place(schematic, drawing, parts).is_empty() {
         let part = sheet_with(&workbench.sections, state.part.as_ref(), parts);
@@ -508,7 +619,16 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
         }
     }
     if let Some(sheet) = state.part.clone().and_then(|part| workbench.sheet(&part)) {
-        if *follow {
+        let rect = match editing {
+            true => {
+                let shown = Shown { part: state.part.as_ref(), sheet: Some(&sheet) };
+                state.sheet_edit.controls(ui, rect, shown, workbench)
+            }
+            false => rect,
+        };
+        // The bar may have changed it.
+        let sheet = state.part.as_ref().and_then(|part| workbench.sheet(part)).unwrap_or(sheet);
+        if follow {
             let place = canvas::place(&sheet.schematic, &sheet.drawing, workbench.aim().1);
             state.schematic.follow(ui, rect, (place, sheet.drawing.bounds()), sent, room);
         }
@@ -517,9 +637,13 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
             drawing: &sheet.drawing,
             thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
             lit: &workbench.lit_on(&sheet),
-            clickable: true,
+            clickable: !editing,
         };
-        if let Some(Click { on, twice }) = canvas::show(ui, rect, &scene, &mut state.schematic) {
+        let (clicked, response) = canvas::draw(ui, rect, &scene, &mut state.schematic);
+        if editing {
+            let shown = Shown { part: state.part.as_ref(), sheet: Some(&sheet) };
+            state.sheet_edit.act(ui, rect, &response, &state.schematic, shown, workbench);
+        } else if let Some(Click { on, twice }) = clicked {
             match on.and_then(|uuid| sheet.net_of(&uuid)) {
                 Some(net) => workbench.select_net(net),
                 None => {
@@ -534,8 +658,13 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
         }
         return;
     }
+    let whole = Shown { part: None, sheet: None };
+    let rect = match editing {
+        true => state.sheet_edit.controls(ui, rect, whole, workbench),
+        false => rect,
+    };
     let (Some(schematic), Some(drawing)) = (&workbench.schematic, &workbench.drawing) else { return };
-    if *follow {
+    if follow {
         let place = canvas::place(schematic, drawing, workbench.aim().1);
         state.schematic.follow(ui, rect, (place, drawing.bounds()), sent, room);
     }
@@ -544,10 +673,12 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
         drawing,
         thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
         lit: workbench.lit(),
-        clickable: true,
+        clickable: !editing,
     };
-    let clicked = canvas::show(ui, rect, &scene, &mut state.schematic);
-    if let Some(Click { on, twice }) = clicked {
+    let (clicked, response) = canvas::draw(ui, rect, &scene, &mut state.schematic);
+    if editing {
+        state.sheet_edit.act(ui, rect, &response, &state.schematic, whole, workbench);
+    } else if let Some(Click { on, twice }) = clicked {
         match on.and_then(|uuid| workbench.net_of(&uuid)) {
             Some(net) => workbench.select_net(net),
             None => {
@@ -577,6 +708,13 @@ fn pick(workbench: &mut Workbench, click: Click<String>, commands: &mut Vec<Comm
 fn board(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Context) {
     let Context { workbench, commands, follow, zoom, .. } = context;
     let room = zoom.then_some(BOARD_ROOM);
+    let editing = state.board_edit.on && workbench.pcb.file.is_none() && workbench.document.is_some();
+    state.pcb.hands = editing;
+    let follow = *follow && !editing;
+    let rect = match editing {
+        true => state.board_edit.controls(ui, rect, state.layer, workbench),
+        false => rect,
+    };
     let Some(board) = &workbench.pcb.board else {
         ui.painter().rect_filled(rect, 0.0, theme::CANVAS);
         match &workbench.pcb.load_error {
@@ -590,8 +728,17 @@ fn board(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Context) 
         }
         return;
     };
+    // While something is dragged, the board is drawn as it will be.
+    let moved = editing
+        .then(|| {
+            let pointer = ui.input(|input| input.pointer.latest_pos())?;
+            let to = state.pcb.to_document(rect, pointer);
+            state.board_edit.preview(workbench, Some([to.x.0, to.y.0]))
+        })
+        .flatten();
+    let board = moved.as_ref().unwrap_or(board);
     let scene = pcb::Scene {
-        clickable: true,
+        clickable: !editing,
         board,
         layer: state.layer,
         rats: if state.rats { &workbench.pcb.rats } else { &[] },
@@ -601,11 +748,15 @@ fn board(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Context) 
     };
     let (aim, parts) = workbench.aim();
     let sent = state.follows[1].sets_out(ui, aim);
-    if *follow {
+    if follow {
         let places = (pcb::place(board, parts), pcb::extent(&scene));
         state.pcb.follow(ui, rect, places, sent, room);
     }
-    if let Some(click) = pcb::show(ui, rect, &scene, &mut state.pcb) {
+    let (clicked, response) = pcb::draw(ui, rect, &scene, &mut state.pcb);
+    if editing {
+        let AreaState { board_edit, pcb, layer, .. } = state;
+        board_edit.act(ui, rect, &response, pcb, layer, workbench);
+    } else if let Some(click) = clicked {
         state.follows[1].clicked(ui);
         pick(workbench, click, commands);
     }

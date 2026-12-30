@@ -9,7 +9,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::AtomicBool;
 
 use super::tune::Room;
-use super::{Ahead, Open, Order, Others, Pair, Plan, Router, Rules, STEPS, TURNS, Task, VIA_COST};
+use super::{Ahead, Open, Others, Pair, Plan, Router, Rules, STEPS, TURNS, Task, VIA_COST};
 use crate::board::{Board, Layer, Pad, Segment, Via};
 use crate::drc::pad_on;
 use crate::geometry::between_lines;
@@ -48,6 +48,8 @@ pub(super) struct Link {
 /// Two pads next to each other, one of each net.
 struct Ends<'a> {
     pads: [(&'a Pad, Point); 2],
+    /// The parts that these are on, by number.
+    parts: [usize; 2],
 }
 
 impl Ends<'_> {
@@ -155,16 +157,27 @@ pub(super) fn route(
 ) -> Option<Lane> {
     let before = board.clone();
     let ends = ends(&before, pair.nets);
-    let count = |net: usize| before.pads().filter(|(_, pad)| pad.net == net).count();
-    let mut lane = Lane { links: Vec::new(), whole: ends.len() == count(pair.nets[0]) };
-    lane.whole &= count(pair.nets[0]) == count(pair.nets[1]);
+    // A pad without a partner is a short join, if its part has others.
+    let known = |part: usize| ends.iter().any(|ends| ends.parts.contains(&part));
+    let mut parts = before.footprints.iter().enumerate();
+    let whole = parts.all(|(part, footprint)| {
+        known(part) || footprint.pads.iter().all(|pad| !pair.nets.contains(&pad.net))
+    });
+    let mut lane = Lane { links: Vec::new(), whole };
 
-    // The nearest first, until all hang together.
+    // The nearest first, until all hang together. What is on one part counts
+    // as joined, and is left to single tracks: side by side the two would go
+    // around the part, and a USB-C connector has them twice, in turns.
     let mut group: Vec<usize> = (0..ends.len()).collect();
     let mut ways: Vec<(f64, usize, usize)> = Vec::new();
     for i in 0..ends.len() {
         for j in 0..i {
             let (a, b) = (ends[i].middle(), ends[j].middle());
+            if ends[i].parts == ends[j].parts {
+                let (old, new) = (group[i], group[j]);
+                group.iter_mut().filter(|group| **group == old).for_each(|group| *group = new);
+                continue;
+            }
             ways.push(((a[0] - b[0]).hypot(a[1] - b[1]), j, i));
         }
     }
@@ -194,9 +207,13 @@ pub(super) fn route(
 /// The pads of the two nets, each with the nearest of the other, where that
 /// is near enough.
 fn ends(board: &Board, nets: [usize; 2]) -> Vec<Ends<'_>> {
-    let of = |net: usize| -> Vec<(&Pad, Point)> {
-        let pads = board.pads().filter(|(_, pad)| pad.net == net);
-        pads.map(|(footprint, pad)| (pad, footprint.pad_centre(pad))).collect()
+    let of = |net: usize| -> Vec<(&Pad, Point, usize)> {
+        let parts = board.footprints.iter().enumerate();
+        let pads = parts.flat_map(|(part, footprint)| {
+            let pads = footprint.pads.iter().filter(move |pad| pad.net == net);
+            pads.map(move |pad| (pad, footprint.pad_centre(pad), part))
+        });
+        pads.collect()
     };
     let (first, mut second) = (of(nets[0]), of(nets[1]));
     let mut ends = Vec::new();
@@ -205,7 +222,8 @@ fn ends(board: &Board, nets: [usize; 2]) -> Vec<Ends<'_>> {
         let nearest = (0..second.len())
             .min_by(|a, b| off(pad.1, second[*a].1).total_cmp(&off(pad.1, second[*b].1)));
         if let Some(nearest) = nearest.filter(|near| off(pad.1, second[*near].1) <= FARTHEST) {
-            ends.push(Ends { pads: [pad, second.remove(nearest)] });
+            let other = second.remove(nearest);
+            ends.push(Ends { pads: [(pad.0, pad.1), (other.0, other.1)], parts: [pad.2, other.2] });
         }
     }
     ends
@@ -248,7 +266,7 @@ fn connect(
     merged.vias.iter_mut().for_each(|via| one(&mut via.net));
     let wide = Rules { via_size: 2.0 * via + rules.via_size, ..rules.clone() };
     let wide = Plan { rules: wide, ..Plan::default() };
-    let order = Order { net: pair.nets[0], width };
+    let order = pair.order(pair.nets[0], width);
     let mut router = Router::new(&merged, &[order], &wide, pitch, false, depth)?;
     router.nets[0].narrow = router.nets[0].wide;
 

@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use cw_kicad::sch::LibSymbol;
 
+use crate::layout::{Put, Way};
 use crate::symbol::GRID;
 use router::Router;
 
@@ -37,6 +38,8 @@ pub(crate) struct Drawing {
     /// Has nothing but the symbols, in the order the nets count them.
     pub schematic: Schematic,
     pub nets: Vec<Net>,
+    /// The symbols that the code puts somewhere.
+    pub puts: Vec<(usize, Put)>,
 }
 
 /// What is to be one net on the sheet.
@@ -53,6 +56,8 @@ pub(crate) struct Net {
     /// Whether it feeds parts, though the code has no supply for it: the
     /// output of a regulator. It is drawn as one.
     pub feeds: bool,
+    /// How the code wants it drawn.
+    pub way: Way,
 }
 
 /// Some cells, up to and with the last.
@@ -211,7 +216,7 @@ fn slant(low: bool, way: Cell) -> i32 {
 }
 
 /// All of a circuit that its layout depends on.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Shape {
     parts: Vec<Part>,
     nets: Vec<Net>,
@@ -245,6 +250,11 @@ impl Shape {
 struct Sheet {
     symbols: Vec<Placement>,
     items: Vec<Item>,
+    /// The pose and the cell of each part, and the block it is in.
+    placed: Vec<(usize, Cell)>,
+    block: Vec<usize>,
+    /// The top left of all that is drawn.
+    corner: Cell,
 }
 
 thread_local! {
@@ -256,23 +266,88 @@ thread_local! {
 /// How many are kept: the whole circuit, and the parts of it that are shown.
 const KEPT: usize = 8;
 
-/// Lays a circuit out and joins its nets.
-pub(crate) fn arrange(drawing: Drawing, library: &[LibSymbol]) -> Schematic {
-    let Drawing { mut schematic, nets } = drawing;
-    let parts = parts(&schematic, library);
-    let shape = Shape::new(parts, nets);
-    let known = LAST.with_borrow(|last| {
-        last.iter().find(|last| last.0 == shape).map(|last| last.1.clone())
-    });
-    if let Some(sheet) = known {
+/// Lays a circuit out and joins its nets. Also returns whether the parts are
+/// where the code puts them, which they are not when that would short nets.
+pub(crate) fn arrange(drawing: Drawing, library: &[LibSymbol]) -> (Schematic, bool) {
+    let Drawing { mut schematic, mut nets, puts } = drawing;
+    let ways: Vec<Way> = nets.iter_mut().map(|net| std::mem::take(&mut net.way)).collect();
+    let plain = Shape::new(parts(&schematic, library), nets);
+    // As if nobody had put anything anywhere, for the rest to stay where it
+    // is when something is moved.
+    let sheet = usual(&plain, &schematic, library);
+    if puts.is_empty() && ways.iter().all(|way| *way == Way::Usual) {
         sheet.put(&mut schematic);
-        return schematic;
+        return (schematic, true);
+    }
+    let mut shape = plain;
+    for (net, way) in shape.nets.iter_mut().zip(ways) {
+        net.way = way;
     }
     let wanted = stated(&shape, &schematic);
+    let mut placed = sheet.placed.clone();
+    for (index, put) in &puts {
+        let Some(Item::Symbol(symbol)) = schematic.items.get(*index) else { continue };
+        let mirror = put.mirrored.then_some(Mirror::Y);
+        let at = Placement { rotation: Degrees(f64::from(put.turns) * 90.0), mirror, ..symbol.at };
+        let pose = part(&SymbolInstance { at, ..symbol.clone() }, library).poses.swap_remove(0);
+        shape.parts[*index].poses.push(pose);
+        placed[*index] = (shape.parts[*index].poses.len() - 1, put.at);
+    }
+    let fixed: BTreeSet<usize> = puts.iter().map(|put| put.0).collect();
+    make_room(&shape, &fixed, &mut placed);
+    let own = draw(&shape, placed, sheet.block.clone());
+    let mut drawn_so = schematic.clone();
+    own.put(&mut drawn_so);
+    if drawn(&drawn_so, library) == wanted {
+        return (drawn_so, true);
+    }
+    sheet.put(&mut schematic);
+    (schematic, false)
+}
+
+/// Moves the parts that nobody has put anywhere off those that someone has.
+fn make_room(shape: &Shape, fixed: &BTreeSet<usize>, placed: &mut [(usize, Cell)]) {
+    let areas = |index: usize, (pose, at): (usize, Cell)| {
+        let pose = &shape.parts[index].poses[pose];
+        let pins = pose.pins.iter().map(|pin| Area::new(pin.0, pin.0));
+        let all = pose.bodies.iter().chain(&pose.text).copied().chain(pins);
+        all.map(|area| area.at(at)).collect::<Vec<_>>()
+    };
+    let mut taken: Vec<Area> = fixed.iter().flat_map(|index| areas(*index, placed[*index])).collect();
+    let free = |own: &[Area], taken: &[Area]| own.iter().all(|a| !taken.iter().any(|b| a.meets(b)));
+    let others = || (0..shape.parts.len()).filter(|i| !fixed.contains(i) && shape.parts[*i].sign.is_none());
+    let (stay, go): (Vec<usize>, Vec<usize>) =
+        others().partition(|index| free(&areas(*index, placed[*index]), &taken));
+    taken.extend(stay.iter().flat_map(|index| areas(*index, placed[*index])));
+    for index in go {
+        let (pose, at) = placed[index];
+        // Around where it was, ever farther out.
+        let rings = (2..200).step_by(2).flat_map(|far| {
+            (-far..=far).step_by(2).flat_map(move |along| {
+                [(along, far), (along, -far), (far, along), (-far, along)]
+            })
+        });
+        let mut spots = rings.map(|by| add(at, by));
+        if let Some(spot) = spots.find(|spot| free(&areas(index, (pose, *spot)), &taken)) {
+            placed[index].1 = spot;
+        }
+        taken.extend(areas(index, placed[index]));
+    }
+}
+
+/// The sheet of a circuit whose parts nobody has put anywhere.
+fn usual(shape: &Shape, schematic: &Schematic, library: &[LibSymbol]) -> Sheet {
+    let known = LAST.with_borrow(|last| {
+        last.iter().find(|last| last.0 == *shape).map(|last| last.1.clone())
+    });
+    if let Some(sheet) = known {
+        return sheet;
+    }
+    let wanted = stated(shape, schematic);
     let mut sheet = Sheet::default();
     // More room between the parts, should the sheet not say what it is to.
     for spread in 1..=3 {
-        sheet = lay_out(&shape, spread);
+        sheet = lay_out(shape, spread);
         let mut drawn_so = schematic.clone();
         sheet.clone().put(&mut drawn_so);
         if drawn(&drawn_so, library) == wanted {
@@ -280,11 +355,10 @@ pub(crate) fn arrange(drawing: Drawing, library: &[LibSymbol]) -> Schematic {
         }
     }
     LAST.with_borrow_mut(|last| {
-        last.insert(0, (shape, sheet.clone()));
+        last.insert(0, (shape.clone(), sheet.clone()));
         last.truncate(KEPT);
     });
-    sheet.put(&mut schematic);
-    schematic
+    sheet
 }
 
 impl Sheet {
@@ -359,7 +433,7 @@ fn part(symbol: &SymbolInstance, library: &[LibSymbol]) -> Part {
         let text = beside(&bodies, &pins, &fields);
         Pose { at, pins, bodies, text }
     };
-    let usual = pose(base, None);
+    let usual = pose(base, symbol.at.mirror);
     let ends = match usual.pins.as_slice() {
         [a, b] => Some((a.1, b.1)),
         _ => None,
@@ -504,10 +578,17 @@ const RAIL: i32 = 16;
 /// A wire crossing more others than this is not drawn.
 const CROSSINGS: usize = 2;
 
-/// Places the parts and joins their nets.
+/// Places the parts and joins their nets, at the top left of the sheet.
 fn lay_out(shape: &Shape, spread: i32) -> Sheet {
-    let Shape { parts, nets, signs } = shape;
     let (placed, block) = place::place(shape, spread);
+    let mut sheet = draw(shape, placed, block);
+    sheet.move_to_margin();
+    sheet
+}
+
+/// Joins the nets of parts that are placed.
+fn draw(shape: &Shape, placed: Vec<(usize, Cell)>, block: Vec<usize>) -> Sheet {
+    let Shape { parts, nets, signs } = shape;
     let ends: Vec<Vec<End>> = nets
         .iter()
         .map(|net| {
@@ -552,7 +633,7 @@ fn lay_out(shape: &Shape, spread: i32) -> Sheet {
     // What could be a wire, the shortest first: they have the least choice.
     let mut jobs: Vec<(i32, usize, usize, usize)> = Vec::new();
     for (net, ends) in ends.iter().enumerate() {
-        jobs.extend(links(signs[net].is_some(), ends, &block).map(|(d, a, b)| (d, net, a, b)));
+        jobs.extend(links(signs[net].is_some(), nets[net].way, ends, &block).map(|(d, a, b)| (d, net, a, b)));
     }
     jobs.sort_unstable();
     let mut pieces: Vec<Pieces> = ends.iter().map(|ends| Pieces::new(ends)).collect();
@@ -574,7 +655,8 @@ fn lay_out(shape: &Shape, spread: i32) -> Sheet {
             continue;
         }
         let supply = signs[net].is_some();
-        if let Some(path) = sheet.wire(ends[net][a].at, ends[net][b].at, net, supply) {
+        let far = nets[net].way == Way::Wires;
+        if let Some(path) = sheet.wire(ends[net][a].at, ends[net][b].at, net, supply, far) {
             pieces[net].join(a, b, path);
         }
     }
@@ -602,20 +684,19 @@ fn lay_out(shape: &Shape, spread: i32) -> Sheet {
     let Pen { router, mut items, .. } = sheet;
     let dots = router.junctions().into_iter();
     items.extend(dots.map(|at| Item::Junction(Junction::new(point(at)))));
-    let mut sheet = Sheet { symbols, items };
-    sheet.move_to_margin(&router);
-    sheet
+    Sheet { symbols, items, placed, corner: router.corner(), block }
 }
 
 impl Sheet {
     /// Moves everything to the top left, but for a margin.
-    fn move_to_margin(&mut self, router: &Router) {
+    fn move_to_margin(&mut self) {
         const MARGIN: i32 = 10;
-        let corner = router.corner();
+        let corner = self.corner;
         let by = (MARGIN - corner.0, MARGIN - corner.1);
         let cell = |v: f64| (v / GRID).round() as i32;
         let shift = |at: &mut Point| *at = point(add((cell(at.x.0), cell(at.y.0)), by));
         self.symbols.iter_mut().for_each(|at| shift(&mut at.position));
+        self.placed.iter_mut().for_each(|part| part.1 = add(part.1, by));
         for item in &mut self.items {
             match item {
                 Item::Wire(wire) => wire.points.iter_mut().for_each(shift),
@@ -631,12 +712,16 @@ impl Sheet {
 /// are.
 fn links<'a>(
     supply: bool,
+    way: Way,
     ends: &'a [End],
     block: &'a [usize],
 ) -> impl Iterator<Item = (i32, usize, usize)> + 'a {
     let together = |a: &End, b: &End| block[a.part] == block[b.part];
     let mut links = Vec::new();
-    if supply {
+    if way == Way::Tags || ends.is_empty() {
+        return links.into_iter();
+    }
+    if supply && way != Way::Wires {
         for (a, one) in ends.iter().enumerate() {
             for (b, other) in ends.iter().enumerate().skip(a + 1) {
                 let far = distance(one.at, other.at);
@@ -659,7 +744,7 @@ fn links<'a>(
         while let Some(at) = (0..out.len()).min_by_key(|at| near[out[*at]].0) {
             let next = out.swap_remove(at);
             let (length, from) = near[next];
-            if length <= WITHIN {
+            if length <= WITHIN || way == Way::Wires {
                 links.push((length, from, next));
             }
             for other in &out {
@@ -707,11 +792,12 @@ struct Pen<'a> {
 
 impl Pen<'_> {
     /// Draws a wire, if there is a good way for it. Returns its cells.
-    fn wire(&mut self, from: Cell, to: Cell, net: usize, straight: bool) -> Option<Vec<Cell>> {
+    fn wire(&mut self, from: Cell, to: Cell, net: usize, straight: bool, far: bool) -> Option<Vec<Cell>> {
+        let any = far;
         let far = distance(from, to);
         let (most, crossings) = if straight { (far + 2, 0) } else { (2 * far + 16, CROSSINGS) };
         let path = self.router.route(from, to, net)?;
-        if path.len() as i32 - 1 > most || self.router.crossings(&path, net) > crossings {
+        if !any && (path.len() as i32 - 1 > most || self.router.crossings(&path, net) > crossings) {
             return None;
         }
         self.router.keep(&path, net);

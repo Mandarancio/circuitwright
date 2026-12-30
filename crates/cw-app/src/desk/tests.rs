@@ -2,6 +2,7 @@ use super::*;
 use egui::{Event, Modifiers, PointerButton};
 use std::path::PathBuf;
 
+mod by_hand;
 const CODE: &str = "VCC = rail(\"VCC\", 5V)
 GND = gnd()
 R1 = res \"10k\" ref=R1
@@ -283,6 +284,19 @@ fn a_case_is_chosen_for_the_board() {
     assert!(workbench.dirty());
     let (min, max) = cw_pcb::body(workbench.pcb.board.as_ref().unwrap()).unwrap();
     assert_eq!([max[0] - min[0], max[1] - min[1]], [68.0, 86.5]);
+}
+
+#[test]
+fn a_stackup_is_chosen_for_the_board() {
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Pcb);
+    window.frame(vec![]);
+    window.click("Stackup");
+    window.click("4 layers");
+    window.click(cw_pcb::stackup::known("jlc04161h_7628").unwrap().title);
+    let workbench = &window.desk.workbench;
+    assert!(workbench.buffer.contains("    stackup jlc04161h_7628\n"), "{}", workbench.buffer);
+    assert_eq!(workbench.pcb.board.as_ref().unwrap().copper().len(), 4);
 }
 
 #[test]

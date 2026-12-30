@@ -25,7 +25,7 @@ fn main() {
     };
     write("whole", &lowered.schematic, &lowered.library);
     for (index, section) in lowered.sections.iter().enumerate() {
-        let sheet = cw_doc::draw_section(&project.document, &section.parts, &lowered.netlist)
+        let sheet = cw_doc::draw_section(&project.document, &section.part, &section.parts, &lowered.netlist)
             .unwrap_or_else(|e| panic!("{e}"));
         write(&format!("part-{index}"), &sheet.schematic, &lowered.library);
     }

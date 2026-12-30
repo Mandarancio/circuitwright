@@ -433,6 +433,8 @@ mod tests {
             let along = (index % side) as f64 * pitch - (side - 1) as f64 * pitch / 2.0;
             let at = rotated([-across / 2.0, along], (index / side) as f64 * 90.0 + angle);
             footprint.pads.push(crate::Pad {
+                slot: None,
+                finish: None,
                 number: (index + 1).to_string(),
                 smd: true,
                 shape: crate::PadShape::Rect,

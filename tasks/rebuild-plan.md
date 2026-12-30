@@ -366,10 +366,15 @@ What comes after R13, in no fixed order.
     - [x] Learn rules from the data sheet of a part in the catalogue, fetched by itself
     - [x] Tools for the assistant: the web, data sheets, rules, parts, prices, simulation; its reasoning to unfold
     - [ ] Try a small local LLM with a tight prompt and JSON output, before any fine-tuning
-- [ ] Hybrid routing: draw a trace by hand and the tool generates the code
-- [ ] Controlled impedance
-    - [ ] Stackup editor with real fab stackups, such as JLC's standard ones
-    - [ ] One-line impedance rules per net, such as 90 ohm differential for USB
-    - [ ] Autorouter respects the calculated width and spacing
+- [x] Hybrid routing: draw a trace by hand and the tool generates the code
+- [x] Edit mode of the PCB and the schematic view, which writes the code
+    - [x] Take a pin off its net in the schematic
+    - [ ] Draw a pair over several layers
+- [x] Controlled impedance
+    - [x] Stackup editor with real fab stackups, such as JLC's standard ones
+    - [x] One-line impedance rules per net, such as 90 ohm differential for USB
+    - [x] Autorouter respects the calculated width and spacing
+- [x] A circuit laid out once and placed as a whole, as often as it is used
+- [x] A video that shows a project from the first line to the Gerbers
 - [x] Check the autorouter is not hardwired to 4 layers, so 6 can come later:
   `layers 6` works; `layers auto` still stops at 4

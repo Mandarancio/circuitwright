@@ -1,7 +1,6 @@
 # The `.ecl` language
 
-An `.ecl` file says which parts there are and what is connected. The schematic,
-the board and the simulation follow from it.
+An `.ecl` file says which parts there are and what is connected. The rest follows.
 
 ```ecl
 VCC = 5V
@@ -25,8 +24,8 @@ R5 = resistor 10k pkg=0402      # further properties are name=value
 ```
 
 The kinds are `resistor`, `capacitor`, `inductor`, `led`, `diode`,
-`schottky`, `npn`, `connector` and `resistor_pack`; short forms such as `res`, `cap` and `ind` work
-too. `connector 4` has four pins; without a number it has two.
+`schottky`, `npn`, `connector` and `resistor_pack`, or `res`, `cap` and `ind`.
+`connector 4` has four pins; without a number it has two.
 
 Values are written as engineers write them: `10k`, `4k7`, `2R2`, `1M`, `100nF`,
 `10µH`, `1e-6`, `5%`. A capital `M` is mega and a small `m` is milli.
@@ -46,8 +45,8 @@ VCC -- (U1.VCC, U1.RST, U2.8)
 ```
 
 It has the pins, the drawing and the usual footprint of the library. A pin with
-several names, `TXD0/IO1`, goes by any of them. The libraries must be installed;
-those in the project's folder `library/` and the user's own are found too.
+several names, `TXD0/IO1`, goes by any of them. The project's folder `library/`
+and the user's own libraries are searched too.
 
 ## Your own parts
 
@@ -67,10 +66,9 @@ VCC -- (U1.VCC, U1.RESET)
 ```
 
 Each pin has its number and, if you like, a name. The sides are where the pins
-are on the symbol. `pins 1 OUT, 2 IN, …` leaves that open: the pins then go down
-the left and up the right, as on a chip. A name with other characters than
+are on the symbol; `pins 1 OUT, 2 IN, …` leaves that open. A name with other characters than
 letters, digits and `_` goes in quotes, `3 "IN+"`, and its pin is used by number.
-Pins of the same name are reached together: `U1.GND` is all of them.
+`U1.GND` is all pins of that name.
 
 In place of its pins a part can name a library's symbol:
 
@@ -81,8 +79,7 @@ part timer {
 }
 ```
 
-A `footprint` is one of KiCad's libraries, which must be installed. Without one
-the board shows simple pads. A single part may have another, as in
+Without a `footprint` the board shows simple pads. A single part may have another:
 `U1 = ne555 pkg="Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"`.
 
 The built-in kinds have a usual package: 0805 for resistors, capacitors,
@@ -102,10 +99,9 @@ What looks like a mistake is a warning with the name of its rule:
 - `usb-esd`: USB data at a connector without ESD protection
 - `crystal-load`: a crystal without a capacitor to ground on each side
 
-If it is meant, say so on the part's line or on one of its own above:
+If it is meant, say so on the part's line or above it:
 `U6 = converter   # allow: unconnected  open is on`. Nets are known by names such
-as `SDA`; for another, `interface i2c data, clock` says it. `docs/rules.md` tells
-how a project adds rules.
+as `SDA`; for another, `interface i2c data, clock` says it.
 
 ## Simulation models
 
@@ -136,17 +132,15 @@ part amp {
 The file needs no import then. The name may be left out when the file has only
 one model or one called like the part, and the file when it is imported. The
 brackets give the part's pins, by number or name, in the order of the model's
-connections. They may be left out when the names or the numbers are the same on
-both sides; if that does not tell, you get a warning with the model's
-connections to put in order.
+connections. They may be left out when the names or numbers are the same on both
+sides; a warning tells when they are not.
 
-Model files end in `.lib`, `.mod`, `.sub`, `.cir` or the like. `.subckt` and
-`.model` blocks for diodes, bipolar transistors, MOSFETs and JFETs work, also as
-written for PSpice and LTspice. Encrypted models do not. A file that includes
-another needs that imported too.
+`.subckt` and `.model` blocks for diodes, bipolar transistors, MOSFETs and JFETs
+work, also as written for PSpice and LTspice; encrypted models do not. A file
+that includes another needs that imported too.
 
 Without a model, resistors, capacitors, inductors, diodes and LEDs are simulated
-in a simple form. Other parts are left out, and the results name them.
+in a simple form. Other parts are left out.
 
 ## Supplies
 
@@ -171,7 +165,7 @@ a diode by its anode. For a part with more pins, say which one: `Q1.B`.
 
 A name that is no part, such as `out`, is a net. The same name is the same net
 everywhere in its circuit. `net out { R1.2  R2.1 }` lists a net's pins instead.
-A chain may go on in the next line, before or after a `--`.
+A chain may go on in the next line.
 
 ## Circuits
 
@@ -200,6 +194,34 @@ Ports (`input`, `output`, `bidir`) are connected in the braces or later, as
 circuit it names a value for the whole file. `F1.R1` is the part inside. On the
 schematic and on the board it is called `F1_R1`.
 
+Lay a circuit out once, in a `board` of its own, and place each use as a whole:
+
+```ecl
+circuit front {
+    input in
+    output out
+    R1 = 1k
+    C1 = 100nF
+    in -- R1 -- out -- C1 -- GND
+    board {
+        place R1 at 0, 0
+        place C1 at 3, 0 rotated 90
+        track R1.2 to C1.1
+    }
+}
+A1, A2, A3 = front { in = VCC }
+board {
+    place A1 at 10, 10
+    place A2 at 30, 10 rotated 90
+    place A3 at 30, 20 on bottom
+    place A3.C1 at 36, 20     # by itself
+}
+```
+
+Positions there are from where the use is placed. Tracks, vias, planes `within`
+a region, texts and labels go along; `route` and `pair` are for the nets of each
+use. Size, layers and `rules` belong to the outer board.
+
 ## Several files
 
 A path is relative to the file it is in, or else to the project's folder. `.ecl`
@@ -212,12 +234,8 @@ may be left out. A project begins with `main.ecl`.
 | `import lowpass, highpass from "lib/filters.ecl"` | Only these, without a prefix. |
 
 A module gives its circuits, its `part` definitions and its params, and nothing
-else: what it places, its supplies, tests and simulations stay out of the design. So a module can carry a
-bench to try its circuits on. Modules may import others. Files that import each
-other in a circle are an error.
-
-In the window, a file that the project imports is edited with the whole project
-in view. A file that nothing imports is shown as a circuit of its own.
+else, so it can carry parts, supplies and tests to try its circuits on. Files that
+import each other in a circle are an error.
 
 ## Simulation
 
@@ -257,11 +275,9 @@ board {
 
 Positions are in millimetres, angles in degrees.
 
-`route` lays tracks on all layers of the board, with vias where they change
-sides. The nets are routed together: one makes room for another. For a net named
-twice the first width counts, so `all` can come last for the rest. A wide track
-gets narrower where it enters a small pad. A connection that has no way is a
-warning, and is left as a ratsnest line: give the parts around it more room.
+`route` lays tracks, with vias where they change sides. For a net named
+twice the first width counts, so `all` can come last for the rest. A connection
+that has no way is a warning: give the parts around it more room.
 
 A width can be for more than single nets, and for only a part of the way:
 
@@ -275,8 +291,7 @@ board {
 }
 ```
 
-What is `at` a part does not count as the width of the net: elsewhere that is
-the next one that names it. Of two for one place the first counts.
+Elsewhere than `at` that part, the next line that names the net counts.
 
 What the copper has to keep to is in `rules`. These are the values without it:
 
@@ -307,10 +322,27 @@ where the layer changes; a track begins on the layer of its pad, or else on the
 `top`. The net is that of the pins; without any it comes first. Without a `width`
 it is as wide as the net's `route`.
 
-The autorouter leaves such copper as it is, goes around it, and joins the rest of
-the net to it if the net has a `route`. A warning tells of a track that is too
-near to something else. The PCB view has the position of the mouse in its corner.
-The nets of a `pair` that are begun by hand are finished as single tracks.
+The autorouter leaves such copper as it is and joins the rest of the net to it if
+the net has a `route`. The nets of a `pair` begun by hand are finished as single tracks.
+`route SDA off` keeps the router away from a net.
+
+### Texts and places
+
+```ecl
+board {
+    text "v1.2" at 10, 5 rotated 90 size 1.5
+    label R1 at 0, -2 size 0.8      # its name
+    label C1 off
+}
+sheet {                # the schematic, in steps of 1.27 mm
+    place R1 at 20, 10 rotated 90 mirrored
+    tag out            # no wires
+    wire SDA
+}
+```
+
+**Edit** in the views writes all this. `sheet "power.ecl"` is a file's sheet,
+`sheet F1` that of a circuit in use.
 
 ### Size and mounting
 
@@ -347,8 +379,8 @@ board {
 - Add-on boards: `raspberry_pi_hat`, `raspberry_pi_uhat`, `arduino_uno`,
   `arduino_mega`, `arduino_nano`, `beaglebone_cape`, `launchpad_40`.
 
-Compare the size with the drawing of the case before you have a board made. Any
-other shape is given by its corners: `outline 0, 0 to 50, 0 to 50, 30 to 0, 20`.
+Compare the size with the drawing of the case. Any other shape is given by its
+corners: `outline 0, 0 to 50, 0 to 50, 30 to 0, 20`.
 
 ### Layers and planes
 
@@ -363,15 +395,13 @@ board {
 A board has two layers unless `layers` says more, always an even number. With
 `layers auto` it has two if all tracks find a way there, or else four. Tracks are
 put on inner layers only when the outer ones do not do, and a warning tells of
-layers that nothing is on. The layers are called `top`, `inner1`, `inner2`, …
+unused layers. The layers are called `top`, `inner1`, `inner2`, …
 and `bottom`; KiCad's `F.Cu`, `In1.Cu` and `B.Cu` work too. Vias go through all of them.
 
 `plane` fills a layer with the copper of a net, around everything else there.
 Without `on` it is on the first free layer inside the board, or else on the
-bottom. The net needs no `route`: its pads go down to the plane by a via, and those that go through the board join it by four spokes,
-so that they can be soldered. No tracks of other nets are put on an inner layer
-with a plane. On an outer one they are, though as few as can be; where they cut
-the plane in pieces, these are joined by tracks.
+bottom. The net needs no `route`: its pads go down to the plane by a via. No
+tracks of other nets are put on an inner layer with a plane; on an outer one they are.
 
 A layer can have several planes, each `within` a part of the board, such as one
 ground for each side of an isolated circuit:
@@ -385,8 +415,7 @@ board {
 ```
 
 Two points are the corners of a rectangle, more are those of any shape. One
-plane may lie inside another, which leaves room for it, but not overlap it
-partly. Tracks can cross what is free between the planes.
+plane may lie inside another, but not overlap it partly.
 
 ### Pairs and equal lengths
 
@@ -401,16 +430,41 @@ board {
 `pair` runs two nets side by side: the width of each track, then what is between
 them. Without these the `rules` count. The two change layers together, and the
 shorter one is lengthened, to within 0.1 mm. Put the pads of the two next to
-each other at both ends; where they are not, a warning says that the pair is not
-side by side all the way. The width and gap are yours to choose: the impedance
-they give is not worked out. KiCad applies its own clearance of 0.2 mm to an
-exported board, so its check complains about a smaller gap until the project's
-rules allow it.
+each other at both ends, or a warning says that the pair is not side by side all
+the way. KiCad's check complains about a gap below 0.2 mm until its rules allow it.
 
 `match` makes nets as long as the longest of them, with meanders where there is
-room; without `within` they may differ by 0.5 mm. What counts is all the track
-of a net, without the height of its vias. Both nets of a pair can be in it: the
-pair is lengthened as one. A net that stays too short is a warning.
+room; without `within` they may differ by 0.5 mm. The height of vias does not
+count. A pair in it is lengthened as one. A net that stays too short is a warning.
+
+### Impedance
+
+```ecl
+board {
+    stackup jlc04161h_7628
+    plane GND on inner1
+    plane GND on inner2
+    pair USB_P, USB_N 90ohm   # between the two; `gap 0.2mm` can follow
+    route RF 50ohm
+}
+```
+
+The width follows from the `stackup`, which also gives the number of layers, and
+from the plane on the next layer, which has to be under all of the net. The net
+stays on layers with such a plane. The stackups are `fr4_2`, `jlc04161h_7628`,
+`_3313`, `_2116`, `_1080`, `jlc06161h_` with the same endings, `oshpark_2`,
+`oshpark_4` and `oshpark_6`. Any other is written from the top, with thickness
+and dielectric constant:
+
+```ecl
+board {
+    stackup {
+        copper 35um
+        core 1.5mm 4.5
+        copper 35um
+    }
+}
+```
 
 ## Older forms
 

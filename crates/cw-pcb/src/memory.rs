@@ -50,7 +50,7 @@ impl Kept {
 }
 
 /// Changed when the router would make something else of the same board.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// A number for a text, the same in every run of the program.
 fn digest(text: &str) -> String {
@@ -101,6 +101,9 @@ fn nets(board: &Board, plan: &Plan) -> BTreeMap<usize, String> {
         let mut text = of(net).to_string();
         if let Some(order) = plan.orders.iter().find(|order| order.net == net) {
             text += &format!("width {:.4}\n", order.width);
+            for (layer, width) in &order.on {
+                text += &format!("on {layer:?} {width:.4}\n");
+            }
         }
         for near in plan.near.iter().filter(|near| near.net == net) {
             text += &format!("near {:.4?} {:.4}\n", near.area, near.width);
@@ -108,6 +111,9 @@ fn nets(board: &Board, plan: &Plan) -> BTreeMap<usize, String> {
         for pair in plan.pairs.iter().filter(|pair| pair.nets.contains(&net)) {
             let other = pair.nets[usize::from(pair.nets[0] == net)];
             text += &format!("pair {:.4} {:.4}\n{}", pair.width, pair.gap, of(other));
+            if !pair.on.is_empty() {
+                text += &format!("on {:?}\n", pair.on);
+            }
         }
         for group in plan.matches.iter().filter(|group| group.nets.contains(&net)) {
             let mut members: Vec<&str> = group.nets.iter().map(|net| of(*net)).collect();

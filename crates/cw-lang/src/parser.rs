@@ -274,6 +274,7 @@ impl Parser {
             "part" => return self.parse_part(items),
             "net" => self.parse_net_decl().map(Item::NetDecl),
             "interface" => self.parse_interface().map(Item::Interface),
+            "sheet" if self.begins_sheet() => self.parse_sheet().map(Item::Sheet),
             "test" => self.parse_test().map(Item::Test),
             "param" => self.parse_param().map(Item::Param),
             "simulate" => self.parse_sim().map(Item::Simulate),
@@ -586,8 +587,10 @@ impl Parser {
                 Some("hole" | "holes") => parser.parse_holes().map(BoardItem::Holes),
                 Some("track") => parser.parse_track().map(BoardItem::Track),
                 Some("via") => parser.parse_via().map(BoardItem::Via),
+                Some("text") => parser.parse_text().map(BoardItem::Text),
+                Some("label") => parser.parse_label().map(BoardItem::Label),
                 _ => {
-                    parser.expected("`place`, `route`, `track`, `via`, `plane`, `pair`, `match`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
+                    parser.expected("`place`, `route`, `track`, `via`, `plane`, `pair`, `match`, `text`, `label`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
                     None
                 }
             };
@@ -728,6 +731,12 @@ impl Parser {
         }
         self.skip_newlines();
         let nets = [first, self.expect_path()?];
+        let mut ohms = None;
+        if let Token::Number { span } = self.peek()
+            && units::parse_value(span_text(&self.src, span), span).is_some_and(|value| value.base == Some(units::BaseUnit::Ohm))
+        {
+            ohms = Some(self.expect_number("an impedance, as `90ohm`")?);
+        }
         let width = match self.eat_word("width") || matches!(self.peek(), Token::Number { .. }) {
             true => {
                 self.eat(&Token::Eq);
@@ -742,7 +751,7 @@ impl Parser {
             }
             false => None,
         };
-        Some(Pair { nets, width, gap, span: self.since(start) })
+        Some(Pair { nets, ohms, width, gap, span: self.since(start) })
     }
 
     /// `match CLK, D0, D1 within 0.5mm`
@@ -760,12 +769,44 @@ impl Parser {
     fn parse_stackup(&mut self) -> Option<Stackup> {
         let start = self.peek().span()?;
         self.advance(); // 'stackup'
-        let count = match self.peek() {
-            Token::Number { .. } => Some(self.expect_number("how many layers")?),
-            _ => None,
-        };
-        let mut layers = Vec::new();
+        let mut count = None;
+        let mut name = None;
+        match self.peek() {
+            Token::Number { .. } => count = Some(self.expect_number("how many layers")?),
+            Token::Ident { .. } => {
+                let mut said = self.expect_ident()?;
+                // As makers write it: `JLC04161H-7628`.
+                if let Token::Number { span } = self.peek()
+                    && span.start == said.span.end
+                {
+                    self.advance();
+                    said = Ident { name: format!("{}{}", said.name, span_text(&self.src, span)), span: said.span.to(span.end) };
+                }
+                name = Some(said);
+            }
+            Token::Str { .. } => {
+                let (said, span) = self.expect_str("the name of a stackup")?;
+                name = Some(Ident { name: said, span });
+            }
+            _ => {}
+        }
+        if name.is_some() && !matches!(self.peek(), Token::LBrace) {
+            return Some(Stackup { name, sheets: Vec::new(), count, layers: Vec::new(), span: self.since(start) });
+        }
+        let (mut layers, mut sheets) = (Vec::new(), Vec::new());
         let done = self.block("stackup", |parser| {
+            if matches!(parser.peek_word().as_deref(), Some("copper" | "prepreg" | "core")) {
+                let Some(kind) = parser.expect_ident() else { return false };
+                let example = format!("how thick it is, as `{} {}`", kind.name, if kind.name == "copper" { "35um" } else { "0.2mm 4.4" });
+                let Some(thickness) = parser.expect_number(&example) else { return false };
+                let mut er = None;
+                if kind.name != "copper" && (parser.eat_word("er") || matches!(parser.peek(), Token::Number { .. })) {
+                    let Some(value) = parser.expect_number("its dielectric constant, as `4.4`") else { return false };
+                    er = Some(value);
+                }
+                sheets.push(StackSheet { span: parser.since(kind.span), kind, thickness, er });
+                return true;
+            }
             // `layer F.Cu { … }`, or only `F.Cu { … }`.
             parser.eat_word("layer");
             let Some(name) = parser.expect_path() else { return false };
@@ -781,7 +822,7 @@ impl Parser {
             layers.push(Layer { name: name.name, name_span: name.span, props, span });
             done
         });
-        done.then(|| Stackup { count, layers, span: self.since(start) })
+        done.then(|| Stackup { name, sheets, count, layers, span: self.since(start) })
     }
 
     fn parse_rules(&mut self) -> Option<Rules> {
@@ -928,6 +969,57 @@ impl Parser {
         Some(Via { net, at, span: self.since(start) })
     }
 
+    /// `text "v1.2" at 10, 5 on bottom rotated 90 size 1.5`
+    fn parse_text(&mut self) -> Option<BoardText> {
+        let start = self.peek().span()?;
+        self.advance(); // 'text'
+        let (text, _) = self.expect_str("the text in quotes, as in `text \"v1.2\" at 10, 5`")?;
+        if !self.eat_word("at") {
+            self.expected("`at` and a position, as in `text \"v1.2\" at 10, 5`");
+            return None;
+        }
+        let at = self.parse_point()?;
+        let mut layer = None;
+        let (mut rot, mut size) = (None, None);
+        loop {
+            if self.eat_word("on") {
+                layer = Some(self.expect_path()?);
+            } else if !self.parse_lettering(&mut rot, &mut size)? {
+                break;
+            }
+        }
+        Some(BoardText { text, at, layer, rot, size, span: self.since(start) })
+    }
+
+    /// `label R1 at 0, -2 rotated 90 size 0.8`, `label R1 off`
+    fn parse_label(&mut self) -> Option<PartLabel> {
+        let start = self.peek().span()?;
+        self.advance(); // 'label'
+        let part = self.expect_path()?;
+        let shown = !self.eat_word("off");
+        let at = if shown && self.eat_word("at") { Some(self.parse_point()?) } else { None };
+        let (mut rot, mut size) = (None, None);
+        while shown && self.parse_lettering(&mut rot, &mut size)? {}
+        if shown && at.is_none() && rot.is_none() && size.is_none() {
+            self.expected(&format!("`at`, `rotated`, `size` or `off`, as in `label {} at 0, -2`", part.name));
+            return None;
+        }
+        Some(PartLabel { part, shown, at, rot, size, span: self.since(start) })
+    }
+
+    /// `rotated 90` or `size 1.5`, if there is either. `None` when what
+    /// follows is wrong.
+    fn parse_lettering(&mut self, rot: &mut Option<Value>, size: &mut Option<Value>) -> Option<bool> {
+        if self.eat_word("rotated") {
+            *rot = Some(self.expect_number("an angle in degrees")?);
+        } else if self.eat_word("size") {
+            *size = Some(self.expect_number("the height of the letters in millimetres")?);
+        } else {
+            return Some(false);
+        }
+        Some(true)
+    }
+
     /// `route out, VCC 0.3mm`, or a block of such lines.
     fn parse_route(&mut self) -> Option<Route> {
         let start = self.peek().span()?;
@@ -951,15 +1043,21 @@ impl Parser {
             }
             self.skip_newlines();
         }
-        let Some(width) = self.parse_width() else { return false };
+        let off = self.eat_word("off");
+        let Some(width) = (if off { Some(None) } else { self.parse_width() }) else { return false };
+        // `route RF 50ohm`
+        let (ohms, width) = match width {
+            Some(value) if value.base == Some(units::BaseUnit::Ohm) => (Some(value), None),
+            width => (None, width),
+        };
         // `route all 0.15mm at U3`
         let mut near = Vec::new();
         if width.is_some() && self.eat_word("at") {
             let Some(parts) = self.parse_nets() else { return false };
             near = parts;
         }
-        let entry =
-            |net: Ident| RouteEntry { span: net.span, net, width: width.clone(), near: near.clone() };
+        let entry = |net: Ident| RouteEntry {
+            span: net.span, net, width: width.clone(), ohms: ohms.clone(), off, near: near.clone() };
         entries.extend(nets.into_iter().map(entry));
         true
     }
@@ -1134,6 +1232,85 @@ impl Parser {
         let name = self.expect_ident()?;
         let nets = self.parse_nets()?;
         Some(Interface { name, nets, span: self.since(start) })
+    }
+
+    // ---------------------------------------------------------- sheet
+
+    /// Whether this is a block, and `sheet` not the name of something.
+    fn begins_sheet(&self) -> bool {
+        match self.peek_at(1) {
+            Token::LBrace | Token::Str { .. } => true,
+            Token::Ident { .. } => {
+                (2..).map(|n| self.peek_at(n)).find(|token| {
+                    !matches!(token, Token::Dot | Token::Ident { .. } | Token::Number { .. })
+                }) == Some(Token::LBrace)
+            }
+            _ => false,
+        }
+    }
+
+    /// `sheet { … }`, `sheet "power.ecl" { … }`, `sheet F1 { … }`
+    fn parse_sheet(&mut self) -> Option<SheetBlock> {
+        let start = self.peek().span()?;
+        self.advance(); // 'sheet'
+        let of = match self.peek() {
+            Token::Str { value, span } => {
+                self.advance();
+                SheetOf::File { name: value, number: None, span }
+            }
+            Token::Ident { .. } => SheetOf::Use(self.expect_path()?),
+            _ => SheetOf::Whole,
+        };
+        let mut items = Vec::new();
+        let done = self.block("sheet", |parser| {
+            let item = match parser.peek_word().as_deref() {
+                Some("place") => parser.parse_sheet_place().map(|place| SheetItem::Place(Box::new(place))),
+                Some(word @ ("tag" | "wire")) => {
+                    let start = parser.peek().span();
+                    parser.advance();
+                    let nets = parser.parse_nets();
+                    start.zip(nets).map(|(start, nets)| match word {
+                        "tag" => SheetItem::Tag(nets, parser.since(start)),
+                        _ => SheetItem::Wire(nets, parser.since(start)),
+                    })
+                }
+                _ => {
+                    parser.expected("`place`, `tag`, `wire` or `}` in sheet");
+                    None
+                }
+            };
+            let parsed = item.is_some();
+            items.extend(item);
+            parsed
+        });
+        done.then(|| SheetBlock { of, items, span: self.since(start) })
+    }
+
+    /// `place U1 at 20, 10 rotated 90 mirrored`
+    fn parse_sheet_place(&mut self) -> Option<SheetPlace> {
+        let start = self.peek().span()?;
+        self.advance(); // 'place'
+        let part = self.expect_path()?;
+        if !self.eat_word("at") {
+            self.expected(&format!("`at` and a position, as in `place {} at 20, 10`", part.name));
+            return None;
+        }
+        let x = self.expect_number("a position in steps of the grid, as in `20, 10`")?;
+        if !self.expect(&Token::Comma) {
+            return None;
+        }
+        let at = [x, self.expect_number("the y position in steps of the grid")?];
+        let (mut rot, mut mirrored) = (None, false);
+        loop {
+            if self.eat_word("rotated") {
+                rot = Some(self.expect_number("an angle in degrees")?);
+            } else if self.eat_word("mirrored") {
+                mirrored = true;
+            } else {
+                break;
+            }
+        }
+        Some(SheetPlace { part, at, rot, mirrored, span: self.since(start) })
     }
 
     // ---------------------------------------------------------- assign / connect

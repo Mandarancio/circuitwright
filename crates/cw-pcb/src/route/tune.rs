@@ -207,6 +207,11 @@ pub(super) fn even_out(board: &mut Board, before: &Board, pair: &Pair, rules: &R
     }
 }
 
+/// [`even_out`] for a pair laid by hand, on a board that may have no parts.
+pub(crate) fn even_pair(board: &mut Board, before: &Board, pair: &Pair, rules: &Rules) {
+    even_out(board, before, pair, rules);
+}
+
 /// Makes a link of a pair longer, both tracks by the same.
 fn lengthen_link(
     board: &mut Board,

@@ -16,6 +16,7 @@ pub mod autosave;
 pub mod canvas;
 pub mod desk;
 pub mod drawing;
+pub mod edit;
 pub mod highlight;
 pub mod host;
 mod routing;

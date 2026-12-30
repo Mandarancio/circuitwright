@@ -38,7 +38,8 @@
     (,(rx bol (* space)
           (group (or "import" "circuit" "part" "param" "net" "interface" "simulate" "test" "board"
                      "project" "input" "output" "bidir" "place" "route" "track" "via" "plane" "pair"
-                     "match" "layers" "rules" "left" "right" "top" "bottom" "pins"
+                     "match" "text" "label" "sheet" "tag" "wire" "layers" "rules"
+                     "stackup" "copper" "prepreg" "core" "left" "right" "top" "bottom" "pins"
                      "footprint" "model"))
           symbol-end)
      1 font-lock-keyword-face)

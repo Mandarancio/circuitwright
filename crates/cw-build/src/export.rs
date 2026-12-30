@@ -157,7 +157,8 @@ pub fn board_text(board: &Board) -> String {
     }
 }
 
-/// Plots the copper of a `.kicad_pcb`, given as its text, to `dir`.
+/// Plots a `.kicad_pcb`, given as its text, to `dir`: the Gerbers and the
+/// drill file that a maker asks for.
 pub fn gerbers(board: &str, dir: &Path) -> Result<Vec<PathBuf>, String> {
     cw_kicad::gerber::export_gerbers(board, dir).map_err(|error| error.to_string())
 }

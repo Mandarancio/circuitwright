@@ -9,6 +9,14 @@ and CI and a language server for other editors.
 
 ![The window with the code of a 555 blinker beside its schematic, PCB and 3D view](docs/images/design.png)
 
+## See it at work
+
+[![From an empty project to four inputs on a board, then the whole instrument with its stackup, Edit mode and 3D view](docs/images/showcase.webp)](docs/video/showcase.mp4)
+
+[The whole video](docs/video/showcase.mp4) (4:25, with captions and no sound)
+goes from the first line of a new project to the files for the maker. The board
+at its end is [`examples/quad`](examples/quad).
+
 > **Status:** version 0.1, in active development. The language and the file
 > formats may still change. Check a board in KiCad before you have it made.
 
@@ -58,6 +66,12 @@ instead of a long wire. Click a name, and dashed lines show where it goes on.
   mounting holes, planes, more than two layers, and an autorouter for all nets
   together, with differential pairs and equal lengths, around the tracks that you
   lay by hand. After an edit only what changed is routed again.
+- **Edit** in the PCB and the schematic view: move and turn parts, lay tracks,
+  pairs, vias and planes, connect pins. Each change is written into the code.
+- **Reuse:** lay a circuit out once and place it as a whole, turned or on the
+  other side, as often as you need it.
+- **Impedance:** `pair D_P, D_N 90ohm` or `route RF 50ohm`. The widths follow from
+  the stackup, one of JLCPCB's or OSH Park's or your own.
 - **Simulation:** operating point, AC, transient and DC sweeps with ngspice,
   using the SPICE models of the makers, and an estimate of the heat on the board.
 - **Parts:** search in the KiCad libraries you have and among the parts of
@@ -124,6 +138,10 @@ see [the command line guide](docs/cli.md).
 PMOD connector, and two inputs and two outputs of ±10 V at 16 bits behind an
 isolation barrier. It needs KiCad's libraries, and routing its 90 parts takes
 some seconds the first time. It is an example, and has not been built.
+
+[`examples/quad`](examples/quad) is the same with four inputs, the board of the
+video. The input is laid out once, in `lib/frontend.ecl`, and placed four times,
+and the USB pairs are 90 ohm on a maker's stackup. It has not been built either.
 
 ![The board of the daq example, and its 3D view](docs/images/daq.png)
 

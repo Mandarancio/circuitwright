@@ -15,6 +15,8 @@ fn board() -> Board {
         reference: name,
         at,
         pads: vec![Pad {
+            slot: None,
+            finish: None,
             number: "1".into(),
             smd: true,
             shape: PadShape::Rect,
@@ -40,7 +42,7 @@ fn board() -> Board {
 }
 
 fn plan() -> Plan {
-    Plan { orders: (1..=NETS).map(|net| Order { net, width: 0.25 }).collect(), ..Plan::default() }
+    Plan { orders: (1..=NETS).map(|net| Order::new(net, 0.25)).collect(), ..Plan::default() }
 }
 
 fn never() -> AtomicBool {

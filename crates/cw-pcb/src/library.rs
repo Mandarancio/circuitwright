@@ -101,6 +101,11 @@ mod tests {
         assert_eq!(model.rotate, [0.0, 0.0, 90.0]);
         let pads = footprint.pads;
         assert_eq!(pads.len(), 2, "paste is no copper");
+        assert_eq!(footprint.windows.len(), 1, "it is a window for paste");
+        let sides = |pad: &crate::Pad| pad.finish.clone().map(|f| (f.mask, f.paste)).unwrap();
+        assert_eq!(sides(&pads[0]), (vec![Layer::Fcu, Layer::Bcu], vec![]));
+        assert_eq!(sides(&pads[1]), (vec![Layer::Fcu], vec![]));
+        assert_eq!(sides(&footprint.windows[0]), (vec![], vec![Layer::Fcu]));
         assert_eq!(pads[0].layers, [Layer::Fcu, Layer::Bcu]);
         assert!(!pads[0].smd && pads[1].smd);
         assert_eq!((pads[1].at, pads[1].rotation), ([2.0, 1.0], 90.0));

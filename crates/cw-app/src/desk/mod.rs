@@ -608,7 +608,7 @@ impl Desk {
 
     /// The path an export of the board goes to: next to what it came from.
     fn export_path(&self, suffix: &str) -> Option<std::path::PathBuf> {
-        let source = self.workbench.pcb.file.as_ref().or(self.workbench.open_file.as_ref())?;
+        let source = self.workbench.pcb.file.as_deref().or(self.workbench.first_file())?;
         let stem = source.file_stem()?.to_string_lossy();
         Some(source.with_file_name(format!("{stem}{suffix}")))
     }
@@ -682,6 +682,7 @@ impl Desk {
         // A KiCad file holds more than the board model does, such as its
         // outline: it is plotted as it is.
         let file = self.workbench.pcb.file.clone();
+        let edge = file.is_some() || !board.outline.is_empty();
         let text = match &file {
             Some(path) => std::fs::read_to_string(path).map_err(|error| error.to_string()),
             None => Ok(cw_pcb::write_board(board)),
@@ -693,12 +694,8 @@ impl Desk {
             });
             let message = match result {
                 Ok(files) => {
-                    let caution = if file.is_none() {
-                        " (copper only: the code has no board outline)"
-                    } else {
-                        ""
-                    };
-                    format!("{} Gerbers in {}{caution}", files.len(), dir.display())
+                    let caution = if edge { "" } else { " (without an edge: the code gives the board no size)" };
+                    format!("{} files for the maker in {}{caution}", files.len(), dir.display())
                 }
                 Err(error) => format!("Gerber export failed: {error}"),
             };

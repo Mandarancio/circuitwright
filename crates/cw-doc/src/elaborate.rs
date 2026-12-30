@@ -91,6 +91,7 @@ struct Scope<'a> {
     prefix: String,
     /// The circuit it is an instance of.
     circuit: Circuit,
+    definition: Option<&'a CircuitDef>,
     /// The scope around the place this one's code is written in.
     around: Option<usize>,
     /// The scope it is used in, and the name it has there.
@@ -1003,6 +1004,7 @@ impl<'a> Elaborator<'a> {
         self.scopes.push(Scope {
             prefix: prefix.clone(),
             circuit: Some((definition.name.span.file, definition.name.name.clone())),
+            definition: Some(definition),
             around: Some(written_in),
             placed: Some((scope, name)),
             ..Scope::default()
@@ -1189,10 +1191,7 @@ impl<'a> Elaborator<'a> {
     pub(crate) fn pins_of(&self, part: usize) -> Vec<(String, String)> {
         let id = &self.parts[part].symbol;
         let symbol = self.library.iter().find(|symbol| symbol.lib_id == *id);
-        let pins = symbol.iter().flat_map(|symbol| &symbol.pins);
-        let mut pins: Vec<_> = pins.map(|pin| (pin.number.clone(), plain_name(&pin.name))).collect();
-        pins.sort_by_cached_key(|pin| symbol::number_key(&pin.0));
-        pins
+        symbol.map(symbol_pins).unwrap_or_default()
     }
 
     // ------------------------------------------------------- connections
@@ -1297,9 +1296,8 @@ impl<'a> Elaborator<'a> {
                             let pins = pin_list(&path, &pins);
                             return fail(span, format!("say which pin of `{path}`: {pins}"));
                         };
-                        // Current goes through a diode from its anode.
-                        let (first, second) = match second.1.as_str() {
-                            "A" => (second, first),
+                        let (first, second) = match enters_by(second) {
+                            1 => (second, first),
                             _ => (first, second),
                         };
                         self.entered.push((part, span));
@@ -1469,6 +1467,65 @@ impl<'a> Elaborator<'a> {
         }
         files.sort_by_key(|file| file.0);
         files.into_iter().flat_map(|file| file.1).collect()
+    }
+
+    /// What the code calls each part, by its reference.
+    pub fn paths(&self) -> std::collections::BTreeMap<String, String> {
+        let path = |part: &Part, index: usize| {
+            let name = self.scopes[part.scope].parts.iter().find(|named| *named.1 == index)?.0;
+            let path = if part.scope == SHEET { name.clone() } else { format!("{}.{name}", self.path(part.scope)) };
+            Some((part.reference.clone(), path))
+        };
+        self.parts.iter().enumerate().filter_map(|(index, part)| path(part, index)).collect()
+    }
+
+    /// What the code calls a circuit in use.
+    pub fn path(&self, scope: usize) -> String {
+        let mut names = Vec::new();
+        let mut at = scope;
+        while let Some((outer, name)) = self.scopes[at].placed {
+            names.insert(0, name.name.as_str());
+            at = outer;
+        }
+        names.join(".")
+    }
+
+    /// The circuits in use, those in others after them.
+    pub fn uses(&self) -> Vec<usize> {
+        (0..self.scopes.len()).filter(|scope| self.scopes[*scope].placed.is_some()).collect()
+    }
+
+    /// The circuit that a scope is a use of.
+    pub fn definition(&self, scope: usize) -> Option<&'a CircuitDef> {
+        self.scopes[scope].definition
+    }
+
+    /// The path on the sheet of what a circuit in use calls `path`.
+    pub fn seen_outside(&self, path: &str, scope: usize) -> Option<String> {
+        let here = &self.scopes[scope];
+        let mut path = path.to_string();
+        for _ in 0..DEPTH {
+            let (first, rest) = split(&path);
+            let Some(target) = here.aliases.get(first) else { break };
+            path = rest.map_or(target.name.clone(), |rest| format!("{}.{rest}", target.name));
+        }
+        let first = split(&path).0;
+        if here.own(first).is_some() {
+            return Some(format!("{}.{path}", self.path(scope)));
+        }
+        (["GND", "gnd"].contains(&first) || self.rail_names.contains_key(first)).then_some(path)
+    }
+
+    /// What may have been meant by a name that a circuit in use has not.
+    pub fn suggest_within(&self, name: &str, scope: usize) -> String {
+        let here = &self.scopes[scope];
+        let known = here.parts.keys().chain(here.instances.keys()).chain(here.nodes.keys());
+        did_you_mean(name, known.cloned().collect())
+    }
+
+    /// What the references in a circuit in use begin with.
+    pub fn prefix(&self, scope: usize) -> &str {
+        &self.scopes[scope].prefix
     }
 
     /// What `path` stands for on the sheet, if it is anything.
@@ -1658,6 +1715,20 @@ fn plain_name(name: &str) -> String {
         true => name.replace("~{", "").replace('}', ""),
         false => name.to_string(),
     }
+}
+
+/// The numbers and names of a symbol's pins, by number.
+pub fn symbol_pins(symbol: &LibSymbol) -> Vec<(String, String)> {
+    let pins = symbol.pins.iter();
+    let mut pins: Vec<_> = pins.map(|pin| (pin.number.clone(), plain_name(&pin.name))).collect();
+    pins.sort_by_cached_key(|pin| symbol::number_key(&pin.0));
+    pins
+}
+
+/// Which of two pins a chain enters a part by: current goes through a diode
+/// from its anode.
+pub fn enters_by(second: &(String, String)) -> usize {
+    usize::from(second.1 == "A")
 }
 
 /// The numbers and names of the pins of a kind the language has, or of a

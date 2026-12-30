@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use cw_lang::ast::{
     Assign, BoardItem, CircuitDef, ImportNames, Item, NetDecl, ParamValue, PartDef, PinDirection,
-    ProjectItem, Prop, SimBlock, Spot, Term, ValueExpr,
+    ProjectItem, Prop, SheetItem, SheetOf, SimBlock, Spot, Term, ValueExpr,
 };
 use cw_lang::lexer::{Token, lex_file};
 use cw_lang::project::ProjectFiles;
@@ -130,7 +130,7 @@ pub struct Index {
     circuits: HashMap<usize, usize>,
     pub(crate) rails: HashMap<String, usize>,
     /// The parts that have a place on the board.
-    pub(crate) placed: Vec<String>,
+    pub(crate) placed: Vec<(usize, String)>,
     by_def: HashMap<(u32, usize), usize>,
 }
 
@@ -336,6 +336,7 @@ fn span_of(item: &Item) -> Span {
         Item::Part(item) => item.span,
         Item::NetDecl(item) => item.span,
         Item::Interface(item) => item.span,
+        Item::Sheet(item) => item.span,
         Item::Test(item) => item.span,
         Item::Assign(item) => item.span,
         Item::Connect(item) => item.span,
@@ -692,6 +693,19 @@ impl<'a> Builder<'a> {
                     self.path(net.span, scope, true);
                 }
             }
+            Item::Sheet(sheet) => {
+                if let SheetOf::Use(name) = &sheet.of {
+                    self.path(name.span, scope, false);
+                }
+                for item in &sheet.items {
+                    match item {
+                        SheetItem::Place(place) => self.path(place.part.span, scope, false),
+                        SheetItem::Tag(nets, _) | SheetItem::Wire(nets, _) => {
+                            nets.iter().for_each(|net| self.path(net.span, scope, false));
+                        }
+                    }
+                }
+            }
             Item::NetDecl(NetDecl { name, terms, span }) => {
                 self.path(name.span, scope, true);
                 if let Some(symbol) = self.index.thing(&name.name, scope)
@@ -739,7 +753,7 @@ impl<'a> Builder<'a> {
                     match item {
                         BoardItem::Place(place) => {
                             self.path(place.part.span, scope, false);
-                            self.index.placed.push(place.part.name.clone());
+                            self.index.placed.push((scope, place.part.name.clone()));
                         }
                         BoardItem::Route(route) => {
                             for entry in &route.entries {
@@ -759,6 +773,7 @@ impl<'a> Builder<'a> {
                             });
                             track.net.iter().chain(pins).for_each(|name| self.path(name.span, scope, false));
                         }
+                        BoardItem::Label(label) => self.path(label.part.span, scope, false),
                         BoardItem::Via(via) => self.path(via.net.span, scope, false),
                         BoardItem::Plane(plane) => {
                             for net in &plane.nets {

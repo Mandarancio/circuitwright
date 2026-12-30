@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::ast::{Document, Import, ImportNames, Item, ModelFile, Module, is_model_file};
+use crate::ast::{Document, Import, ImportNames, Item, ModelFile, Module, SheetBlock, SheetOf, is_model_file};
 use crate::diagnostic::Diagnostic;
 use crate::parser::parse_file;
 use crate::span::{Span, span_text};
@@ -71,7 +71,14 @@ pub fn resolve_with(
             Vec::new()
         }
     };
-    ProjectFiles { document: Document { items }, ..state.project }
+    let mut project = ProjectFiles { document: Document { items }, ..state.project };
+    for item in &mut project.document.items {
+        if let Item::Sheet(SheetBlock { of: SheetOf::File { name, number, .. }, .. }) = item {
+            let named = |file: &PathBuf| file.ends_with(&*name) || file.with_extension("").ends_with(&*name);
+            *number = project.files.iter().position(named).map(|at| at as u32);
+        }
+    }
+    project
 }
 
 /// The mutable state of one resolution walk.

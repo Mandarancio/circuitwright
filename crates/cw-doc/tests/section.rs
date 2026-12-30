@@ -82,7 +82,7 @@ fn agrees(document: &Document, lowered: &Lowered) {
     };
     let all = nets(&lowered.schematic, &whole, true);
     for section in &lowered.sections {
-        let sheet = draw_section(document, &section.parts, &whole).unwrap();
+        let sheet = draw_section(document, &section.part, &section.parts, &whole).unwrap();
         assert_eq!(parts(&sheet.schematic), section.parts.iter().cloned().collect(), "{section:?}");
         let here = |pins: &BTreeSet<(String, String)>| -> BTreeSet<_> {
             pins.iter().filter(|pin| section.parts.contains(&pin.0)).cloned().collect()
@@ -113,7 +113,7 @@ fn a_sheet_joins_its_pins_as_the_whole_does() {
 fn a_net_that_goes_on_elsewhere_says_where() {
     let (document, lowered) = read("VCC = 5V\ncircuit c {\n    input a\n    R1 = 1k\n    a -- R1 -- GND\n}\nR2 = 1k\nX1 = c\nVCC -- R2 -- X1.a\n");
     let whole = cw_netlist::resolve(&lowered.schematic, &lowered.library);
-    let sheet = draw_section(&document, &["X1_R1".into()], &whole).unwrap();
+    let sheet = draw_section(&document, &cw_doc::Subsheet::Use("X1_".into()), &["X1_R1".into()], &whole).unwrap();
     let labels: Vec<&str> = sheet.schematic.items.iter().filter_map(|item| match item {
         Item::Label(label) if label.kind != LabelKind::Power => Some(label.text.as_str()),
         _ => None,

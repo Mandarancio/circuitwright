@@ -96,6 +96,8 @@ pub struct PartSheet {
     pub schematic: Schematic,
     pub drawing: Drawing,
     netlist: cw_netlist::Netlist,
+    /// Whether its parts are where the code puts them.
+    pub put: bool,
 }
 
 impl PartSheet {
@@ -109,6 +111,20 @@ impl PartSheet {
         let symbol = self.netlist.symbols.iter().find(|symbol| symbol.uuid == *uuid);
         symbol.map(cw_thermal::reference_of)
     }
+}
+
+/// A file as it was before and after a change made in a view.
+#[derive(Debug, Clone)]
+struct Changed {
+    path: PathBuf,
+    before: String,
+    after: String,
+}
+
+#[derive(Debug, Default)]
+struct Edits {
+    done: Vec<Vec<Changed>>,
+    undone: Vec<Vec<Changed>>,
 }
 
 /// The state behind the window.
@@ -167,6 +183,18 @@ pub struct Workbench {
     pub pending_cursor: Option<usize>,
     /// What the names in the project mean.
     names: Option<cw_lsp::Project>,
+    /// What the code calls each part, by its reference.
+    pub paths: BTreeMap<String, String>,
+    /// The impedances that the code asks for.
+    pub impedances: Vec<cw_doc::Impedance>,
+    /// The circuits in use, to put on the board as a whole.
+    pub blocks: Vec<cw_doc::Block>,
+    /// Where the code has what is on the board by hand.
+    pub hand: cw_doc::Hand,
+    /// What the router was asked for.
+    pub plan: cw_pcb::Plan,
+    /// What was changed in the views, for undoing it.
+    edits: Edits,
     /// The part picked in one view and shown in all of them, by reference.
     pub selected: Option<String>,
     /// The nets of the schematic, and what the names in the code are there.
@@ -212,6 +240,12 @@ impl Workbench {
             visited: Vec::new(),
             diagnostics: Vec::new(),
             suggested: Vec::new(),
+            paths: BTreeMap::new(),
+            blocks: Vec::new(),
+            impedances: Vec::new(),
+            hand: Default::default(),
+            plan: Default::default(),
+            edits: Edits::default(),
             schematic: None,
             drawing: None,
             sections: Vec::new(),
@@ -425,6 +459,11 @@ impl Workbench {
         self.library = lowered.library;
         self.sections = lowered.sections;
         self.sheets.clear();
+        self.paths = lowered.paths;
+        self.blocks = lowered.blocks;
+        self.impedances = lowered.routing.impedances.clone();
+        self.hand = lowered.hand;
+        self.plan = lowered.routing.asked.clone();
         self.nets = Some((lowered.netlist, lowered.meanings));
         // Another file of the same code may just have been opened.
         self.sim.outdated = self.sources.is_empty() || self.simulated != self.sources;
@@ -481,7 +520,7 @@ impl Workbench {
 
     fn set_board(&mut self, board: Option<cw_pcb::Board>, file: Option<PathBuf>) {
         let changed = match (&self.pcb.board, &board) {
-            (Some(old), Some(new)) => !same_board(old, new),
+            (Some(old), Some(new)) => !same_look(old, new),
             (None, None) => false,
             _ => true,
         };
@@ -938,6 +977,187 @@ impl Workbench {
         }
     }
 
+    // ----- changes made in the views -----------------------------------------
+
+    /// Changes the code as something in a view was changed, without saving
+    /// it. What the code would then have errors by is not done. Returns
+    /// whether it is, and else says why.
+    pub fn edit_code(&mut self, by: impl FnOnce(&mut cw_build::edit::Editor)) -> bool {
+        if self.outdated() {
+            self.message = Some("Fix the problems in the code first: the views show an older version".into());
+            return false;
+        }
+        let Some(document) = &self.document else { return false };
+        let texts: Vec<&str> = self.sources.iter().map(|source| source.text.as_str()).collect();
+        let mut editor = cw_build::edit::Editor::new(document, &texts);
+        by(&mut editor);
+        let edit: Vec<Changed> = editor
+            .finish()
+            .into_iter()
+            .map(|(file, after)| {
+                let Source { path, text } = &self.sources[file];
+                Changed { path: path.clone(), before: text.clone(), after }
+            })
+            .collect();
+        if edit.is_empty() {
+            return false;
+        }
+        self.message = None;
+        self.replace(edit.iter().map(|one| (one.path.clone(), Some(one.after.clone()))).collect());
+        if self.outdated() {
+            let error = self.diagnostics.iter().find(|problem| problem.severity == lang::Severity::Error);
+            let why = error.map(|error| error.message.clone()).unwrap_or_default();
+            self.replace(edit.into_iter().map(|one| (one.path, Some(one.before))).collect());
+            self.message = Some(format!("Not done: {why}"));
+            return false;
+        }
+        self.edits.done.push(edit);
+        self.edits.undone.clear();
+        true
+    }
+
+    /// Takes back the last change made in a view, or makes it again.
+    pub fn undo_edit(&mut self, again: bool) {
+        let Edits { done, undone } = &mut self.edits;
+        let (from, to) = if again { (undone, done) } else { (done, undone) };
+        let Some(edit) = from.pop() else { return };
+        // What was written since then is not to be lost.
+        let as_left = |one: &Changed| {
+            let text = if again { &one.before } else { &one.after };
+            self.sources.iter().any(|source| same_file(&source.path, &one.path) && source.text == *text)
+        };
+        if !edit.iter().all(as_left) {
+            self.edits = Edits::default();
+            self.message = Some("The code has been changed since: undo it there".into());
+            return;
+        }
+        let text = |one: &Changed| if again { one.after.clone() } else { one.before.clone() };
+        let changes = edit.iter().map(|one| (one.path.clone(), Some(text(one)))).collect();
+        to.push(edit);
+        self.message = None;
+        self.replace(changes);
+    }
+
+    /// Takes back the change just made, for good, and says why.
+    pub fn refuse_edit(&mut self, why: &str) {
+        self.undo_edit(false);
+        self.edits.undone.clear();
+        self.message = Some(why.into());
+    }
+
+    /// What the code calls the sheet of a part of the circuit.
+    pub fn on_sheet(&self, part: Option<&cw_doc::Subsheet>) -> cw_build::edit::On {
+        use cw_build::edit::On;
+        match part {
+            None => On::Whole,
+            Some(cw_doc::Subsheet::File(number)) => {
+                let source = self.sources.get(*number as usize);
+                On::File(source.map(|source| file_name(&source.path)).unwrap_or_default())
+            }
+            Some(cw_doc::Subsheet::Use(prefix)) => {
+                // A part of its own tells the path of its circuit.
+                let path = self.paths.iter().find_map(|(reference, path)| {
+                    path.strip_suffix(reference.strip_prefix(prefix)?)?.strip_suffix('.')
+                });
+                On::Use(path.unwrap_or(prefix.trim_end_matches('_')).to_string())
+            }
+        }
+    }
+
+    /// The number of the file for what is new on a sheet.
+    pub fn file_of_sheet(&self, part: Option<&cw_doc::Subsheet>) -> u32 {
+        match part {
+            Some(cw_doc::Subsheet::File(number)) => *number,
+            _ => 0,
+        }
+    }
+
+    /// Whether there is something to undo, and to do again.
+    pub fn undoable(&self) -> [bool; 2] {
+        [!self.edits.done.is_empty(), !self.edits.undone.is_empty()]
+    }
+
+    /// What the code can call a net, by its name in the netlist.
+    pub fn net_in_code(&self, net: &str) -> Option<String> {
+        let (netlist, meanings) = self.nets.as_ref()?;
+        meanings.name_of(net, netlist, &self.paths)
+    }
+
+    /// The symbols of the parts.
+    pub fn library(&self) -> &[cw_kicad::sch::LibSymbol] {
+        &self.library
+    }
+
+    /// The net a pin is on, by the reference of its part and its number.
+    pub fn net_of_pin(&self, part: &str, number: &str) -> Option<String> {
+        let (netlist, _) = self.nets.as_ref()?;
+        let symbol = netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == part)?;
+        let on = |net: &&cw_netlist::Net| {
+            net.pins.iter().any(|pin| pin.symbol == symbol.uuid && pin.number == number)
+        };
+        netlist.nets.iter().find(on).map(|net| net.name.clone())
+    }
+
+    /// What is connected: the pins and the name of each net with several of
+    /// them, `without` some pins; and whether those are on nets of their own.
+    fn connections(&self, without: &BTreeSet<(String, String)>) -> (BTreeSet<BTreeSet<(String, String)>>, bool) {
+        let mut all = BTreeSet::new();
+        let mut alone = true;
+        let Some((netlist, _)) = &self.nets else { return (all, alone) };
+        let parts: BTreeMap<Uuid, String> =
+            netlist.symbols.iter().map(|symbol| (symbol.uuid, cw_thermal::reference_of(symbol))).collect();
+        for net in &netlist.nets {
+            let pins = net.pins.iter().filter_map(|pin| Some((parts.get(&pin.symbol)?.clone(), pin.number.clone())));
+            let mut pins: BTreeSet<_> = pins.filter(|pin| self.paths.contains_key(&pin.0)).collect();
+            let name = self.net_in_code(&net.name).filter(|name| !name.contains('.'));
+            pins.extend(name.map(|name| (String::new(), name)));
+            let count = pins.len();
+            pins.retain(|pin| !without.contains(pin));
+            alone &= pins.len() == count || pins.is_empty();
+            if pins.len() > 1 {
+                all.insert(pins);
+            }
+        }
+        (all, alone)
+    }
+
+    /// Takes a pin off its net, with those that are at the same place of the
+    /// symbol. Everything else has to stay connected as it is.
+    pub fn disconnect(&mut self, part: &str, number: &str) -> bool {
+        let Some(path) = self.paths.get(part).cloned() else { return false };
+        let found = self.symbols().find(|symbol| cw_thermal::reference_of(symbol) == part);
+        let kind = found.and_then(|symbol| self.library.iter().find(|kind| kind.lib_id == symbol.lib_id));
+        let Some(kind) = kind else { return false };
+        let place = |number: &str| kind.pins.iter().find(|pin| pin.number == number).map(|pin| pin.at.position);
+        let pins = cw_doc::symbol_pins(kind);
+        let here = place(number);
+        let mut off: BTreeSet<usize> = (0..pins.len()).filter(|pin| place(&pins[*pin].0) == here).collect();
+        let these = |off: &BTreeSet<usize>| -> BTreeSet<(String, String)> {
+            off.iter().map(|pin| (part.to_string(), pins[*pin].0.clone())).collect()
+        };
+        if self.connections(&these(&off)).1 {
+            self.message = Some(format!("{path}.{number} is not connected"));
+            return false;
+        }
+        const ELSEWHERE: &str = "Not done: this is connected in a way that only the code can change";
+        let nets = self.nets.clone();
+        let done = self.edit_code(|code| code.disconnect(&path, &pins, &mut off));
+        if !done {
+            self.message.get_or_insert_with(|| ELSEWHERE.into());
+            return false;
+        }
+        let these = these(&off);
+        let after = self.connections(&these);
+        let now = std::mem::replace(&mut self.nets, nets);
+        let before = self.connections(&these).0;
+        self.nets = now;
+        if !after.1 || after.0 != before {
+            self.refuse_edit(ELSEWHERE);
+            return false;
+        }
+        true
+    }
+
     /// Whether the design defines a kind of part of this name.
     pub fn has_kind(&self, name: &str) -> bool {
         let items = self.document.iter().flat_map(|document| &document.items);
@@ -1183,9 +1403,9 @@ impl Workbench {
         }
         let section = self.sections.iter().find(|section| section.part == *part)?;
         let (netlist, _) = self.nets.as_ref()?;
-        let sheet = cw_doc::draw_section(self.shown.as_ref()?, &section.parts, netlist).ok()?;
+        let sheet = cw_doc::draw_section(self.shown.as_ref()?, part, &section.parts, netlist).ok()?;
         let drawing = Drawing::new(&sheet.schematic, &self.library);
-        let sheet = PartSheet { schematic: sheet.schematic, drawing, netlist: sheet.netlist };
+        let sheet = PartSheet { schematic: sheet.schematic, drawing, netlist: sheet.netlist, put: sheet.put };
         let sheet = Arc::new(sheet);
         self.sheets.insert(part.clone(), sheet.clone());
         Some(sheet)
@@ -1385,6 +1605,22 @@ pub(crate) fn same_board(a: &cw_pcb::Board, b: &cw_pcb::Board) -> bool {
         board
     };
     plain(a) == plain(b)
+}
+
+/// Whether two boards look the same, whatever their nets are called: one
+/// without a name has another at each lowering.
+pub(crate) fn same_look(a: &cw_pcb::Board, b: &cw_pcb::Board) -> bool {
+    let bare = |board: &cw_pcb::Board| {
+        let mut board = board.clone();
+        board.nets.clear();
+        let pads = board.footprints.iter_mut().flat_map(|part| &mut part.pads).map(|pad| &mut pad.net);
+        let copper = board.segments.iter_mut().map(|track| &mut track.net);
+        let copper = copper.chain(board.vias.iter_mut().map(|via| &mut via.net));
+        let copper = copper.chain(board.zones.iter_mut().map(|zone| &mut zone.net));
+        pads.chain(copper).for_each(|net| *net = 0);
+        board
+    };
+    same_board(&bare(a), &bare(b))
 }
 
 /// Scans a directory recursively, up to `depth` levels.
@@ -1608,6 +1844,8 @@ board "demo" {
         let dir = std::env::temp_dir().join(format!("short-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let pad = |net| cw_pcb::Pad {
+            slot: None,
+            finish: None,
             number: "1".into(),
             smd: true,
             shape: cw_pcb::PadShape::Rect,
@@ -1620,6 +1858,7 @@ board "demo" {
             footprint: String::new(),
         };
         let part = |reference: &str, x: f64, net| cw_pcb::Footprint {
+            windows: Vec::new(),
             library_id: "R".into(),
             reference: reference.into(),
             uuid: reference.into(),

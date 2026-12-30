@@ -78,6 +78,8 @@ mod tests {
     #[test]
     fn the_distance_to_a_pad_follows_its_shape_and_turn() {
         let mut pad = Pad {
+            slot: None,
+            finish: None,
             number: "1".into(),
             smd: true,
             shape: PadShape::Rect,

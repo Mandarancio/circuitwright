@@ -88,15 +88,16 @@ fn the_example_projects_have_no_problems() {
     }
 }
 
-/// The instrument, whose board takes too long to route here: its code has no
+/// The instruments, whose boards take too long to route here: their code has no
 /// problems, and only the three parts of the barrier touch both grounds.
 #[test]
 fn the_instrument_is_isolated() {
     if cw_kicad::installed::symbol("MCU_RaspberryPi:RP2354A").is_err() {
         return;
     }
-    let dir = root().join("examples/daq");
-    for entry in ["main.ecl", "lib/frontend.ecl"] {
+    let entries = ["daq", "quad"].map(|name| ["main.ecl", "lib/frontend.ecl"].map(|entry| (name, entry)));
+    for (name, entry) in entries.into_iter().flatten() {
+        let dir = root().join("examples").join(name);
         let project = cw_lang::project::resolve(&dir.join(entry), &dir);
         assert!(project.diagnostics.is_empty(), "{:?}", project.diagnostics);
         let lowered = cw_doc::lower_unrouted(&project.document).unwrap_or_else(|e| panic!("{e}"));

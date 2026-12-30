@@ -483,19 +483,21 @@ project \"p\" { simulate { ANALYSIS } }
         assert!(cw_doc::all_passed(&run.outcomes), "{:?}", run.outcomes);
     }
 
-    /// The example of an instrument, down to its isolated side.
+    /// The examples of an instrument, down to their isolated side.
     #[test]
-    fn the_instrument_passes_its_tests() {
+    fn the_instruments_pass_their_tests() {
         if cw_kicad::installed::symbol("Timer:NE555P").is_err() {
             return;
         }
-        let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/daq/main.ecl");
-        let project = cw_lang::project::resolve(&entry, entry.parent().unwrap());
-        let lowered = cw_doc::lower_unrouted(&project.document).unwrap();
-        let run = run_all(&lowered, &analyses_of(&project.document), &Settings::default());
-        assert_eq!(run.error, None);
-        assert_eq!(run.outcomes.len(), 9);
-        assert!(cw_doc::all_passed(&run.outcomes), "{:?}", run.outcomes);
+        for name in ["daq", "quad"] {
+            let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(name).join("main.ecl");
+            let project = cw_lang::project::resolve(&entry, entry.parent().unwrap());
+            let lowered = cw_doc::lower_unrouted(&project.document).unwrap();
+            let run = run_all(&lowered, &analyses_of(&project.document), &Settings::default());
+            assert_eq!(run.error, None);
+            assert_eq!(run.outcomes.len(), 9);
+            assert!(cw_doc::all_passed(&run.outcomes), "{:?}", run.outcomes);
+        }
     }
 
     #[test]

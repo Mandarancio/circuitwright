@@ -371,6 +371,8 @@ pub fn hole(reference: &str, uuid: &str, at: [f64; 2], size: f64) -> Footprint {
         uuid: uuid.into(),
         at,
         pads: vec![Pad {
+            slot: None,
+            finish: None,
             number: String::new(),
             smd: false,
             shape: PadShape::Round,

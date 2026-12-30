@@ -25,7 +25,7 @@ use crate::geometry::{inside, line_to_pad, sides, to_line};
 use crate::ratsnest::{on_plane, pad_groups, tracks};
 
 mod pair;
-mod tune;
+pub(crate) mod tune;
 
 /// What the copper has to keep to, in millimetres.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +49,21 @@ impl Default for Rules {
 pub struct Order {
     pub net: usize,
     pub width: f64,
+    /// The layers it may be on, each with the width it has there, as an
+    /// impedance needs. Empty for all, with `width`.
+    pub on: Vec<(Layer, f64)>,
+}
+
+impl Order {
+    /// One that may be on any layer.
+    pub fn new(net: usize, width: f64) -> Self {
+        Self { net, width, on: Vec::new() }
+    }
+
+    /// How wide its tracks are on a layer.
+    pub fn width_on(&self, layer: Layer) -> f64 {
+        self.on.iter().find(|on| on.0 == layer).map_or(self.width, |on| on.1)
+    }
 }
 
 /// Two nets to run side by side.
@@ -58,6 +73,16 @@ pub struct Pair {
     /// The width of each track, and what is between the two.
     pub width: f64,
     pub gap: f64,
+    /// The layers they may be on side by side; empty for all. What joins
+    /// further pads to them may be anywhere.
+    pub on: Vec<Layer>,
+}
+
+impl Pair {
+    /// One of its nets, by itself.
+    fn order(&self, net: usize, width: f64) -> Order {
+        Order { net, width, on: self.on.iter().map(|layer| (*layer, width)).collect() }
+    }
 }
 
 /// Nets whose tracks are to be equally long.
@@ -165,6 +190,8 @@ const ON_PLANE: f32 = 2.5;
 /// How much a search is drawn to its goal while nets are negotiated: quicker
 /// than looking for the very cheapest way, which the last rounds do.
 const EAGER: f32 = 1.5;
+/// Instead of the class of a width: that of the net.
+const USUAL: usize = usize::MAX;
 /// The least between the edges of two holes.
 const HOLES: f64 = 0.25;
 /// The rounds of negotiation, and those without progress to give up after.
@@ -232,11 +259,11 @@ fn route_on(board: &Board, plan: &Plan, stop: &AtomicBool) -> Option<Routed> {
     // What the pairs left over goes the usual way.
     let mut orders: Vec<Order> = Vec::new();
     for pair in &plan.pairs {
-        orders.extend(pair.nets.map(|net| Order { net, width: pair.width }));
+        orders.extend(pair.nets.map(|net| Order::new(net, pair.width)));
     }
     orders.extend(plan.orders.iter().cloned());
     let planes: Vec<usize> = board.zones.iter().map(|zone| zone.net).collect();
-    orders.extend(planes.iter().map(|net| Order { net: *net, width: 0.25 }));
+    orders.extend(planes.iter().map(|net| Order::new(*net, 0.25)));
     let found = negotiate(&work, &orders, plan, true, stop)?;
     work.segments.extend(found.segments);
     work.vias.extend(found.vias);
@@ -442,8 +469,11 @@ struct Net {
     /// The classes of its width and of where it narrows.
     wide: usize,
     narrow: usize,
-    /// The class of its width at each node of a layer, where that is not
-    /// the same all over; else empty.
+    /// The class of its width on each layer, and `None` where it may not be.
+    /// Empty for one that is the same on all.
+    on: Vec<Option<usize>>,
+    /// The class of its width at the nodes of a layer that have one of their
+    /// own, or [`USUAL`]; empty when there are none.
     local: Vec<usize>,
     goals: Vec<Goal>,
     /// The groups of pads that there is a way between, once known.
@@ -696,7 +726,7 @@ impl<'a> Router<'a> {
             // Of two areas the first counts.
             for near in plan.near.iter().rev().filter(|near| near.net == order.net) {
                 if local.is_empty() {
-                    local = vec![class(order.width); nodes];
+                    local = vec![USUAL; nodes];
                 }
                 let number = class(near.width);
                 for (node, local) in local.iter_mut().enumerate() {
@@ -710,7 +740,16 @@ impl<'a> Router<'a> {
                     }
                 }
             }
+            let narrow = order.on.iter().map(|on| on.1).fold(narrow, f64::min);
+            let on = |layer: &Layer| {
+                order.on.iter().find(|on| on.0 == *layer).map(|on| on.1)
+            };
+            let on = match order.on.is_empty() {
+                true => Vec::new(),
+                false => layers.iter().map(|layer| on(layer).map(&mut class)).collect(),
+            };
             nets.push(Net {
+                on,
                 net: order.net,
                 wide: class(order.width),
                 narrow: class(narrow),
@@ -959,7 +998,7 @@ impl<'a> Router<'a> {
     fn find_necks(&mut self) {
         for index in 0..self.nets.len() {
             let net = &self.nets[index];
-            if net.narrow == net.wide && net.local.is_empty() {
+            if net.narrow == net.wide && net.local.is_empty() && net.on.is_empty() {
                 continue;
             }
             let mut necks = vec![false; self.nodes()];
@@ -1032,15 +1071,17 @@ impl<'a> Router<'a> {
 
     /// The class of the width a net is to have at a node.
     fn wide(&self, net: &Net, node: u32) -> usize {
-        match net.local.is_empty() {
-            true => net.wide,
-            false => net.local[node as usize % self.nodes()],
-        }
+        let node = node as usize;
+        let local = net.local.get(node % self.nodes()).copied().filter(|class| *class != USUAL);
+        local.or_else(|| net.on.get(node / self.nodes()).copied().flatten()).unwrap_or(net.wide)
     }
 
     /// The class of width a net's track has at a node; `None` where it
     /// cannot be.
     fn class(&self, net: &Net, node: u32) -> Option<usize> {
+        if net.on.get(node as usize / self.nodes()).is_some_and(Option::is_none) {
+            return None;
+        }
         let wide = self.wide(net, node);
         if open(self.fixed[wide][node as usize], net.net) {
             return Some(wide);

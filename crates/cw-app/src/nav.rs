@@ -31,6 +31,12 @@ pub struct Nav {
     place: Option<Bounds>,
     /// The way there: from where, to where, and since when.
     way: Option<(Viewport, Viewport, f64)>,
+    /// Whether the first button of the mouse is for the drawing: the view is
+    /// then moved with the others.
+    pub hands: bool,
+    /// Where it was drawn last.
+    #[cfg(test)]
+    pub seen: Option<Rect>,
 }
 
 /// How long a view takes to get to a place, in seconds.
@@ -38,7 +44,15 @@ const TRAVEL: f64 = 0.25;
 
 impl Default for Nav {
     fn default() -> Self {
-        Self { viewport: Viewport::default(), fitted: true, place: None, way: None }
+        Self {
+            viewport: Viewport::default(),
+            fitted: true,
+            place: None,
+            way: None,
+            hands: false,
+            #[cfg(test)]
+            seen: None,
+        }
     }
 }
 
@@ -86,14 +100,24 @@ impl Nav {
         self.stay();
     }
 
-    /// Handles the pointer over `rect`: a drag with any button pans, the
-    /// wheel or a pinch zooms at the pointer. A double click is for the
-    /// view: beside everything it should [`Nav::fit`].
+    /// Handles the pointer over `rect`: a drag pans, with any button unless
+    /// the first is taken by [`Nav::hands`], and the wheel or a pinch zooms
+    /// at the pointer. A double click is for the view: beside everything it
+    /// should [`Nav::fit`].
     pub fn interact(&mut self, ui: &egui::Ui, rect: Rect, bounds: Bounds) -> Response {
         let response = ui.interact(rect, ui.id().with("canvas"), Sense::click_and_drag());
         let canvas = canvas(rect);
+        #[cfg(test)]
+        {
+            self.seen = Some(rect);
+        }
+        if self.hands && (response.drag_started() || response.clicked()) {
+            // Or it would move under the hand as the drawing changes.
+            self.taken();
+        }
         let drag = response.drag_delta();
-        if response.dragged() && drag != egui::Vec2::ZERO {
+        let taken = self.hands && response.dragged_by(egui::PointerButton::Primary);
+        if response.dragged() && !taken && drag != egui::Vec2::ZERO {
             self.viewport.pan([drag.x, drag.y]);
             self.taken();
         }

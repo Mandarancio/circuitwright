@@ -1,0 +1,10 @@
+* A simple dual amplifier for the bench: gain, output range and resistance.
+* It is not the maker's model. The pins are those of the OPA2277.
+* The current of an output comes from pin 4, not from the ground of the sheet,
+* which is on the other side of the barrier.
+.subckt OPA2277 1 2 3 4 5 6 7 8
+Ba xa 4 V = 0.5*V(8,4) + (0.5*(V(8)-V(4))-1.5)*tanh(1e5*(V(3)-V(2)))
+Ra xa 1 10
+Bb xb 4 V = 0.5*V(8,4) + (0.5*(V(8)-V(4))-1.5)*tanh(1e5*(V(5)-V(6)))
+Rb xb 7 10
+.ends

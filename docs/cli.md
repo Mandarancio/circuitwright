@@ -41,8 +41,9 @@ circuitwright-cli formats                          # standard boards and cases, 
 - `test` also fails when a test could not be run.
 - `build` writes a KiCad schematic (`.kicad_sch`) and board (`.kicad_pcb`), the
   netlist (`.net`) and the list of parts (`.csv`). `--out <dir>` names another
-  folder, `--gerbers` adds Gerbers, and `--glb` a 3D model; those two need
-  `kicad-cli`. Files of the same name are replaced. Nothing is written when the
+  folder, `--gerbers` adds what a maker needs (Gerbers of the copper, solder
+  mask, paste, legend and edge, and the drill file), and `--glb` a 3D model;
+  those two need `kicad-cli`. Files of the same name are replaced. Nothing is written when the
   code has errors.
 
 To check a project on each change, in CI for instance:

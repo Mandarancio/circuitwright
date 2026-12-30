@@ -5,6 +5,8 @@
 //! they cannot come to different answers. Nothing here draws or prints.
 
 pub mod datasheet;
+pub mod edit;
+pub mod reuse;
 pub mod export;
 pub mod find;
 pub mod model;

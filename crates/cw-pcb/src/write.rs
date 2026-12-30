@@ -2,12 +2,41 @@
 //! [`load`] reads. Gerber export runs on this output via
 //! `kicad-cli pcb export gerbers`.
 
-use crate::board::{Board, Footprint, Layer, Pad, PadShape, Segment, Via, Zone};
+use crate::board::{Board, Finish, Footprint, Layer, Pad, PadShape, Segment, Text, Via, Zone};
+use crate::stackup::Stackup;
 use cw_kicad::sexpr::{self, Number, Sexp};
 
 /// The KiCad file format version this writer emits. KiCad boards carry a
 /// date-stamped version (`20241229` for the 10.0 line); `load` ignores it.
 pub const PCB_VERSION: u32 = 20241229;
+
+/// `(stackup (layer "F.Mask" …) (layer "F.Cu" …) (layer "dielectric 1" …) …)`
+fn stackup_sexp(stackup: &Stackup, copper: &[Layer]) -> Sexp {
+    let word = |name: &str, value: Sexp| Sexp::List(vec![Sexp::Symbol(name.into()), value]);
+    let layer = |name: &str, kind: &str, thickness: Option<f64>, er: Option<f64>| {
+        let mut layer = vec![Sexp::Symbol("layer".into()), Sexp::String(name.into())];
+        layer.push(word("type", Sexp::String(kind.into())));
+        layer.extend(thickness.map(|thickness| word("thickness", num(thickness))));
+        layer.extend(er.map(|er| word("epsilon_r", num((er * 1e4).round() / 1e4))));
+        Sexp::List(layer)
+    };
+    let mask = |name, kind| layer(name, kind, Some(stackup.mask.over_copper), Some(stackup.mask.er));
+    let mut all = vec![Sexp::Symbol("stackup".into())];
+    all.push(layer("F.SilkS", "Top Silk Screen", None, None));
+    all.push(mask("F.Mask", "Top Solder Mask"));
+    for (index, (on, thickness)) in copper.iter().zip(&stackup.copper).enumerate() {
+        all.push(layer(on.name(), "copper", Some(*thickness), None));
+        all.extend(stackup.between.get(index).map(|sheet| {
+            let kind = if sheet.core { "core" } else { "prepreg" };
+            layer(&format!("dielectric {}", index + 1), kind, Some(sheet.thickness), Some(sheet.er))
+        }));
+    }
+    all.push(mask("B.Mask", "Bottom Solder Mask"));
+    all.push(layer("B.SilkS", "Bottom Silk Screen", None, None));
+    let asks = if stackup.name.is_empty() { "no" } else { "yes" };
+    all.push(word("dielectric_constraints", Sexp::Symbol(asks.into())));
+    Sexp::List(all)
+}
 
 /// Writes `board` as KiCad PCB text. Coordinates are millimetres.
 pub fn write_board(board: &Board) -> String {
@@ -45,8 +74,9 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
     // The KiCad plotter requires an explicit layer table; emit the two
     // copper layers plus the drawing layers a board references.
     doc.push(layer_table(&board.copper()));
-    doc.push(Sexp::List(vec![
-        Sexp::Symbol("setup".into()),
+    let mut setup = vec![Sexp::Symbol("setup".into())];
+    setup.extend(board.stackup.as_ref().map(|stackup| stackup_sexp(stackup, &board.copper())));
+    setup.extend([
         Sexp::List(vec![
             Sexp::Symbol("pad_to_mask_clearance".into()),
             num(0.0),
@@ -55,7 +85,8 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
             Sexp::Symbol("allow_soldermask_bridges_in_footprints".into()),
             Sexp::Symbol("no".into()),
         ]),
-    ]));
+    ]);
+    doc.push(Sexp::List(setup));
     for net in &board.nets {
         doc.push(Sexp::List(vec![
             Sexp::Symbol("net".into()),
@@ -70,7 +101,16 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
         doc.push(edge_sexp("gr_rect", vec![point("start", min), point("end", max)]));
     }
     for footprint in &board.footprints {
-        doc.push(footprint_sexp(footprint, nets));
+        doc.push(footprint_sexp(footprint, board.label(footprint), nets));
+    }
+    for text in &board.texts {
+        doc.push(Sexp::List(vec![
+            Sexp::Symbol("gr_text".into()),
+            Sexp::String(text.text.clone()),
+            Sexp::List(vec![Sexp::Symbol("at".into()), num(text.at[0]), num(text.at[1]), num(text.rotation)]),
+            Sexp::List(vec![Sexp::Symbol("layer".into()), Sexp::String(silk(text.layer).into())]),
+            effects(text),
+        ]));
     }
     for segment in &board.segments {
         doc.push(segment_sexp(segment));
@@ -141,7 +181,54 @@ fn net_name(nets: &[crate::board::Net], index: usize) -> String {
 }
 
 
-fn footprint_sexp(fp: &Footprint, nets: &[crate::board::Net]) -> Sexp {
+/// The silkscreen of a side.
+fn silk(side: Layer) -> &'static str {
+    if side == Layer::Bcu { "B.SilkS" } else { "F.SilkS" }
+}
+
+/// How a text of the silkscreen is written. On the bottom it is mirrored, to
+/// be read from there.
+fn effects(text: &Text) -> Sexp {
+    let list = |name: &str, rest: Vec<Sexp>| Sexp::List(layer_list(name, rest));
+    let font = vec![
+        list("size", vec![num(text.size), num(text.size)]),
+        list("thickness", vec![num((text.size * 0.15 * 1000.0).round() / 1000.0)]),
+    ];
+    let mut all = vec![list("font", font)];
+    if text.layer == Layer::Bcu {
+        all.push(list("justify", vec![Sexp::Symbol("mirror".into())]));
+    }
+    list("effects", all)
+}
+
+/// The reference of a part. Its place is from the part and turned with it,
+/// its angle is not.
+fn reference(fp: &Footprint, label: Option<Text>) -> Sexp {
+    let list = |name: &str, rest: Vec<Sexp>| Sexp::List(layer_list(name, rest));
+    let shown = label.is_some();
+    let label = label.unwrap_or(Text {
+        text: String::new(),
+        at: fp.at,
+        rotation: 0.0,
+        size: crate::board::LETTERS,
+        layer: fp.layer,
+    });
+    let at = [label.at[0] - fp.at[0], label.at[1] - fp.at[1]];
+    let at = crate::board::rotated(at, -fp.rotation).map(|v| (v * 1e6).round() / 1e6);
+    let mut body = vec![
+        Sexp::String("Reference".into()),
+        Sexp::String(fp.reference.clone()),
+        list("at", vec![num(at[0]), num(at[1]), num(label.rotation)]),
+        list("layer", vec![Sexp::String(silk(label.layer).into())]),
+    ];
+    if !shown {
+        body.push(list("hide", vec![Sexp::Symbol("yes".into())]));
+    }
+    body.push(effects(&label));
+    list("property", body)
+}
+
+fn footprint_sexp(fp: &Footprint, label: Option<Text>, nets: &[crate::board::Net]) -> Sexp {
     let mut body = vec![
         Sexp::Symbol("footprint".into()),
         Sexp::String(fp.library_id.clone()),
@@ -156,14 +243,14 @@ fn footprint_sexp(fp: &Footprint, nets: &[crate::board::Net]) -> Sexp {
             num(fp.at[1]),
             num(fp.rotation),
         ]),
-        property("Reference", &fp.reference, "F.SilkS", -2.5),
+        reference(fp, label),
         property("Value", &fp.reference, "F.Fab", 2.5),
         Sexp::List(vec![
             Sexp::Symbol("attr".into()),
             Sexp::Symbol(if fp.pads.iter().all(|pad| pad.smd) { "smd" } else { "through_hole" }.into()),
         ]),
     ];
-    for pad in &fp.pads {
+    for pad in fp.pads.iter().chain(&fp.windows) {
         body.push(pad_sexp(pad, nets));
     }
     for model in &fp.models {
@@ -221,16 +308,26 @@ fn pad_sexp(pad: &Pad, nets: &[crate::board::Net]) -> Sexp {
             num(pad.size[1]),
         ]),
     ];
-    if !pad.layers.is_empty() {
-        let layers = pad
-            .layers
-            .iter()
-            .map(|l| Sexp::String(l.name().into()))
-            .collect();
-        body.push(Sexp::List(layer_list("layers", layers)));
+    let outer = |layer: &&Layer| matches!(layer, Layer::Fcu | Layer::Bcu);
+    let usual = || Finish {
+        mask: pad.layers.iter().filter(outer).copied().collect(),
+        paste: pad.layers.iter().filter(outer).filter(|_| pad.smd).copied().collect(),
+    };
+    let finish = pad.finish.clone().unwrap_or_else(usual);
+    let side = |layer: &Layer| if *layer == Layer::Bcu { "B" } else { "F" };
+    let mut layers: Vec<String> = pad.layers.iter().map(|layer| layer.name().into()).collect();
+    layers.extend(finish.mask.iter().map(|layer| format!("{}.Mask", side(layer))));
+    layers.extend(finish.paste.iter().map(|layer| format!("{}.Paste", side(layer))));
+    if !layers.is_empty() {
+        body.push(Sexp::List(layer_list("layers", layers.into_iter().map(Sexp::String).collect())));
     }
     if let Some(drill) = pad.drill {
-        body.push(Sexp::List(vec![Sexp::Symbol("drill".into()), num(drill)]));
+        let mut hole = vec![Sexp::Symbol("drill".into())];
+        match pad.slot {
+            Some([x, y]) => hole.extend([Sexp::Symbol("oval".into()), num(x), num(y)]),
+            None => hole.push(num(drill)),
+        }
+        body.push(Sexp::List(hole));
     }
     body.push(Sexp::List(vec![
         Sexp::Symbol("net".into()),
@@ -385,7 +482,8 @@ mod tests {
                 priority: 2,
                 fill: vec![square(9.0)],
             }],
-            thickness: 1.6,
+            thickness: 1.6165,
+            stackup: Some(crate::stackup::known("jlc04161h_7628").unwrap().stackup()),
             outline: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 9.0], [4.0, 12.0]],
             ..Board::default()
         };
@@ -402,6 +500,7 @@ mod tests {
                 Net { index: 2, name: "VCC".into() },
             ],
             footprints: vec![Footprint {
+                windows: Vec::new(),
                 library_id: "Resistor_SMD:R_0805_2012Metric".into(),
                 reference: "R1".into(),
                 uuid: "11111111-1111-1111-1111-111111111111".into(),
@@ -410,6 +509,8 @@ mod tests {
                 layer: Layer::Fcu,
                 pads: vec![
                     Pad {
+                        slot: None,
+                        finish: Some(Finish { mask: vec![Layer::Fcu], paste: vec![Layer::Fcu] }),
                         number: "1".into(),
                         smd: true,
                         shape: PadShape::Roundrect,
@@ -422,6 +523,8 @@ mod tests {
                         footprint: "11111111-1111-1111-1111-111111111111".into(),
                     },
                     Pad {
+                        slot: None,
+                        finish: Some(Finish { mask: vec![Layer::Fcu], paste: vec![] }),
                         number: "2".into(),
                         smd: false,
                         shape: PadShape::Roundrect,
@@ -451,8 +554,11 @@ mod tests {
                 net: 1,
             }],
             zones: vec![],
+            texts: vec![],
+            labels: vec![],
             outline: vec![],
             thickness: 1.6,
+            stackup: None,
         };
         let text = write_board(&board);
         let back = crate::load(&text).expect("written board re-loads");
@@ -474,5 +580,23 @@ mod tests {
         let text = squash(write_board_outlined(&board, [1.0, 2.0], [30.0, 40.0]));
         assert!(text.contains(outline), "{text}");
         assert!(text.contains(r#"(layer "Edge.Cuts")"#), "{text}");
+    }
+
+    /// Mask, paste and slots survive the file; a pad that says nothing gets
+    /// what is usual.
+    #[test]
+    fn pads_are_open_for_solder() {
+        let pad = |body: &str| {
+            let text = format!("(kicad_pcb (footprint \"a\" (layer \"F.Cu\") (at 0 0) (pad {body})))");
+            let board = crate::load::load(&text).unwrap();
+            write_board(&board).split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let slot = pad(r#""S" thru_hole oval (at 0 0) (size 1 2.1) (drill oval 0.6 1.7) (layers "*.Cu" "*.Mask")"#);
+        assert!(slot.contains("(drill oval 0.6 1.7)"), "{slot}");
+        assert!(slot.contains(r#"(layers "F.Cu" "B.Cu" "F.Mask" "B.Mask")"#), "{slot}");
+        let plain = pad(r#""1" smd rect (at 0 0) (size 1 1) (layers "B.Cu")"#);
+        assert!(plain.contains(r#"(layers "B.Cu" "B.Mask" "B.Paste")"#), "{plain}");
+        let window = pad(r#""" smd rect (at 0 0) (size 1 1) (layers "F.Paste")"#);
+        assert!(window.contains(r#"(layers "F.Paste")"#), "{window}");
     }
 }

@@ -1,8 +1,8 @@
-//! The `kicad-cli pcb export gerbers` wrapper: a board's Gerbers, plotted
-//! by KiCad's own plotter.
+//! The `kicad-cli pcb export` wrapper: what a maker needs to make a board,
+//! its Gerbers and its drill file, plotted by KiCad's own plotter.
 //!
 //! [`export_gerbers`] writes a board to a temporary `.kicad_pcb`, runs the
-//! CLI's gerber plot on it, and returns the paths of the plotted files. The
+//! CLI's gerber and drill plots on it, and returns the paths of the plotted files. The
 //! board text comes from [`cw_pcb::write_board`], so a lowered `board{}`
 //! block exports without ever touching a KiCad project file.
 
@@ -28,7 +28,7 @@ impl std::fmt::Display for GerberError {
                 f,
                 "kicad-cli not found on PATH: {error} — install KiCad 10 to export Gerbers"
             ),
-            Self::Failed(text) => write!(f, "kicad-cli pcb export gerbers failed: {text}"),
+            Self::Failed(text) => write!(f, "kicad-cli pcb export failed: {text}"),
             Self::Io(error) => write!(f, "Gerber output directory error: {error}"),
         }
     }
@@ -36,8 +36,8 @@ impl std::fmt::Display for GerberError {
 
 impl std::error::Error for GerberError {}
 
-/// Plots `board_text` as Gerbers into `output_dir` and returns the plotted
-/// files in directory order.
+/// Plots `board_text` into `output_dir`: copper, solder mask, paste, legend
+/// and edge as Gerbers, and the holes. Returns the files in directory order.
 ///
 /// `output_dir` is created when missing. The board is written to a
 /// `board.kicad_pcb` next to the output so the CLI has a real file to
@@ -51,31 +51,38 @@ pub fn export_gerbers(
     let board_path = output_dir.join("board.kicad_pcb");
     std::fs::write(&board_path, board_text).map_err(GerberError::Io)?;
 
-    let output = Command::new("kicad-cli")
-        .args(["pcb", "export", "gerbers", "--layers", &copper_layers(board_text), "-o"])
-        .arg(output_dir)
-        .arg(&board_path)
-        .output()
-        .map_err(GerberError::MissingBinary)?;
-    if !output.status.success() {
-        let text = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let _ = std::fs::remove_file(&board_path);
-        return Err(GerberError::Failed(if text.is_empty() {
-            format!("exit {}", output.status.code().unwrap_or(-1))
-        } else {
-            text
-        }));
+    let layers = format!("{},{OTHERS}", copper_layers(board_text));
+    // The CLI takes the folder of the drill file only with a slash at its end.
+    let folder = output_dir.join("");
+    let plots: [&[&str]; 2] = [&["gerbers", "--layers", &layers], &["drill"]];
+    for plot in plots {
+        let output = Command::new("kicad-cli")
+            .args(["pcb", "export"])
+            .args(plot)
+            .arg("-o")
+            .arg(&folder)
+            .arg(&board_path)
+            .output()
+            .map_err(GerberError::MissingBinary)?;
+        if !output.status.success() {
+            let text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let _ = std::fs::remove_file(&board_path);
+            return Err(GerberError::Failed(if text.is_empty() {
+                format!("exit {}", output.status.code().unwrap_or(-1))
+            } else {
+                text
+            }));
+        }
     }
 
-    // KiCad plots copper, paste, adhesive, courtyard and margin layers with
-    // assorted extensions; collect every Gerber-family file in the output.
+    // KiCad gives each layer an extension of its own.
     let is_gerber = |path: &Path| {
         path.extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| {
                 matches!(
                     e.to_ascii_lowercase().as_str(),
-                    "gbr" | "gtl" | "gbl" | "gtp" | "gbp" | "gta" | "gba" | "gml" | "gm1"
+                    "gbr" | "gtl" | "gbl" | "gts" | "gbs" | "gto" | "gbo" | "gtp" | "gbp" | "gta" | "gba" | "gml" | "gm1" | "drl"
                 ) || is_inner(e)
             })
     };
@@ -87,6 +94,9 @@ pub fn export_gerbers(
     files.sort();
     Ok(files)
 }
+
+/// The layers beside the copper that a board is made of.
+const OTHERS: &str = "F.Mask,B.Mask,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,Edge.Cuts";
 
 /// Whether an extension is that of an inner copper layer: `g1`, `g2`, …
 fn is_inner(extension: &str) -> bool {

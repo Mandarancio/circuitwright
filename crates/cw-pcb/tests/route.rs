@@ -11,6 +11,8 @@ use cw_pcb::{
 fn pad(number: usize, at: [f64; 2], size: [f64; 2], net: usize, drill: Option<f64>) -> Pad {
     let layers = if drill.is_some() { vec![Layer::Fcu, Layer::Bcu] } else { vec![Layer::Fcu] };
     Pad {
+        slot: None,
+        finish: None,
         number: number.to_string(),
         smd: drill.is_none(),
         shape: if drill.is_some() { PadShape::Round } else { PadShape::Rect },
@@ -26,6 +28,7 @@ fn pad(number: usize, at: [f64; 2], size: [f64; 2], net: usize, drill: Option<f6
 
 fn part(name: &str, at: [f64; 2], pads: Vec<Pad>) -> Footprint {
     Footprint {
+        windows: Vec::new(),
         library_id: String::new(),
         reference: name.into(),
         uuid: name.into(),
@@ -44,7 +47,7 @@ fn board(footprints: Vec<Footprint>) -> Board {
 }
 
 fn all(board: &Board, width: f64) -> Vec<Order> {
-    (1..board.nets.len()).map(|net| Order { net, width }).collect()
+    (1..board.nets.len()).map(|net| Order::new(net, width)).collect()
 }
 
 /// Routes everything and checks what holds for every result.
@@ -98,7 +101,7 @@ fn length(board: &Board, which: impl Fn(&cw_pcb::Segment) -> bool) -> f64 {
 
 #[test]
 fn a_straight_connection_is_one_straight_track() {
-    let board = routed(columns(&[1]), &[Order { net: 1, width: 0.25 }], &Rules::default());
+    let board = routed(columns(&[1]), &[Order::new(1, 0.25)], &Rules::default());
     assert!(ratsnest(&board).is_empty());
     let length = length(&board, |_| true);
     assert!((length - 20.0).abs() < 0.2, "{length}");
@@ -141,7 +144,7 @@ fn a_wide_track_narrows_to_enter_a_small_pad() {
         part("U1", [0.0, 0.0], (0..5).map(pin).collect()),
         part("J1", [1.0, -10.0], vec![pad(1, [0.0, 0.0], [2.0, 2.0], 1, Some(1.0))]),
     ]);
-    let board = routed(start, &[Order { net: 1, width: 1.0 }], &Rules::default());
+    let board = routed(start, &[Order::new(1, 1.0)], &Rules::default());
     assert!(ratsnest(&board).is_empty());
     let (wide, narrow) = (length(&board, |s| s.width > 0.99), length(&board, |s| s.width < 0.99));
     assert!(wide > 6.0 && narrow < 4.0, "{wide} {narrow}");
@@ -153,7 +156,7 @@ fn parts_on_both_sides_are_joined_by_a_via() {
     under.layer = Layer::Bcu;
     under.pads[0].layers = vec![Layer::Bcu];
     let over = part("R1", [0.0, 0.0], vec![pad(1, [0.0, 0.0], [1.0, 1.0], 1, None)]);
-    let order = [Order { net: 1, width: 0.25 }];
+    let order = [Order::new(1, 0.25)];
     let board = routed(board(vec![over, under]), &order, &Rules::default());
     assert!(ratsnest(&board).is_empty());
     assert_eq!(board.vias.len(), 1);
@@ -344,7 +347,7 @@ fn pair_board(there: [usize; 2]) -> Board {
 }
 
 fn usb() -> Pair {
-    Pair { nets: [1, 2], width: 0.2, gap: 0.15 }
+    Pair { nets: [1, 2], width: 0.2, gap: 0.15, on: Vec::new() }
 }
 
 /// How much of net `a` has net `b` beside it at `gap`.
@@ -375,7 +378,7 @@ fn a_pair_runs_side_by_side_and_is_equally_long() {
     // Also when the pins are the other way round at the other end.
     for there in [[1, 2], [2, 1]] {
         let start = pair_board(there);
-        let orders = (3..=6).map(|net| Order { net, width: 0.2 }).collect();
+        let orders = (3..=6).map(|net| Order::new(net, 0.2)).collect();
         let plan = Plan { orders, pairs: vec![usb()], ..Plan::default() };
         let (board, done) = planned(start, &plan);
         assert!(ratsnest(&board).is_empty(), "{:?}", ratsnest(&board));
@@ -400,13 +403,39 @@ fn a_pair_changes_sides_together() {
         net,
     };
     start.segments.push(wall(0));
-    let orders = (3..=6).map(|net| Order { net, width: 0.2 }).collect();
+    let orders = (3..=6).map(|net| Order::new(net, 0.2)).collect();
     let plan = Plan { orders, pairs: vec![usb()], ..Plan::default() };
     let done = cw_pcb::route(&start, &plan, &AtomicBool::new(false)).unwrap();
     assert!(done.unrouted.is_empty() && done.uncoupled.is_empty(), "{done:?}");
     let vias = |net: usize| done.vias.iter().filter(|via| via.net == net).count();
     assert_eq!((vias(1), vias(2)), (2, 2));
     planned(start, &plan);
+}
+
+/// A USB-C connector has both lines twice, in turns, and a chip for
+/// protection has them on both of its sides.
+#[test]
+fn a_pair_on_two_pads_of_a_part_is_whole() {
+    let row = |name: &str, y: f64, pitch: f64, rows: &[(f64, &[usize])]| {
+        let pads = rows.iter().flat_map(|(down, nets)| {
+            let middle = (nets.len() - 1) as f64 / 2.0;
+            let at = move |i: usize| [(i as f64 - middle) * pitch, *down];
+            nets.iter().enumerate().map(move |(i, net)| (at(i), *net))
+        });
+        let size = [pitch * 0.6, 1.0];
+        let pads = pads.enumerate().map(|(i, (at, net))| pad(i, at, size, net, None)).collect();
+        part(name, [0.0, y], pads)
+    };
+    let start = board(vec![
+        row("J1", 0.0, 0.5, &[(0.0, &[1, 2, 1, 2])]),
+        row("U1", 7.0, 0.95, &[(0.0, &[1, 3, 2]), (2.3, &[1, 4, 2])]),
+        row("R1", 13.0, 1.2, &[(0.0, &[1, 2])]),
+    ]);
+    let (board, done) = planned(start, &Plan { pairs: vec![usb()], ..Plan::default() });
+    assert!(ratsnest(&board).is_empty());
+    assert!(done.uncoupled.is_empty());
+    // It does not go around the chip.
+    assert!(board.segments.iter().all(|track| track.start[0].abs() < 2.0), "{:?}", board.segments);
 }
 
 #[test]
@@ -498,7 +527,7 @@ fn pairs_of_any_width_and_gap_stay_together() {
     std::thread::scope(|scope| {
         for (width, gap) in [(0.15, 0.15), (0.13, 0.17), (0.2, 0.2), (0.3, 0.127), (0.1, 0.1)] {
             scope.spawn(move || {
-                let pair = Pair { nets: [1, 2], width, gap };
+                let pair = Pair { nets: [1, 2], width, gap, on: Vec::new() };
                 let start = pair_board([1, 2]);
                 let (board, done) = planned(start, &Plan { pairs: vec![pair], ..routes_3_to_6() });
                 assert!(done.uncoupled.is_empty(), "{width} {gap}");
@@ -510,7 +539,7 @@ fn pairs_of_any_width_and_gap_stay_together() {
 }
 
 fn routes_3_to_6() -> Plan {
-    let orders = (3..=6).map(|net| Order { net, width: 0.2 }).collect();
+    let orders = (3..=6).map(|net| Order::new(net, 0.2)).collect();
     Plan { orders, ..Plan::default() }
 }
 

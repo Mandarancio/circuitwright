@@ -109,6 +109,16 @@ pub fn show(
     scene: &Scene,
     nav: &mut Nav,
 ) -> Option<Click<String>> {
+    draw(ui, rect, scene, nav).0
+}
+
+/// Like [`show`], and also returns what the mouse does there.
+pub fn draw(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    scene: &Scene,
+    nav: &mut Nav,
+) -> (Option<Click<String>>, egui::Response) {
     let (board, layer) = (scene.board, scene.layer);
     let has_body = has_body(scene);
     let bounds = extent(scene);
@@ -116,7 +126,7 @@ pub fn show(
     let painter = ui.painter().with_clip_rect(rect);
     nav.paint_grid(&painter, rect, GRID);
     if bounds.is_empty() {
-        return None;
+        return (None, response);
     }
     let at = |point: [f64; 2]| nav.to_screen(rect, point);
     let mm = |value: f64| (value * f64::from(nav.scale())) as f32;
@@ -229,16 +239,12 @@ pub fn show(
         let outline = body.expand(mm(0.3).max(2.0));
         painter.rect_stroke(outline, 1.0, edge, egui::StrokeKind::Outside);
 
-        // Names, as large as the part has room for.
-        let size = (mm(1.3)).min(16.0);
-        if size >= LABEL_FLOOR && !footprint.reference.is_empty() {
-            painter.text(
-                outline.center_top() - egui::vec2(0.0, 3.0),
-                egui::Align2::CENTER_BOTTOM,
-                &footprint.reference,
-                egui::FontId::proportional(size.max(10.0)),
-                if picked { theme::PICKED } else { SILK },
-            );
+        if let Some(label) = board.label(footprint) {
+            let ink = match picked {
+                true => theme::PICKED,
+                false => SILK.gamma_multiply(if near { 1.0 } else { 0.45 }),
+            };
+            letter(&painter, at(label.at), mm(label.size), &label, ink);
         }
         for pad in &footprint.pads {
             let room = mm(pad.extent()[0].min(pad.extent()[1])) * 0.6;
@@ -264,6 +270,10 @@ pub fn show(
             painter.circle_filled(at(via.at), mm(via.drill) / 2.0, DRILL);
         }
     }
+    for text in &board.texts {
+        let ink = SILK.gamma_multiply(if text.layer == layer { 1.0 } else { 0.45 });
+        letter(&painter, at(text.at), mm(text.size), text, ink);
+    }
     for rat in scene.rats {
         painter.line_segment([at(rat.a), at(rat.b)], egui::Stroke::new(1.0, RATS));
     }
@@ -278,11 +288,24 @@ pub fn show(
             SILK,
         );
     }
-    if clicked.as_ref().is_some_and(|click| click.twice && click.on.is_none()) {
+    if clicked.as_ref().is_some_and(|click| click.twice && click.on.is_none()) && !nav.hands {
         nav.fit();
         ui.ctx().request_repaint();
     }
-    clicked
+    (clicked, response)
+}
+
+/// Writes a text of the silkscreen around `centre`, with letters `high`.
+fn letter(painter: &egui::Painter, centre: egui::Pos2, high: f32, text: &cw_pcb::Text, ink: egui::Color32) {
+    // A font is measured with what is above and below its capitals.
+    let size = high / 0.72;
+    if size < LABEL_FLOOR {
+        return;
+    }
+    let galley = painter.layout_no_wrap(text.text.clone(), egui::FontId::proportional(size), ink);
+    let angle = -(text.rotation as f32).to_radians();
+    let corner = egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
+    painter.add(egui::epaint::TextShape::new(centre - corner, galley, ink).with_angle(angle));
 }
 
 /// The copper of each zone in strips, and its rim.
@@ -346,7 +369,7 @@ fn draw_pad(
 
 /// The footprint's axis-aligned body, in board coordinates: the smallest
 /// box holding every pad.
-fn footprint_body(footprint: &cw_pcb::Footprint) -> Bounds {
+pub(crate) fn footprint_body(footprint: &cw_pcb::Footprint) -> Bounds {
     let mut bounds = Bounds::EMPTY;
     for pad in &footprint.pads {
         let centre = footprint.pad_centre(pad);
@@ -382,7 +405,7 @@ fn bounds_of(corners: Option<([f64; 2], [f64; 2])>) -> Bounds {
 }
 
 /// The solid copper ink of a layer.
-fn solid(layer: Layer) -> egui::Color32 {
+pub(crate) fn solid(layer: Layer) -> egui::Color32 {
     match layer {
         Layer::Fcu => TOP_COPPER,
         Layer::Inner(number) => {

@@ -7,6 +7,7 @@
 //! about egui; geometry is plain millimetres.
 
 pub mod board;
+pub mod copper;
 pub mod drc;
 pub mod format;
 mod geometry;
@@ -17,15 +18,19 @@ pub mod outline;
 pub mod plane;
 pub mod ratsnest;
 pub mod route;
+pub mod impedance;
+pub mod stackup;
 pub mod stand_in;
 pub mod write;
 
 pub use board::{
-    Board, Footprint, Layer, MOST_INNER, Model, Net, Pad, PadShape, Segment, Via, Zone,
+    Board, Finish, Footprint, Label, Layer, MOST_INNER, Model, Net, Pad, PadShape, Segment, Text, Via, Zone, rotated,
 };
 pub use format::{FORMATS, Format};
 pub use drc::{DrcCheck, Obstacle, Violation, least_gap, nearest, run_drc};
 pub use load::load;
+pub use impedance::Line;
+pub use stackup::{STACKUPS, Sheet, Stackup};
 pub use memory::{Kept, Memory, reroute};
 pub use outline::{area, body, bounds, edge, outside, overlap};
 pub use plane::{pour, pour_all};

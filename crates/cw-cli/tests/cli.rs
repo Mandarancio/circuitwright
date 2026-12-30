@@ -1084,6 +1084,10 @@ fn build_makes_gerbers_and_a_model_when_asked() {
     let files = built["files"].as_array().unwrap();
     let ends = |ending: &str| files.iter().any(|file| file.as_str().unwrap().ends_with(ending));
     assert!(ends(".gtl") && ends(".gbl") && ends(".glb"), "{files:?}");
+    // A maker needs the mask, the legend, the edge and the holes as well.
+    for ending in [".gts", ".gbs", ".gtp", ".gto", ".gm1", ".drl"] {
+        assert!(ends(ending), "{ending}: {files:?}");
+    }
 }
 
 #[test]

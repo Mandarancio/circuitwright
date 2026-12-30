@@ -324,7 +324,7 @@ fn every_name_in_the_examples_is_known() {
     let mut examples = vec!["blinker", "sensor"];
     // Its parts are from KiCad's libraries.
     if cw_kicad::installed::symbol("MCU_RaspberryPi:RP2354A").is_ok() {
-        examples.push("daq");
+        examples.extend(["daq", "quad"]);
     }
     for example in examples {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(example);
@@ -526,4 +526,19 @@ fn names_in_tracks_and_widths_are_names() {
     has("route all 0.2mm at ", "R1");
     has("route ", "power");
     has("layers ", "auto");
+}
+
+#[test]
+fn a_circuit_has_a_board_of_its_own() {
+    let code = "VCC = 5V\nR1 = 1k\ncircuit f {\n    input in\n    R1, C1 = 2k\n    in -- R1 -- mid -- C1 -- GND\n    \
+                board {\n        place R1 at 0, 0\n        place C1 at 3, 0\n    }\n}\nF1, F2 = f { in = VCC }\n\
+                board {\n    place F1 at 1, 1\n    place R1 at 5, 5\n}\n";
+    let at = |from: &str, to: &str| code.replacen(from, to, 1);
+    let go = |code: String| definition(&[("main.ecl", &code)]);
+    assert_eq!(go(at("place C1", "place C|1")), "main.ecl:5 C1");
+    assert_eq!(go(at("place F1", "place F|1")), "main.ecl:12 F1");
+    // Without a place are F2, and what is in it.
+    let offered = |code: String| labels(&[("main.ecl", &code)]);
+    assert_eq!(offered(at("place R1 at 5, 5", "place |")), ["F2", "F2.C1", "F2.R1", "R1"]);
+    assert_eq!(offered(at("place C1 at 3, 0", "place |")), ["C1"]);
 }

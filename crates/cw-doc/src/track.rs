@@ -12,6 +12,17 @@ use crate::lower::{layer_name, side};
 /// part and the numbers of the pin's pads.
 pub(crate) type Pins = HashMap<String, (String, Vec<String>)>;
 
+/// Where in the code what is on a board by hand is said.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Hand {
+    /// Of the board's first segments and vias, which are those laid by hand.
+    pub segments: Vec<Span>,
+    pub vias: Vec<Span>,
+    /// Of its zones, while it has the layers that the code says.
+    pub zones: Vec<Span>,
+    pub texts: Vec<Span>,
+}
+
 /// What a piece of copper is, to tell where it is too near to something.
 struct Piece {
     net: usize,
@@ -30,9 +41,11 @@ pub(crate) fn lay(
     usual: f64,
     board: &mut Board,
     warnings: &mut Vec<Diagnostic>,
-) {
+) -> Hand {
+    let mut hand = Hand::default();
     let mut laid: Vec<(Span, Vec<Piece>)> = Vec::new();
     for item in items {
+        let before = [board.segments.len(), board.vias.len()];
         let done = match item {
             ast::BoardItem::Track(track) => {
                 lay_track(track, pins, plan, usual, board, warnings).map(|pieces| (track.span, pieces))
@@ -44,6 +57,10 @@ pub(crate) fn lay(
             }
             _ => continue,
         };
+        if let Some((span, _)) = &done {
+            hand.segments.extend(vec![*span; board.segments.len() - before[0]]);
+            hand.vias.extend(vec![*span; board.vias.len() - before[1]]);
+        }
         laid.extend(done);
     }
     // Only now all of it is there.
@@ -68,6 +85,7 @@ pub(crate) fn lay(
         };
         warnings.push(Diagnostic::warning(span, message));
     }
+    hand
 }
 
 fn add_via(board: &mut Board, plan: &Plan, at: [f64; 2], net: usize) -> Piece {
@@ -168,11 +186,24 @@ fn lay_track(
         layers.push(stated.unwrap_or(before));
     }
 
-    let width = track.width.as_ref().map(|width| width.length_mm()).filter(|width| *width > 0.0);
-    let width = width
-        .or(plan.orders.iter().find(|order| order.net == net).map(|order| order.width))
-        .or(plan.pairs.iter().find(|pair| pair.nets.contains(&net)).map(|pair| pair.width))
-        .unwrap_or(usual);
+    let stated = track.width.as_ref().map(|width| width.length_mm()).filter(|width| *width > 0.0);
+    let order = plan.orders.iter().find(|order| order.net == net);
+    let pair = plan.pairs.iter().find(|pair| pair.nets.contains(&net)).map(|pair| pair.width);
+    let usual = |layer: Layer| order.map(|order| order.width_on(layer)).or(pair).unwrap_or(usual);
+    // An impedance is lost where the width or the plane is another.
+    if let Some(order) = order.filter(|order| !order.on.is_empty()) {
+        let used = &layers[..layers.len() - 1];
+        if let Some(layer) = used.iter().find(|layer| order.on.iter().all(|on| on.0 != **layer)) {
+            let layer = layer_name(*layer);
+            warn(track.span, format!("no plane is next to this net on `{layer}`: it has not its impedance there"));
+        } else if let Some((width, layer)) = stated.and_then(|width| {
+            let off = |layer: &&Layer| (width / order.width_on(**layer) - 1.0).abs() > 0.1;
+            used.iter().find(off).map(|layer| (order.width_on(*layer), layer))
+        }) {
+            let layer = layer_name(*layer);
+            warn(track.span, format!("for its impedance this has to be {width:.3} mm wide on `{layer}`"));
+        }
+    }
     let mut pieces = Vec::new();
     for (index, place) in places.iter().enumerate() {
         let own = place.pad.and_then(|pad| pad.1);
@@ -192,6 +223,7 @@ fn lay_track(
         }
         let Some(next) = places.get(index + 1).filter(|next| next.at != place.at) else { continue };
         let layer = layers[index];
+        let width = stated.unwrap_or_else(|| usual(layer));
         board.segments.push(Segment { start: place.at, end: next.at, width, layer, net });
         pieces.push(Piece { net, line: (place.at, next.at), width, layers: vec![layer] });
     }

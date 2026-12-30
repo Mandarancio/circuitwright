@@ -36,8 +36,20 @@ impl std::error::Error for GlbError {}
 /// The board is read where it is, so models it names relative to its
 /// project resolve.
 pub fn export_glb(board: &Path) -> Result<Vec<u8>, GlbError> {
-    let out = std::env::temp_dir().join(format!("circuitwright-{}.glb", uuid::Uuid::new_v4()));
+    // A folder of its own: KiCad first writes to `$tempfile$.glb`, always of
+    // that name, so two exports side by side would spoil each other's.
+    let dir = std::env::temp_dir().join(format!("circuitwright-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).map_err(GlbError::Io)?;
+    let glb = export_in(&dir, board);
+    let _ = std::fs::remove_dir_all(&dir);
+    glb
+}
+
+fn export_in(dir: &Path, board: &Path) -> Result<Vec<u8>, GlbError> {
+    let out = dir.join("board.glb");
+    let board = std::path::absolute(board).map_err(GlbError::Io)?;
     let output = Command::new("kicad-cli")
+        .current_dir(dir)
         .args(["pcb", "export", "glb", "--subst-models"])
         .args(["--include-tracks", "--include-pads", "--include-zones"])
         .args(["--include-silkscreen", "-o"])
@@ -48,9 +60,7 @@ pub fn export_glb(board: &Path) -> Result<Vec<u8>, GlbError> {
     // A component model KiCad cannot find is a complaint, not a failure:
     // what counts is whether there is a model.
     if out.exists() {
-        let glb = std::fs::read(&out).map_err(GlbError::Io);
-        let _ = std::fs::remove_file(&out);
-        return glb;
+        return std::fs::read(&out).map_err(GlbError::Io);
     }
     let said = complaint(
         &String::from_utf8_lossy(&output.stderr),
@@ -121,6 +131,29 @@ mod tests {
         let glb = export_glb(&dir.join("b.kicad_pcb"));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(glb.expect("exports").starts_with(b"glTF"));
+    }
+
+    #[test]
+    fn exports_side_by_side_do_not_mix() {
+        if !has_kicad() {
+            return;
+        }
+        let dir = board(
+            r#"(gr_rect (start 0 0) (end 20 10) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))"#,
+        );
+        let path = dir.join("b.kicad_pcb");
+        let one = || export_glb(&path).map_err(|error| error.to_string());
+        let all: Vec<_> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..6).map(|_| scope.spawn(one)).collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        // The length a `.glb` states is that of the whole file.
+        for glb in all {
+            let glb = glb.expect("exports");
+            let stated = u32::from_le_bytes(glb[8..12].try_into().unwrap());
+            assert_eq!(stated as usize, glb.len());
+        }
     }
 
     #[test]

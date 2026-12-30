@@ -470,6 +470,7 @@ mod tests {
 
     fn hole(board: &mut Board, at: [f64; 2], net: usize) {
         board.footprints.push(Footprint {
+            windows: Vec::new(),
             library_id: String::new(),
             reference: format!("P{}", board.footprints.len()),
             uuid: String::new(),
@@ -477,6 +478,8 @@ mod tests {
             rotation: 0.0,
             layer: Layer::Fcu,
             pads: vec![Pad {
+                slot: None,
+                finish: None,
                 number: "1".into(),
                 smd: false,
                 shape: PadShape::Round,

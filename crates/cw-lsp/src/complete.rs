@@ -45,28 +45,39 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("sheet", "simulate", "what to simulate: `simulate { op }`"),
     ("sheet", "test", "what has to be true: `test \"x\" { voltage out = 3.3V }`"),
     ("sheet", "board", "where the parts are and what is routed"),
+    ("sheet", "sheet", "where parts are on the schematic: `sheet { place U1 at 20, 10 }`"),
     ("circuit", "input", "a port that has to be connected: `input in`"),
+    ("circuit", "board", "its layout, for `place A1 at 10, 10` to put all of it on the board"),
     ("circuit", "output", "a port: `output out`"),
     ("circuit", "bidir", "a port for both directions"),
     ("circuit", "interface", "what nets are for, which the linter goes by: `interface i2c data, clock`"),
     ("circuit", "param", "a value an instance can replace: `param r = 1k`"),
     ("board", "place", "puts a part somewhere, in mm: `place R1 at 10, 5`"),
-    ("board", "route", "lays the tracks of nets: `route VCC, GND 0.5mm`"),
+    ("board", "route", "lays the tracks of nets: `route VCC, GND 0.5mm`, `route RF 50ohm`"),
     ("board", "track", "a track laid by hand: `track R1.2 to 15, 8 on bottom to C1.1 width 0.5mm`"),
     ("board", "via", "a via laid by hand: `via GND at 10, 5`"),
+    ("board", "text", "on the silkscreen: `text \"v1.2\" at 10, 5 size 1.5`"),
+    ("board", "label", "where a part's name is on the silkscreen, from the part: `label R1 at 0, -2`"),
     ("board", "plane", "fills a layer with a net: `plane GND on inner1`"),
     ("board", "size", "how large the board is, in mm: `size 100, 80 corner 3`"),
     ("board", "format", "a standard board or case: `format din_4`"),
     ("board", "outline", "the board's edge by its corners: `outline 0, 0 to 50, 0 to 50, 30`"),
     ("board", "hole", "a mounting hole: `hole 5, 5 m3`"),
     ("board", "holes", "a mounting hole in each corner: `holes m3 inset 4`"),
-    ("board", "pair", "two nets side by side: `pair P, N 0.2mm gap 0.15mm`"),
+    ("board", "pair", "two nets side by side: `pair P, N 90ohm`, or `pair P, N 0.2mm gap 0.15mm`"),
+    ("board", "stackup", "what the board is made of: `stackup jlc04161h_7628`, or `stackup { copper 35um … }`"),
     ("board", "match", "makes nets equally long: `match D0, D1 within 0.3mm`"),
     ("board", "layers", "how many layers of copper: `layers 4`, or `layers auto` for as few as do"),
     ("board", "rules", "what the copper has to keep to"),
+    ("in sheet", "place", "puts a part on the sheet, in steps of the grid: `place U1 at 20, 10`"),
+    ("in sheet", "tag", "a net's name at each pin, in place of wires: `tag out`"),
+    ("in sheet", "wire", "wires for a net, however far it is: `wire out`"),
     ("rules", "clearance", "the least gap between two nets"),
     ("rules", "track_width", "for a route without a width"),
     ("rules", "via", "its size and its drill: `via 0.6mm 0.3mm`"),
+    ("stackup", "copper", "a layer of copper: `copper 35um`"),
+    ("stackup", "prepreg", "between two layers, its thickness and dielectric constant: `prepreg 0.21mm 4.4`"),
+    ("stackup", "core", "between two layers, its thickness and dielectric constant: `core 1.065mm 4.6`"),
     ("simulate", "op", "the resting point; the tests need it"),
     ("simulate", "ac", "over frequency: `ac 1Hz to 1MHz points 20`"),
     ("simulate", "tran", "over time: `tran 10ms step 1us`"),
@@ -86,6 +97,9 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("on board", "width", "how wide a track is: `width 0.5mm`"),
     ("on board", "on", "the layer: `on bottom`"),
     ("on board", "rotated", "the angle, in degrees: `rotated 90`"),
+    ("on board", "mirrored", "seen from behind: `mirrored`"),
+    ("on board", "size", "how high the letters are, in mm: `size 1.5`"),
+    ("on board", "off", "leaves it out: `route SDA off`, `label R1 off`"),
     ("on board", "gap", "what is between the tracks of a pair"),
     ("on board", "within", "how much lengths may differ, or the region of a plane"),
     ("on board", "to", "the next corner: `0, 0 to 50, 30`"),
@@ -214,7 +228,7 @@ impl Project {
                     return LAYERS.iter().map(|layer| keyword(layer, "a layer")).collect();
                 }
                 match first {
-                    "place" if line.len() == 1 => self.unplaced(),
+                    "place" if line.len() == 1 => self.unplaced(scope),
                     "place" => {
                         let has = |word: &str| line.iter().any(|token| {
                             matches!(token, Token::Ident { name, .. } if name == word)
@@ -228,6 +242,9 @@ impl Project {
                         known
                     }
                     "layers" if line.len() == 1 => vec![keyword("auto", "as few as the tracks need")],
+                    "stackup" if line.len() == 1 => {
+                        cw_pcb::STACKUPS.iter().map(|known| keyword(known.name, known.title)).collect()
+                    }
                     "layers" | "rules" | "stackup" => Vec::new(),
                     // After the width: `route all 0.15mm at U3`.
                     "route" if matches!(last, Some(Token::Number { .. })) => {
@@ -238,6 +255,19 @@ impl Project {
                     }
                     "track" if line.len() == 1 || matches!(last, Some(Token::Ident { name, .. }) if name == "to") => {
                         self.things(scope)
+                    }
+                    "label" if line.len() == 1 => self.all_parts(scope),
+                    "text" | "label" => {
+                        let known: &[&str] = match first {
+                            "text" => &["at", "on", "rotated", "size"],
+                            _ => &["at", "rotated", "size", "off"],
+                        };
+                        let said = |word: &str| line.iter().any(|token| {
+                            matches!(token, Token::Ident { name, .. } if name == word)
+                        });
+                        let mut words = words("on board");
+                        words.retain(|w| known.contains(&w.label.as_str()) && !said(&w.label));
+                        words
                     }
                     "via" if line.len() == 2 => {
                         words("on board").into_iter().filter(|word| word.label == "at").collect()
@@ -293,6 +323,24 @@ impl Project {
                     }
                 }
             }
+            "sheet" if line.is_empty() => words("in sheet"),
+            "sheet" => match first {
+                "place" if line.len() == 1 => self.all_parts(SHEET),
+                "place" => {
+                    let has = |word: &str| line.iter().any(|token| {
+                        matches!(token, Token::Ident { name, .. } if name == word)
+                    });
+                    let mut known = words("on board");
+                    known.retain(|word| match word.label.as_str() {
+                        "at" => !has("at"),
+                        "rotated" | "mirrored" => has("at") && !has(&word.label),
+                        _ => false,
+                    });
+                    known
+                }
+                _ if listed => self.things(scope),
+                _ => Vec::new(),
+            },
             "simulate" if line.is_empty() => words("simulate"),
             "simulate" if first == "dc" && line.len() == 1 => {
                 let mut supplies = self.things(scope);
@@ -302,9 +350,9 @@ impl Project {
             "test" if line.is_empty() => words("test"),
             "test" if line.len() == 1 => match first {
                 "voltage" | "node" => self.things(scope),
-                _ => self.all_parts(),
+                _ => self.all_parts(SHEET),
             },
-            "part" | "rules" if line.is_empty() => words(word),
+            "part" | "rules" | "stackup" if line.is_empty() => words(word),
             _ => Vec::new(),
         }
     }
@@ -473,16 +521,30 @@ impl Project {
         }
     }
 
-    /// The parts of the design by their paths, those in circuits too.
-    fn all_parts(&self) -> Vec<Completion> {
+    /// The parts of the design, or of a circuit, by their paths, those in
+    /// circuits in use too.
+    fn all_parts(&self, scope: usize) -> Vec<Completion> {
         let mut parts = Vec::new();
-        self.parts_in(SHEET, "", 0, &mut parts);
+        self.parts_in(scope, "", 0, &mut parts);
         parts
     }
 
-    fn unplaced(&self) -> Vec<Completion> {
-        let mut parts = self.all_parts();
-        parts.retain(|part| !self.index.placed.contains(&part.label));
+    /// The parts that a board does not place, and the circuits in use that
+    /// have a layout.
+    fn unplaced(&self, scope: usize) -> Vec<Completion> {
+        let mut parts = self.all_parts(scope);
+        for (name, symbol) in &self.index.scopes[scope].things {
+            let laid_out = |inner| self.index.placed.iter().any(|placed| placed.0 == inner);
+            if self.index.symbols[*symbol].kind == Kind::Instance && self.index.inside(*symbol).is_some_and(laid_out) {
+                parts.push(self.called(name, *symbol));
+            }
+        }
+        let placed = |name: &str| self.index.placed.iter().any(|placed| placed.0 == scope && placed.1 == name);
+        parts.retain(|part| {
+            // With all of its circuit, or by itself.
+            let mut around = part.label.match_indices('.').map(|(at, _)| &part.label[..at]);
+            !placed(&part.label) && !around.any(placed)
+        });
         parts
     }
 

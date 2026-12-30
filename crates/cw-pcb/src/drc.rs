@@ -361,6 +361,8 @@ mod tests {
 
     fn pad(reference: &str, number: &str, net: usize, at: [f64; 2]) -> Pad {
         Pad {
+            slot: None,
+            finish: None,
             number: number.into(),
             smd: true,
             shape: PadShape::Roundrect,
@@ -389,6 +391,7 @@ mod tests {
     #[test]
     fn clean_board_passes_every_check() {
         let board = board_with(vec![Footprint {
+            windows: Vec::new(),
             library_id: "R".into(),
             reference: "R1".into(),
             uuid: "f1".into(),
@@ -406,6 +409,7 @@ mod tests {
     fn overlapping_pads_on_different_nets_short() {
         let board = board_with(vec![
             Footprint {
+                windows: Vec::new(),
                 library_id: "R".into(),
                 reference: "R1".into(),
                 uuid: "f1".into(),
@@ -416,6 +420,7 @@ mod tests {
                 models: Vec::new(),
             },
             Footprint {
+                windows: Vec::new(),
                 library_id: "C".into(),
                 reference: "C1".into(),
                 uuid: "f2".into(),
@@ -435,6 +440,7 @@ mod tests {
     #[test]
     fn thin_track_and_small_pad_flag() {
         let mut board = board_with(vec![Footprint {
+            windows: Vec::new(),
             library_id: "R".into(),
             reference: "R1".into(),
             uuid: "f1".into(),
@@ -460,6 +466,7 @@ mod tests {
     #[test]
     fn via_in_wrong_net_pad_shorts() {
         let mut board = board_with(vec![Footprint {
+            windows: Vec::new(),
             library_id: "R".into(),
             reference: "R1".into(),
             uuid: "f1".into(),
@@ -483,6 +490,7 @@ mod tests {
     /// A track over the middle of a pad, with both of its ends elsewhere.
     fn crossing(layer: crate::Layer) -> Board {
         let mut board = board_with(vec![Footprint {
+            windows: Vec::new(),
             library_id: "R".into(),
             reference: "R1".into(),
             uuid: "f1".into(),
@@ -526,6 +534,7 @@ mod tests {
         // A footprint rotated 90°: pad at local (1, 0) lands at board
         // (0, 1) relative to the footprint origin.
         let board = board_with(vec![Footprint {
+            windows: Vec::new(),
             library_id: "R".into(),
             reference: "R1".into(),
             uuid: "f1".into(),

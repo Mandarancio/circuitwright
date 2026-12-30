@@ -41,6 +41,31 @@ impl Meanings {
         self.things.get(&(circuit.clone(), name.to_string())).map_or(&[], Vec::as_slice)
     }
 
+    /// What the code of the sheet can call a net by, which the netlist calls
+    /// `net`: a name of its own, or else a pin on it. `paths` has the names
+    /// of the parts.
+    pub fn name_of(
+        &self,
+        net: &str,
+        netlist: &cw_netlist::Netlist,
+        paths: &std::collections::BTreeMap<String, String>,
+    ) -> Option<String> {
+        let is = |thing: &(String, Thing)| matches!(&thing.1, Thing::Net(name) if name == net);
+        let sheet = self.things.iter().filter(|(key, all)| key.0.is_none() && all.iter().any(is));
+        let mut names: Vec<&String> = sheet.map(|(key, _)| &key.1).collect();
+        // The one it goes by first, then the shortest.
+        names.sort_by_key(|name| (name.as_str() != net, name.len(), name.as_str()));
+        if let Some(name) = names.first() {
+            return Some(name.to_string());
+        }
+        let found = netlist.nets.iter().find(|one| one.name == net)?;
+        found.pins.iter().find_map(|pin| {
+            let symbol = netlist.symbols.iter().find(|symbol| symbol.uuid == pin.symbol)?;
+            let part = crate::lower::symbol_reference(symbol)?;
+            Some(format!("{}.{}", paths.get(&part)?, pin.number))
+        })
+    }
+
     /// What the references in each use of a circuit begin with.
     pub fn uses(&self, circuit: &Circuit) -> Vec<&str> {
         let inside = self.things.iter().filter(|(key, _)| key.0 == *circuit);

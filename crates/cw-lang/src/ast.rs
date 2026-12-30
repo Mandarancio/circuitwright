@@ -36,6 +36,8 @@ pub enum Item {
     NetDecl(NetDecl),
     /// `interface i2c data, clock`.
     Interface(Interface),
+    /// `sheet { place U1 at 20, 10 }`.
+    Sheet(SheetBlock),
     Test(TestBlock),
     Assign(Assign),
     Connect(Connect),
@@ -227,6 +229,32 @@ pub enum BoardItem {
     Holes(Holes),
     Track(Track),
     Via(Via),
+    Text(BoardText),
+    Label(PartLabel),
+}
+
+/// `text "v1.2" at 10, 5 on bottom rotated 90 size 1.5`, on the silkscreen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardText {
+    pub text: String,
+    pub at: [Value; 2],
+    pub layer: Option<Ident>,
+    pub rot: Option<Value>,
+    /// How high its letters are.
+    pub size: Option<Value>,
+    pub span: Span,
+}
+
+/// `label R1 at 0, -2 rotated 90 size 0.8`: where the name of a part is on
+/// the silkscreen, from the part. `label R1 off` leaves it out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartLabel {
+    pub part: Ident,
+    pub shown: bool,
+    pub at: Option<[Value; 2]>,
+    pub rot: Option<Value>,
+    pub size: Option<Value>,
+    pub span: Span,
 }
 
 /// `layers 4`, or `layers auto` for as few as the tracks need.
@@ -284,10 +312,13 @@ pub enum HoleSize {
     Wide(Value),
 }
 
-/// `pair USB_P, USB_N 0.2mm gap 0.15mm`: two nets side by side.
+/// `pair USB_P, USB_N 90ohm` or `pair USB_P, USB_N 0.2mm gap 0.15mm`: two
+/// nets side by side.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pair {
     pub nets: [Ident; 2],
+    /// The impedance between the two, which gives the width.
+    pub ohms: Option<Value>,
     pub width: Option<Value>,
     pub gap: Option<Value>,
     pub span: Span,
@@ -335,11 +366,26 @@ pub struct Via {
     pub span: Span,
 }
 
+/// `stackup jlc04161h_7628`, or `stackup { copper 35um prepreg 0.2mm 4.4 … }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stackup {
+    /// That of a maker.
+    pub name: Option<Ident>,
+    /// Copper and what is between it, from the top.
+    pub sheets: Vec<StackSheet>,
     /// How many layers of copper, where it says so.
     pub count: Option<Value>,
     pub layers: Vec<Layer>,
+    pub span: Span,
+}
+
+/// `prepreg 0.21mm 4.4`: its thickness and its dielectric constant.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StackSheet {
+    /// `copper`, `prepreg` or `core`.
+    pub kind: Ident,
+    pub thickness: Value,
+    pub er: Option<Value>,
     pub span: Span,
 }
 
@@ -392,8 +438,53 @@ pub struct RouteEntry {
     /// A net, a part for all of its nets, or `power` or `all`.
     pub net: Ident,
     pub width: Option<Value>,
+    /// `route RF 50ohm`: the impedance, which gives the width.
+    pub ohms: Option<Value>,
+    /// `route SDA off`: the router leaves it alone.
+    pub off: bool,
     /// The parts the width is for the way to, where it is not for all of it.
     pub near: Vec<Ident>,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------- sheet
+
+/// Where things are on the schematic, as far as someone has put them there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetBlock {
+    pub of: SheetOf,
+    pub items: Vec<SheetItem>,
+    pub span: Span,
+}
+
+/// The sheet that a `sheet` block is about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SheetOf {
+    /// The whole circuit.
+    Whole,
+    /// What a file places, `sheet "power.ecl"`; its number once the project
+    /// is resolved, if there is such a file.
+    File { name: String, number: Option<u32>, span: Span },
+    /// A circuit in use, `sheet F1`.
+    Use(Ident),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SheetItem {
+    Place(Box<SheetPlace>),
+    /// `tag out`: the net's name at each pin, in place of wires.
+    Tag(Vec<Ident>, Span),
+    /// `wire out`: wires, however far it is.
+    Wire(Vec<Ident>, Span),
+}
+
+/// `place U1 at 20, 10 rotated 90 mirrored`, in steps of the pins' grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetPlace {
+    pub part: Ident,
+    pub at: [Value; 2],
+    pub rot: Option<Value>,
+    pub mirrored: bool,
     pub span: Span,
 }
 

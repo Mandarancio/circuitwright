@@ -83,6 +83,7 @@ fn kicad_reads_the_examples() {
     // Its parts are from KiCad's libraries.
     if cw_kicad::installed::symbol("MCU_RaspberryPi:RP2354A").is_ok() {
         agrees("daq", &examples.join("daq/main.ecl"));
+        agrees("quad", &examples.join("quad/main.ecl"));
     }
 }
 

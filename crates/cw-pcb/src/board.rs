@@ -102,10 +102,34 @@ pub struct Pad {
     pub layers: Vec<Layer>,
     /// The drill diameter, mm, for through-hole pads; `None` for SMD.
     pub drill: Option<f64>,
+    /// How long and high the hole is where it is no round one; `drill` is
+    /// then the less of the two.
+    pub slot: Option<[f64; 2]>,
+    /// Where it is free of solder mask and gets paste; `None` for the usual.
+    pub finish: Option<Finish>,
     /// The net index this pad connects to.
     pub net: usize,
     /// The footprint UUID this pad belongs to.
     pub footprint: String,
+}
+
+/// The sides of the board, by their copper, on which a pad is free of solder
+/// mask and on which it gets solder paste.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Finish {
+    pub mask: Vec<Layer>,
+    pub paste: Vec<Layer>,
+}
+
+impl Finish {
+    /// The same for a part on the other side of the board.
+    pub fn flipped(&self) -> Self {
+        let other = |sides: &Vec<Layer>| {
+            let other = |side: &Layer| if *side == Layer::Fcu { Layer::Bcu } else { Layer::Fcu };
+            sides.iter().map(other).collect()
+        };
+        Self { mask: other(&self.mask), paste: other(&self.paste) }
+    }
 }
 
 /// A footprint: placed components and their pads.
@@ -125,6 +149,9 @@ pub struct Footprint {
     pub layer: Layer,
     /// The pads, in file order.
     pub pads: Vec<Pad>,
+    /// Openings for paste or in the mask that have no copper of their own,
+    /// as those for the paste under a chip.
+    pub windows: Vec<Pad>,
     /// The bodies of the part, for the 3D view.
     pub models: Vec<Model>,
 }
@@ -167,7 +194,7 @@ impl Pad {
 
 /// `point` turned by `degrees` as KiCad turns things: counter-clockwise as
 /// seen, with y pointing down.
-pub(crate) fn rotated(point: [f64; 2], degrees: f64) -> [f64; 2] {
+pub fn rotated(point: [f64; 2], degrees: f64) -> [f64; 2] {
     let (sin, cos) = degrees.to_radians().sin_cos();
     [
         point[0] * cos + point[1] * sin,
@@ -241,6 +268,58 @@ pub struct Net {
     pub name: String,
 }
 
+/// A text on the silkscreen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Text {
+    pub text: String,
+    /// Its middle, mm, board coordinates.
+    pub at: [f64; 2],
+    /// Degrees, counter-clockwise.
+    pub rotation: f64,
+    /// How high its letters are, mm.
+    pub size: f64,
+    /// The side of the board it is on.
+    pub layer: Layer,
+}
+
+/// Where the reference of a part is on the silkscreen, when it is not in its
+/// usual place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Label {
+    /// The reference.
+    pub part: String,
+    pub shown: bool,
+    /// Its middle, from the part's position, in mm along the board's axes.
+    pub at: Option<[f64; 2]>,
+    pub rotation: f64,
+    pub size: f64,
+}
+
+/// How high the letters of the silkscreen usually are, in mm.
+pub const LETTERS: f64 = 1.0;
+
+impl Zone {
+    /// Whether a place is in its region.
+    pub fn has(&self, at: [f64; 2]) -> bool {
+        crate::geometry::inside(at, &self.polygon)
+    }
+}
+
+impl Text {
+    /// The box around it before it is turned: about how wide it is, and how
+    /// high.
+    pub fn extent(&self) -> [f64; 2] {
+        [self.text.chars().count().max(1) as f64 * self.size * 0.9, self.size * 1.2]
+    }
+
+    /// Whether a place is on it.
+    pub fn is_at(&self, at: [f64; 2], margin: f64) -> bool {
+        let [x, y] = rotated([at[0] - self.at[0], at[1] - self.at[1]], -self.rotation);
+        let [width, height] = self.extent();
+        x.abs() <= width / 2.0 + margin && y.abs() <= height / 2.0 + margin
+    }
+}
+
 /// The whole board.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
@@ -256,10 +335,16 @@ pub struct Board {
     pub vias: Vec<Via>,
     /// The zones, in file order.
     pub zones: Vec<Zone>,
+    /// The texts on the silkscreen, but for the parts' references.
+    pub texts: Vec<Text>,
+    /// The references that are not in their usual place.
+    pub labels: Vec<Label>,
     /// The corners of the board's edge, in order; empty when it states none.
     pub outline: Vec<[f64; 2]>,
     /// The board thickness, mm, as the file's `general.thickness`.
     pub thickness: f64,
+    /// What it is made of, where it says.
+    pub stackup: Option<crate::stackup::Stackup>,
 }
 
 impl Board {
@@ -271,6 +356,28 @@ impl Board {
     /// The name of net `index`; empty when the index is out of range.
     pub fn net_name(&self, index: usize) -> &str {
         self.nets.get(index).map(|net| net.name.as_str()).unwrap_or("")
+    }
+
+    /// The reference of a part as it is on the silkscreen, `None` when it is
+    /// not there. Its usual place is above the part.
+    pub fn label(&self, part: &Footprint) -> Option<Text> {
+        let own = self.labels.iter().find(|label| label.part == part.reference);
+        if part.reference.is_empty() || own.is_some_and(|label| !label.shown) {
+            return None;
+        }
+        let size = own.map_or(LETTERS, |label| label.size);
+        let above = || {
+            let top = |pad: &Pad| part.pad_centre(pad)[1] - part.at[1] - pad.extent()[1] / 2.0;
+            [0.0, part.pads.iter().map(top).fold(0.0, f64::min) - 0.4 - size * 0.6]
+        };
+        let [x, y] = own.and_then(|label| label.at).unwrap_or_else(above);
+        Some(Text {
+            text: part.reference.clone(),
+            at: [part.at[0] + x, part.at[1] + y],
+            rotation: own.map_or(0.0, |label| label.rotation),
+            size,
+            layer: part.layer,
+        })
     }
 
     /// Every pad on the board, with its footprint reference, in file order.
@@ -327,6 +434,7 @@ mod tests {
     fn footprint_by_reference_is_case_insensitive() {
         let board = Board {
             footprints: vec![Footprint {
+                windows: Vec::new(),
                 library_id: "Resistor_SMD:R_0805_2012Metric".into(),
                 reference: "R1".into(),
                 uuid: "f".into(),
