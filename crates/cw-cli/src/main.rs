@@ -44,6 +44,10 @@ circuit code:
                                    give a chip a program: one of yours, or
                                    files to start from that know its pins
   program remove <part>            take it out of the code; its files stay
+  program build                    build the firmware with CMake, where its
+                                   source is beside it
+  tools                            the other programs: which are there, what
+                                   each is for, and how to install the rest
   import <KiCad project> <folder>  make a project of code from one of KiCad:
                                    its circuit, its board and its tracks
   check [--kicad] [--strict]       look for errors, broken design rules and
@@ -215,6 +219,10 @@ enum Command {
         name: String,
         kind: cw_build::program::Kind,
     },
+    /// Builds the firmware of the project.
+    BuildPrograms,
+    /// The other programs that ours calls.
+    Tools,
     /// What kind of project it is, and the programs of its chips.
     Program(code::ProgramChange),
     /// Make a project of circuit code from a KiCad project.
@@ -291,6 +299,8 @@ impl Command {
         match self {
             Self::New { .. } => "new",
             Self::Program(_) => "program",
+            Self::BuildPrograms => "program build",
+            Self::Tools => "tools",
             Self::Import { .. } => "import",
             Self::Export { .. } => "export",
             Self::Check(_) => "check",
@@ -333,8 +343,14 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
         Err(message) => return usage_failure(message),
     };
     let project = line.project.as_deref();
+    // Those that go by other settings tell what is wrong with them.
+    if let Ok(settings) = cw_build::Settings::load() {
+        settings.use_tools();
+    }
     let result = match &line.command {
         Command::New { name, kind } => code::new(cwd, name, *kind),
+        Command::BuildPrograms => code::build_programs(cwd, project),
+        Command::Tools => Ok(code::tools()),
         Command::Program(change) => code::program(cwd, project, change),
         Command::Import { from, folder } => code::import(cwd, from, folder),
         Command::Export { out, force } => code::export_kicad(cwd, project, out.as_deref(), *force),
@@ -448,7 +464,9 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
             Ok(Command::Program(code::ProgramChange::Add { part: part.to_string(), file }))
         }
         ["program", "remove", part] => Ok(Command::Program(code::ProgramChange::Remove { part: part.to_string() })),
-        ["program", ..] => Err("program takes add <part> or remove <part>".to_string()),
+        ["program", "build"] => Ok(Command::BuildPrograms),
+        ["program", ..] => Err("program takes add <part>, remove <part> or build".to_string()),
+        ["tools"] => Ok(Command::Tools),
         ["import", from, folder] if ![from, folder].iter().any(|word| word.starts_with('-')) => {
             if project.is_some() {
                 return Err("--project does not apply to import".to_string());

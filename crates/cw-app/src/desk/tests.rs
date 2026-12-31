@@ -333,7 +333,7 @@ fn the_settings_fill_their_dialog() {
     let mut window = Window::open();
     window.desk.perform(Command::Settings, &window.ctx.clone());
     let mut close = Vec::new();
-    for tab in ["Keys", "Checks", "General", "Keys"] {
+    for tab in ["Keys", "Checks", "Tools", "General", "Keys"] {
         window.click(tab);
         close.push(find(&window.frame(vec![]), "Close").unwrap());
     }
@@ -372,6 +372,36 @@ fn strictness_and_kicads_rules_are_set_in_the_settings() {
     window.click("Open kicad.kicad_dru");
     assert!(window.desk.preferences.is_none());
     assert!(window.desk.workbench.buffer.contains("hole_size"));
+}
+
+/// Each tool is listed with its guide, which goes through what is missing.
+#[test]
+fn a_guide_leads_to_the_tools() {
+    let mut window = Window::open();
+    window.desk.perform(Command::Settings, &window.ctx.clone());
+    window.click("Tools");
+    let shown = window.frame(vec![]);
+    for text in ["ngspice", "KiCad 10", "CMake", "Guide…"] {
+        assert!(find(&shown, text).is_some(), "{text}");
+    }
+    window.click("Close");
+
+    window.desk.perform(Command::SetUp, &window.ctx.clone());
+    window.click("Firmware");
+    // Until the search is done, with the programs that are here.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while find(&window.frame(vec![]), "Looking for what is there already…").is_some() {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    window.click("3  Pico SDK");
+    assert!(find(&window.frame(vec![]), "The library that firmware for the RP2040 and the RP2350 is built with").is_some());
+    let next = ["Next", "Skip"].into_iter().find(|word| find(&window.frame(vec![]), word).is_some()).unwrap();
+    window.click(next);
+    let shown = window.frame(vec![]);
+    assert!(find(&shown, "All is there").is_some() || find(&shown, "Come back at any time, from Settings, Tools. All else works without.").is_some());
+    window.click("Close");
+    assert!(window.desk.setup.is_none());
 }
 
 /// From the menu into the code, and from there to the board.

@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use cw_core::geometry::{Degrees, Millimetres, Placement, Point};
 use cw_core::schematic::{Item, Label, LabelKind, Property, Schematic, SymbolInstance};
@@ -116,7 +115,7 @@ fn netlist(root: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn export(root: &Path, out: &Path) -> Result<String, String> {
-    let done = Command::new("kicad-cli")
+    let done = cw_core::tools::command(cw_core::tools::KICAD)
         .args(["sch", "export", "netlist", "--output"])
         .arg(out)
         .arg(root)

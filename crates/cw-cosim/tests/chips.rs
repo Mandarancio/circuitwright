@@ -1,6 +1,6 @@
 //! Firmware built with the Pico SDK, on both chips. Its source is beside it.
 
-use cw_cosim::{Circuit, Cosim, Image, Program, SECOND, TroubleKind};
+use cw_cosim::{Circuit, Cosim, Image, Program, Runs, SECOND, TroubleKind};
 
 const CHIPS: [&str; 2] = ["rp2040", "rp2350"];
 const MS: u64 = SECOND / 1000;
@@ -21,10 +21,10 @@ U1.GND -- GND
 
 fn board(chip: &str, program: &str, code: &str) -> Cosim {
     let lowered = cw_doc::lower(&cw_lang::parse(&format!("{CHIP}{code}")).0).unwrap();
-    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &["U1"]).unwrap();
+    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &["U1".into()]).unwrap();
     let path = format!("{}/tests/firmware/{chip}/{program}.elf", env!("CARGO_MANIFEST_DIR"));
     let image = Image::read(path.as_ref()).unwrap();
-    Cosim::new(circuit, &[Program { reference: "U1".into(), image }], true).unwrap()
+    Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Firmware(image) }], true).unwrap()
 }
 
 fn text(cosim: &mut Cosim) -> String {

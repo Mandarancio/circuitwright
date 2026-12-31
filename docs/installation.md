@@ -34,13 +34,19 @@ This installs `circuitwright` and `circuitwright-cli`, their short names `cw` an
 
 ## The other programs
 
-The `blinker` example works without any of them. Install what you need:
+The `blinker` example works without any of them. **File > Set up tools…**, also on the first dialog, asks what you want to do,
+shows what is missing, and gives the command that installs it. It installs nothing by itself. **Settings > Tools** lists all of them
+with their versions; there you say where one is that is not found. `circuitwright-cli tools` tells the same.
+
+What they are for:
 
 | Program | Needed for |
 |---|---|
 | [KiCad 10](https://www.kicad.org/download/) with its libraries | parts of the libraries and most footprints, the 3D view, Gerbers, KiCad's checks, import |
 | [ngspice](https://ngspice.sourceforge.io) | simulation, tests and heat |
 | [Poppler](https://poppler.freedesktop.org) | rules out of data sheets |
+| [Verilator](https://verilator.org) 5, make and a C++ compiler | running an FPGA's design on the circuit |
+| CMake, the [Arm GNU toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) and the [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2 | building firmware; running it needs none |
 
 On Ubuntu:
 
@@ -64,6 +70,7 @@ Start KiCad once, so that it sets up its list of libraries.
 |---|---|
 | `~/.config/circuitwright/` | settings, your layout of the window, latest projects, your own stackups |
 | `~/.local/share/circuitwright/library/` | parts that you import for all projects |
+| `~/.cache/circuitwright/` | FPGA designs that were compiled to run; you can delete it |
 | `.elec/` in a project | the layout of its window and its routed tracks; you can delete it |
 
 Next: [your first board](getting-started.md).

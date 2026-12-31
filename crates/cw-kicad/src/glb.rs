@@ -2,7 +2,6 @@
 
 use std::io;
 use std::path::Path;
-use std::process::Command;
 
 /// Why the 3D export failed.
 #[derive(Debug)]
@@ -48,7 +47,7 @@ pub fn export_glb(board: &Path) -> Result<Vec<u8>, GlbError> {
 fn export_in(dir: &Path, board: &Path) -> Result<Vec<u8>, GlbError> {
     let out = dir.join("board.glb");
     let board = std::path::absolute(board).map_err(GlbError::Io)?;
-    let output = Command::new("kicad-cli")
+    let output = cw_core::tools::command(cw_core::tools::KICAD)
         .current_dir(dir)
         .args(["pcb", "export", "glb", "--subst-models", "--no-dnp"])
         .args(["--include-tracks", "--include-pads", "--include-zones"])
@@ -90,7 +89,7 @@ mod tests {
     use super::*;
 
     fn has_kicad() -> bool {
-        Command::new("kicad-cli").arg("version").output().is_ok()
+        cw_core::tools::command(cw_core::tools::KICAD).arg("version").output().is_ok()
     }
 
     #[test]

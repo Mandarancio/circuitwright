@@ -4,7 +4,6 @@
 //! is left waits for the user's approval like any suggestion.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 use cw_ai::{Finish, Heard, Message, Provider};
@@ -27,7 +26,7 @@ const QUOTE: usize = 12;
 fn tool(program: &str, arguments: &[&str], file: &Path) -> Result<Vec<u8>, String> {
     // A whole path cannot be taken for an option.
     let file = file.canonicalize().map_err(|error| format!("{}: {error}", file.display()))?;
-    let output = Command::new(program).args(arguments).arg(&file).arg("-").output();
+    let output = cw_core::tools::sibling(cw_core::tools::POPPLER, program).args(arguments).arg(&file).arg("-").output();
     let output = output.map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => {
             format!("`{program}` is needed to read a PDF: install poppler (poppler-utils)")
@@ -115,7 +114,7 @@ fn picture(file: &Path, page: usize) -> Result<Vec<u8>, String> {
     let file = file.canonicalize().map_err(|error| format!("{}: {error}", file.display()))?;
     let number = page.to_string();
     // To its standard output, for no name is given to write to.
-    let output = Command::new("pdftoppm")
+    let output = cw_core::tools::sibling(cw_core::tools::POPPLER, "pdftoppm")
         .args(["-png", "-r", "110", "-f", &number, "-l", &number])
         .arg(&file)
         .output()

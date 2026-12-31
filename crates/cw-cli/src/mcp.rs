@@ -120,6 +120,12 @@ const TOOLS: &[Tool] = &[
         arguments: &[PROJECT],
     },
     Tool {
+        name: "tools",
+        description: "The other programs that Circuitwright calls, such as ngspice, KiCad, Verilator and the Pico SDK: which are there, what each is for, and the command that installs one that is not, for the user to run.",
+        effect: Effect::Reads,
+        arguments: &[],
+    },
+    Tool {
         name: "add_program",
         description: "Makes the project a mixed one: gives a chip that `programs` lists a program. Adds the line `firmware` or the block `fpga` to the code and files to start from, with the pins by the nets of the board. Replaces no file.",
         effect: Effect::Writes,
@@ -311,6 +317,7 @@ impl Tool {
             "new_project" => vec!["new", text("name")],
             "check" => vec!["check"],
             "programs" => vec!["program"],
+            "tools" => vec!["tools"],
             "add_program" if text("file").is_empty() => vec!["program", "add", text("part")],
             "add_program" => vec!["program", "add", text("part"), "--file", text("file")],
             "remove_program" => vec!["program", "remove", text("part")],

@@ -4,6 +4,7 @@ use cw_sim::stimulus::Steps;
 
 use crate::circuit::{Circuit, Lamp, OUTPUT, PULL, Source};
 use crate::engine::{Condition, Engine, Pins, Time, engine_for, seconds};
+use crate::design::{Design, Fpga};
 use crate::image::Image;
 
 /// How far chips that have nets in common run ahead of each other.
@@ -26,11 +27,18 @@ pub type Trace = Vec<(f64, Option<f64>)>;
 /// The volts and ohms of a pin, or none when it does nothing.
 type PinTrace = Vec<(f64, Option<(f64, f64)>)>;
 
-/// The firmware of one chip.
+/// What a chip runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Runs {
+    Firmware(Image),
+    Design(Design),
+}
+
+/// The program of one chip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
     pub reference: String,
-    pub image: Image,
+    pub runs: Runs,
 }
 
 /// Something that a program has said.
@@ -105,12 +113,27 @@ pub struct Cosim {
 impl Cosim {
     /// Puts the programs on their chips. With `trace` all changes of nets and
     /// pins are kept.
-    pub fn new(circuit: Circuit, programs: &[Program], trace: bool) -> Result<Cosim, String> {
+    pub fn new(mut circuit: Circuit, programs: &[Program], trace: bool) -> Result<Cosim, String> {
         let mut chips = Vec::new();
-        for chip in &circuit.chips {
+        for index in 0..circuit.chips.len() {
+            let chip = &circuit.chips[index];
             let program = programs.iter().find(|program| program.reference == chip.reference);
-            let program = program.ok_or_else(|| format!("`{}` has no firmware", chip.reference))?;
-            let engine = engine_for(&program.image)?;
+            let program = program.ok_or_else(|| format!("`{}` has no program", chip.reference))?;
+            let engine = match &program.runs {
+                Runs::Firmware(image) => engine_for(image)?,
+                Runs::Design(design) => {
+                    // An oscillator is not simulated, so a design has its
+                    // clock by itself, unless another chip makes it.
+                    let others = circuit.chips.iter().enumerate().filter(|(other, _)| *other != index);
+                    let theirs: Vec<usize> = others.flat_map(|(_, chip)| chip.pins.iter().map(|pin| pin.net)).collect();
+                    let is_clock = |pin: &crate::circuit::ChipPin| design.ports.get(usize::from(pin.gpio)).is_some_and(|port| port.clock.is_some());
+                    let outside = chip.pins.iter().filter(|pin| is_clock(pin) && theirs.contains(&pin.net));
+                    let outside: Vec<usize> = outside.map(|pin| usize::from(pin.gpio)).collect();
+                    let engine = Box::new(Fpga::new(design, &outside)?);
+                    circuit.chips[index].pins.retain(|pin| !is_clock(pin) || outside.contains(&usize::from(pin.gpio)));
+                    engine
+                }
+            };
             chips.push(Running { engine, held: false, inputs: (0, 0), stopped: false });
         }
         let groups = |chip: &crate::circuit::Chip| -> Vec<usize> {
@@ -186,7 +209,7 @@ impl Cosim {
             if let Condition::Stopped(why) = self.chips[chip].engine.condition() {
                 self.chips[chip].stopped = true;
                 let reference = self.circuit.chips[chip].reference.clone();
-                let text = format!("the firmware of {reference} stopped at {why}");
+                let text = format!("the program of {reference} stopped at {why}");
                 self.troubles.push(Trouble { at, kind: TroubleKind::Stopped, reference, net: None, text });
             }
             if changed {

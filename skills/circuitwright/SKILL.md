@@ -88,6 +88,7 @@ have none.
 
 - Parts in `left_out` have no model and are not simulated: what they would drive
   reads 0 V. Never call such a net verified.
+- When something says that a program is missing, `tools` (`… tools`) tells the command that installs it: give that to the user.
 - A project is electronics only or mixed. `programs` (`… program`) tells which chips take a program, and `add_program`
   (`… program add U1`) gives one: the line in the code, and files to start from. Convert a project only when the user wants that.
   For an iCE40 or ECP5 it adds an `fpga` block, from which `build` writes the pins.

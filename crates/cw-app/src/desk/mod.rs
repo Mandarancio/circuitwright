@@ -22,6 +22,7 @@ mod shelf;
 mod icons;
 mod keys;
 mod preferences;
+pub(crate) mod setup;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -140,6 +141,8 @@ pub struct Desk {
     zoom: (f32, bool),
     keys: Keys,
     preferences: Option<Preferences>,
+    /// The guide to the tools, while it is open.
+    setup: Option<setup::Setup>,
     assistant: Assistant,
     shelf: Shelf,
     /// How the dialogs of the catalogue show a part.
@@ -195,6 +198,7 @@ impl Desk {
             Ok(settings) => (settings.in_range(), None),
             Err(error) => (Settings::default(), Some(format!("{error}; the usual ones are used"))),
         };
+        settings.use_tools();
         let damaged = unread.is_some();
         let (keys, wrong) = Keys::new(&settings.keys);
         let wrong = wrong.into_iter().map(|problem| format!("In the settings: {problem}"));
@@ -226,6 +230,7 @@ impl Desk {
             zoom: (1.0, true),
             keys,
             preferences: None,
+            setup: None,
             highlighter,
             helper: Helper::default(),
             modes: modes::Modes::default(),
@@ -265,6 +270,14 @@ impl Desk {
         crate::sim::test_dialog(ctx, &mut self.workbench.sim);
         shelf::dialogs(ctx, &mut self.shelf, &mut self.look, &mut self.workbench, &mut self.settings);
         self.learn_from_catalogue();
+        if let Some(goal) = self.workbench.wants_setup.take() {
+            self.setup = Some(setup::Setup::new(Some(goal)));
+        }
+        if let Some(mut setup) = self.setup.take()
+            && setup.ui(ctx, &mut self.settings)
+        {
+            self.setup = Some(setup);
+        }
         if let Some(mut preferences) = self.preferences.take()
             && preferences.ui(ctx, &mut self.settings, &mut self.keys, &mut self.workbench, &mut commands)
         {
@@ -431,6 +444,7 @@ impl Desk {
         let shelf = self.shelf.large || self.shelf.licence || self.shelf.making.is_some() || self.shelf.import.is_some();
         let dialog = self.palette.is_some()
             || self.preferences.is_some()
+            || self.setup.is_some()
             || self.helper.is_open()
             || self.workbench.sim.shown.is_some()
             || shelf;
@@ -581,6 +595,7 @@ impl Desk {
                 self.palette = Some(Palette { find: Find::Recent, index, ..Palette::default() });
             }
             Command::Settings => self.preferences = Some(Preferences::default()),
+            Command::SetUp => self.setup = Some(setup::Setup::new(None)),
             Command::CheckSettings => self.preferences = Some(Preferences::checks()),
         }
     }
@@ -848,7 +863,7 @@ impl Desk {
             ui.separator();
             items(ui, &self.keys, &[Build, ExportKicad, ExportGerbers, ExportGlb], commands);
             ui.separator();
-            items(ui, &self.keys, &[Settings], commands);
+            items(ui, &self.keys, &[Settings, SetUp], commands);
             ui.separator();
             items(ui, &self.keys, &[Quit], commands);
         });
@@ -1595,7 +1610,7 @@ fn run_button(ui: &mut Ui, keys: &Keys, running: bool) -> bool {
 /// fast it runs.
 fn live_button(ui: &mut Ui, keys: &Keys, workbench: &Workbench) -> bool {
     let on = workbench.live.is_on();
-    if !on && !workbench.has_firmware() {
+    if !on && !workbench.has_programs() {
         return false;
     }
     let (word, hint) = if on { ("Stop live", "Stop the firmware") } else { ("Live", "Run the firmware on the circuit") };

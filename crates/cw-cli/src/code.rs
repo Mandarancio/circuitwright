@@ -95,6 +95,56 @@ pub fn program(cwd: &Path, project: Option<&Path>, change: &ProgramChange) -> Re
     }))
 }
 
+/// `circuitwright-cli program build`: builds the firmware of the project, by
+/// the `CMakeLists.txt` beside it.
+pub fn build_programs(cwd: &Path, project: Option<&Path>) -> Result<Value, CliError> {
+    let entry = entry(cwd, project)?;
+    let entry = std::path::absolute(&entry).unwrap_or(entry);
+    let design = Design::open_unrouted(&entry);
+    let lowered = sound(&entry, &design)?;
+    let failed = |message: String| CliError::new("program_failed", message);
+    let recipes = lowered.firmware.iter().filter_map(|program| cw_build::toolchain::recipe(&program.file));
+    let mut built = Vec::new();
+    for recipe in recipes {
+        cw_build::toolchain::build(&recipe).map_err(failed)?;
+        built.push(recipe.program);
+    }
+    if built.is_empty() {
+        return Err(failed("no firmware in the code has a CMakeLists.txt beside it".into()));
+    }
+    Ok(json!({ "entry": entry, "built": built }))
+}
+
+/// `circuitwright-cli tools`: the other programs, by what they are for.
+pub fn tools() -> Value {
+    use cw_core::tools::{GOALS, Standing, TOOLS, install, look};
+    let tool = |tool: &cw_core::tools::Tool| {
+        let mut told = json!({ "id": tool.id, "name": tool.name, "purpose": tool.purpose });
+        let goals = GOALS.iter().filter(|goal| goal.tools.contains(&tool.id));
+        told["for"] = json!(goals.map(|goal| goal.name).collect::<Vec<_>>());
+        let standing = look(tool);
+        told["found"] = json!(standing.is_there());
+        match &standing {
+            Standing::There { place, version } => {
+                told["place"] = json!(place);
+                told["version"] = json!(version);
+            }
+            Standing::Unfit { place, why } => {
+                told["place"] = json!(place);
+                told["problem"] = json!(why);
+            }
+            Standing::Astray(place) => told["problem"] = json!(format!("the settings say {place}, where it is not")),
+            Standing::Missing => {}
+        }
+        if !standing.is_there() {
+            told["install"] = json!(install(tool));
+            told["page"] = json!(tool.site);
+        }
+        told
+    };
+    json!({ "tools": TOOLS.iter().map(tool).collect::<Vec<_>>() })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProgramChange {
     /// Only tell.

@@ -14,7 +14,6 @@ mod rules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use cw_kicad::installed;
 use cw_kicad::sexpr::{self, Sexp};
@@ -352,7 +351,7 @@ fn current(path: &Path, kind: &str, least: f64) -> Option<Vec<Sexp>> {
     if version.is_some_and(|version| version >= least) {
         return Some(items);
     }
-    let _ = Command::new("kicad-cli").args([kind, "upgrade"]).arg(path).output();
+    let _ = cw_core::tools::command(cw_core::tools::KICAD).args([kind, "upgrade"]).arg(path).output();
     read()
 }
 

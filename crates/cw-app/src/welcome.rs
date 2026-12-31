@@ -15,7 +15,7 @@ use cw_build::program::Kind;
 
 use crate::theme;
 
-const WIDTH: f32 = 540.0;
+const WIDTH: f32 = 610.0;
 /// The height of a project in the list.
 const ROW: f32 = 44.0;
 
@@ -30,6 +30,8 @@ pub enum Choice {
     Imported { entry: PathBuf, told: String },
     /// This one off the list.
     Forget(PathBuf),
+    /// The guides to the other programs.
+    SetUp,
     /// Back to the project that is open.
     Close,
 }
@@ -180,6 +182,10 @@ impl Welcome {
             let import = ui.add(large("Import from KiCad…"));
             if import.on_hover_text("Makes a project of code of a KiCad project, which stays as it is").clicked() {
                 self.pick(ui.ctx(), Purpose::KiCad, None);
+            }
+            let tools = ui.add(large("Set up tools…"));
+            if tools.on_hover_text("Guides to the simulator, KiCad, and what firmware and FPGAs need").clicked() {
+                choice = Some(Choice::SetUp);
             }
             if over {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

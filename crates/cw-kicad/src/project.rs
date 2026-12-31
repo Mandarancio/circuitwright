@@ -385,7 +385,7 @@ mod tests {
         let scratch = Scratch::new();
         init(scratch.path().join("robot").to_str().unwrap()).unwrap();
         let out = scratch.path().join("out.net");
-        let Ok(output) = std::process::Command::new("kicad-cli")
+        let Ok(output) = cw_core::tools::command(cw_core::tools::KICAD)
             .args(["sch", "export", "netlist", "--format", "kicadsexpr", "-o"])
             .arg(&out)
             .arg(scratch.path().join("robot.kicad_sch"))

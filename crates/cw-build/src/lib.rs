@@ -24,6 +24,7 @@ pub mod rules;
 pub mod settings;
 pub mod shape;
 pub mod sim;
+pub mod toolchain;
 
 pub use carried::Carried;
 pub use settings::Settings;

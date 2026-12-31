@@ -191,6 +191,10 @@ pub struct Workbench {
     pub kind: cw_build::program::Kind,
     /// The chip that the user has a program for, until it is chosen.
     pub wants_program: Option<cw_build::program::Chip>,
+    /// The guide to tools that the user asks for, by its goal.
+    pub wants_setup: Option<&'static str>,
+    /// How the firmware is built, where its source is beside it.
+    pub recipes: Vec<cw_build::toolchain::Recipe>,
     /// The impedances that the code asks for.
     pub impedances: Vec<cw_doc::Impedance>,
     /// The circuits in use, to put on the board as a whole.
@@ -255,6 +259,8 @@ impl Workbench {
             chips: Vec::new(),
             kind: Default::default(),
             wants_program: None,
+            wants_setup: None,
+            recipes: Vec::new(),
             paths: BTreeMap::new(),
             blocks: Vec::new(),
             impedances: Vec::new(),
@@ -474,6 +480,7 @@ impl Workbench {
     fn show(&mut self, lowered: cw_doc::Lowered) -> Vec<Diagnostic> {
         self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &lowered.library)));
         self.chips = cw_build::program::chips(&lowered);
+        self.recipes = lowered.firmware.iter().filter_map(|program| cw_build::toolchain::recipe(&program.file)).collect();
         self.kind = cw_build::program::kind(&lowered);
         self.schematic = Some(lowered.schematic);
         self.library = lowered.library;
@@ -1595,10 +1602,10 @@ impl Workbench {
         Ok(lowered)
     }
 
-    /// Whether the code names the program of a chip.
-    pub fn has_firmware(&self) -> bool {
+    /// Whether something in the code runs: firmware, or an FPGA's design.
+    pub fn has_programs(&self) -> bool {
         let items = self.document.iter().flat_map(|document| &document.items);
-        items.into_iter().any(|item| matches!(item, lang::ast::Item::Firmware(_)))
+        items.into_iter().any(|item| matches!(item, lang::ast::Item::Firmware(_) | lang::ast::Item::Fpga(_)))
     }
 
     /// Gives a chip a program: the file `have`, or files to start from. The
@@ -1656,8 +1663,8 @@ impl Workbench {
             self.message = Some("Fix the problems in the code before running its firmware".into());
             return;
         };
-        if lowered.firmware.is_empty() {
-            self.message = Some("The code names no firmware: write  firmware U1 \"build/app.elf\"".into());
+        if cw_build::firmware::chips(&lowered).is_empty() {
+            self.message = Some("The code names no program that runs: write  firmware U1 \"build/app.elf\", or an fpga block with a design in Verilog".into());
             return;
         }
         self.message = None;

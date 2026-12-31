@@ -8,7 +8,6 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Why the Gerber export failed.
 #[derive(Debug)]
@@ -56,7 +55,7 @@ pub fn export_gerbers(
     let folder = output_dir.join("");
     let plots: [&[&str]; 2] = [&["gerbers", "--layers", &layers], &["drill"]];
     for plot in plots {
-        let output = Command::new("kicad-cli")
+        let output = cw_core::tools::command(cw_core::tools::KICAD)
             .args(["pcb", "export"])
             .args(plot)
             .arg("-o")

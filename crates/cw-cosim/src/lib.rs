@@ -7,12 +7,14 @@
 
 mod circuit;
 mod cosim;
+pub mod design;
 mod engine;
 mod image;
 mod rp;
 
-pub use circuit::{Circuit, Lamp};
-pub use cosim::{Cosim, Program, Said, Trace, Trouble, TroubleKind};
+pub use circuit::{Circuit, Lamp, Site};
+pub use design::Design;
+pub use cosim::{Cosim, Program, Runs, Said, Trace, Trouble, TroubleKind};
 pub use engine::{Condition, Engine, Pins, SECOND, Time, engine_for, seconds, time};
 pub use image::{Family, Image};
 

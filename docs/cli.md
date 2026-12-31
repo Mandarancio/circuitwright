@@ -219,11 +219,15 @@ one; name the `.ecl` file to get the other.
 application's Settings dialog (Ctrl+,) writes:
 
 ```toml
-ngspice_path = "ngspice"   # the simulator
+ngspice_path = "ngspice"   # the simulator, not under [tools]
 ambient_c = 25.0           # the temperature around the board
 code_size = 13.5           # for the window only, as are the next ones
 scale = 1.0
 easyeda = false            # true: the licence of EasyEDA's library is accepted
+
+[tools]                    # where programs are that are not found: see `tools`
+verilator = "/opt/verilator/bin/verilator"
+pico-sdk = "~/pico-sdk"
 
 [keys]                     # only those that differ from the usual ones
 rename = "F6"

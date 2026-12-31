@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_changed_board_is_built_with_an_outline_around_its_parts() {
-        if std::process::Command::new("kicad-cli").arg("version").output().is_err() {
+        if cw_core::tools::command(cw_core::tools::KICAD).arg("version").output().is_err() {
             return;
         }
         let mut view = View3d::default();
@@ -270,7 +270,7 @@ mod tests {
     /// way they point.
     #[test]
     fn the_board_model_places_a_turned_pad_where_kicad_does() {
-        if std::process::Command::new("kicad-cli").arg("version").output().is_err() {
+        if cw_core::tools::command(cw_core::tools::KICAD).arg("version").output().is_err() {
             return;
         }
         let mut board = cw_pcb::load(DEMO).unwrap();

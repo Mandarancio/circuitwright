@@ -6,7 +6,6 @@
 
 use std::io;
 use std::path::Path;
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -66,7 +65,7 @@ impl std::error::Error for ErcError {}
 /// Violations of one sheet are grouped after each other, in the order the
 /// report lists them.
 pub fn run(schematic: &Path) -> Result<Vec<ErcViolation>, ErcError> {
-    let output = Command::new("kicad-cli")
+    let output = cw_core::tools::command(cw_core::tools::KICAD)
         .args(["sch", "erc", "--format", "json", "--severity-all", "-o"])
         .arg(temp_report_path())
         .arg(schematic)
@@ -273,7 +272,7 @@ mod tests {
             power_references: Vec::new(),
         };
         std::fs::write(&schematic, write_schematic(&file)).unwrap();
-        let Ok(output) = Command::new("kicad-cli")
+        let Ok(output) = cw_core::tools::command(cw_core::tools::KICAD)
             .args(["sch", "erc", "--format", "json", "--severity-all", "-o"])
             .arg(scratch.join("bad-erc.json"))
             .arg(&schematic)

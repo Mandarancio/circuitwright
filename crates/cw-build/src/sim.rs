@@ -86,7 +86,8 @@ pub fn run_all(
 /// tests.
 fn left_out(lowered: &cw_doc::Lowered, netlist: &cw_netlist::Netlist) -> Vec<String> {
     let mut skipped = spice::not_simulated_with(netlist, &lowered.models);
-    skipped.retain(|part| lowered.firmware.iter().all(|program| program.reference != *part));
+    let running = crate::firmware::chips(lowered);
+    skipped.retain(|part| !running.contains(part));
     skipped
 }
 

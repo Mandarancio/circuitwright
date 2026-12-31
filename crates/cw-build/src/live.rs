@@ -50,6 +50,8 @@ pub struct State {
     pub stopped: Vec<String>,
     /// How often a program was loaded anew.
     pub loads: usize,
+    /// Whether the design of an FPGA is being built.
+    pub building: bool,
     /// Why it does not run, or not as the files are now.
     pub error: Option<String>,
 }
@@ -83,7 +85,7 @@ impl Live {
         let (orders, taken) = channel();
         let state = Arc::new(Mutex::new(State::default()));
         let shown = state.clone();
-        let chips = lowered.firmware.iter().map(|program| program.reference.clone()).collect();
+        let chips = firmware::chips(&lowered);
         std::thread::spawn(move || {
             let mut bench = Bench::new(lowered, shown);
             if let Err(error) = bench.run(&taken) {
@@ -93,7 +95,7 @@ impl Live {
         Live { orders, state, chips }
     }
 
-    /// The chips that have firmware.
+    /// The chips that run something.
     pub fn chips(&self) -> &[String] {
         &self.chips
     }
@@ -170,7 +172,10 @@ impl Bench {
 
     fn load(&self) -> Result<Cosim, String> {
         let netlist = cw_netlist::resolve(&self.lowered.schematic, &self.lowered.library);
-        let mut cosim = firmware::boards(&self.lowered, &netlist)?.start(true)?;
+        lock(&self.shown).building = !self.lowered.fpgas.is_empty();
+        let boards = firmware::boards(&self.lowered, &netlist);
+        lock(&self.shown).building = false;
+        let mut cosim = boards?.start(true)?;
         self.contacts.iter().for_each(|(part, closed)| cosim.contact(part, *closed));
         self.settings.iter().for_each(|(part, to)| cosim.set(part, *to));
         Ok(cosim)
@@ -178,11 +183,12 @@ impl Bench {
 
     /// When the files of the programs were written, and how long they are.
     fn files(&self) -> Vec<Option<(SystemTime, u64)>> {
-        let file = |program: &cw_doc::Firmware| {
-            let file = std::fs::metadata(&program.file).ok()?;
+        let file = |file: &std::path::PathBuf| {
+            let file = std::fs::metadata(file).ok()?;
             Some((file.modified().ok()?, file.len()))
         };
-        self.lowered.firmware.iter().map(file).collect()
+        let designs = self.lowered.fpgas.iter().flat_map(|fpga| fpga.sources.iter().map(|(file, _)| file));
+        self.lowered.firmware.iter().map(|program| &program.file).chain(designs).map(file).collect()
     }
 
     /// Runs until the window lets go of it.

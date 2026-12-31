@@ -7,6 +7,7 @@ Circuitwright is an open-source EDA workbench: a Rust/egui desktop app with circ
 ## Which docs to trust
 
 - `tasks/roadmap-0.2.0.md` is the plan for the next release (R14–R18: tests over time, then firmware and FPGAs with the circuit), made from `tasks/spec-cosim.md`. Tick what is done there. R14 and R15 are built; the syntax of the rest is proposed.
+- `tasks/roadmap-0.3.0.md` goes on from there (R19 on): FPGA designs that run, AVR and STM32, the 3D view.
 - `tasks/rebuild-plan.md` is the plan up to 0.1.0 (milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `cw-plot` is not built, and the crate renames/merges in its reuse map were not done.
 - `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `cw-doc/tests/guide.rs` checks both; change them with the language.
 - `docs/cli.md` is the guide to the `circuitwright-cli` command.
@@ -54,6 +55,7 @@ Emacs tests (from `emacs/circuitwright-emacs/`; same pattern for `atopile-emacs`
 
 - `poppler` (`pdftotext`, `pdftoppm`): data sheets. Tests that read a PDF return early without it.
 - `kicad-cli` (KiCad 10): ERC, Gerber export, the 3D view's model and netlist parity. Tests comparing against it silently return early when it is missing, so a green run without it does not prove KiCad compatibility.
+- `verilator` with `make` and a C++ compiler: FPGA designs. Tests that need it return early without it.
 - `ngspice`: simulation. `cw-app/tests/thermal.rs` runs it for real and fails without it; `CIRCUITWRIGHT_NGSPICE` overrides the binary there.
 
 ## Architecture
@@ -110,6 +112,9 @@ Emacs tests (from `emacs/circuitwright-emacs/`; same pattern for `atopile-emacs`
 - Rules that a language model suggests wait in `rules/proposed` (`cw_build::rules`), where the linter does not look. Only the user approves them, in the Problems view or with `rule approve`: never add an MCP tool for that.
 - `cw_lang::format` indents by blocks and changes nothing within a line.
 - `cw-cosim` runs firmware on the nets of a circuit and knows no window: `engine.rs` is the trait of a chip, `rp.rs` the RP2040 and RP2350 on our fork of picoem (pinned by commit; its branch `circuitwright` has our changes), `circuit.rs` the nets with a solver for direct current only, `cosim.rs` both together. A `Cosim` is not `Send`: build it in the thread that runs it. The programs in `tests/firmware` are built by its `build.sh` and kept as ELF files.
+- `cw-cosim/src/design.rs` runs an FPGA's design: Verilator makes C++ of it, `design.cpp` is the harness around that, and the program runs as a process of its own that speaks over pipes. Ports have numbers as GPIOs have (`Site::ports`), at most 64. What is refused (`refused`) is looked for in the preprocessed text, and just that text is compiled: keep it so, for opening a project must not run its commands. The programs are kept in the user's cache, never in the project, which could bring one along.
+- Other programs are called through `cw_core::tools` (`command(tools::KICAD)`), never by `Command::new("…")`: it has the places from the settings (`Settings::use_tools`), what each is for, how each is installed, and the `GOALS`, each a guide in `cw-app/src/desk/setup.rs`. A new one is an entry in `TOOLS` and in a goal, and a line in `docs/installation.md`. We show the commands that install and never run them.
+- `cw_build::toolchain` builds firmware with CMake, only when the user asks for it; there is no MCP tool for that.
 - `cw_build::program` says what kind a project is, electronics or mixed, from the lines `firmware` and `fpga` alone (nothing else keeps it), finds the chips that take a program (`chips`) and converts either way (`add`, `remove`); the window, `program` of the CLI and the MCP tools use it. A new project of the mixed kind is `examples/lamp`, which is built into the program. `cw-doc/src/fpga.rs` has the ports of an FPGA, its checks, and the PCF and LPF files; a new family goes in `family` there, a microcontroller in `micro`.
 - In a test the firmware plays first (`cw_build::firmware`), and what its pins did goes into `Stimulus::pins` for the one run of ngspice: the analog side does not reach the chip yet. `cw_build::live` runs it on a thread, paced to real time, for the window; `cw-app/src/live.rs` has the Live view and the lights and buttons of the schematic (`Glow`).
 - DSL `test` blocks are evaluated by `cw-doc/src/tests.rs`. That is product code, not the crate's unit tests.

@@ -7,7 +7,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use cw_core::geometry::{Degrees, Millimetres, Placement, Point};
 use cw_core::schematic::{
@@ -334,7 +333,7 @@ pub struct KiCadNet {
 /// lists.
 pub fn kicad_netlist(schematic: &Path) -> Result<Vec<KiCadNet>, ParityError> {
     let path = temp_file("net");
-    let output = Command::new("kicad-cli")
+    let output = cw_core::tools::command(cw_core::tools::KICAD)
         .args(["sch", "export", "netlist", "--output"])
         .arg(&path)
         .arg(schematic)

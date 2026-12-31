@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 
 use crate::desk::Desk;
+use crate::desk::setup::Setup;
 use crate::keymap::Keymap;
 use crate::launch::{self, Launched};
 use crate::layout::Files;
 use crate::recent::{self, Recent};
+use crate::settings::Settings;
 use crate::shell::Shell;
 use crate::theme;
 use crate::welcome::{Choice, Welcome};
@@ -27,13 +29,15 @@ pub struct Host {
     /// What to tell in the project that is entered next.
     told: Option<String>,
     title: Option<String>,
+    /// The guide to the tools, over the welcome dialog.
+    setup: Option<(Setup, Settings)>,
 }
 
 impl Host {
     /// The window on a project.
     pub fn open(launched: Launched, config: PathBuf) -> Self {
         let mut host =
-            Self { config, desk: None, root: None, welcome: None, next: None, told: None, title: None };
+            Self { config, desk: None, root: None, welcome: None, next: None, told: None, title: None, setup: None };
         host.enter(launched);
         host
     }
@@ -51,6 +55,7 @@ impl Host {
             next: None,
             told: None,
             title: Some("Circuitwright".into()),
+            setup: None,
         }
     }
 
@@ -86,6 +91,21 @@ impl Host {
             }
             ctx.request_repaint();
         }
+        if let Some((setup, settings)) = &mut self.setup {
+            let before = settings.clone();
+            let stays = setup.ui(ctx, settings);
+            let file = self.config.join("settings.toml");
+            if *settings != before
+                && let (Err(error), Some(welcome)) = (settings.save_to(&file), &mut self.welcome)
+            {
+                welcome.error = Some(format!("The settings are not saved: {error}"));
+            }
+            if !stays {
+                self.setup = None;
+            }
+            theme::point_out(ctx);
+            return;
+        }
         let over = self.desk.is_some();
         if let Some(choice) = self.welcome.as_mut().and_then(|welcome| welcome.ui(ctx, over)) {
             self.chosen(choice);
@@ -110,6 +130,24 @@ impl Host {
         let launched = match choice {
             Choice::Close => {
                 self.welcome = None;
+                return;
+            }
+            Choice::SetUp => {
+                match &mut self.desk {
+                    // It has the settings.
+                    Some(desk) => {
+                        desk.workbench.wants_setup = Some("");
+                        self.welcome = None;
+                    }
+                    None => match Settings::load_from(&self.config.join("settings.toml")) {
+                        Ok(settings) => self.setup = Some((Setup::new(None), settings)),
+                        Err(error) => {
+                            if let Some(welcome) = &mut self.welcome {
+                                welcome.error = Some(error.to_string());
+                            }
+                        }
+                    },
+                }
                 return;
             }
             Choice::Forget(project) => {
@@ -351,7 +389,7 @@ mod tests {
     /// A KiCad project becomes one of code, by the form that a new one has.
     #[test]
     fn a_kicad_project_is_imported_and_opened() {
-        if !cw_pcb::library::installed() || std::process::Command::new("kicad-cli").arg("version").output().is_err() {
+        if !cw_pcb::library::installed() || cw_core::tools::command(cw_core::tools::KICAD).arg("version").output().is_err() {
             return eprintln!("skipped: no KiCad");
         }
         let dir = scratch();

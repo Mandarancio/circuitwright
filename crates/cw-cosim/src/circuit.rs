@@ -28,6 +28,21 @@ pub(crate) struct ChipPin {
     pub name: String,
 }
 
+/// A chip that runs a program.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    pub reference: String,
+    /// The ports of an FPGA's design, as the engine numbers them. The pins of
+    /// a microcontroller say by their names which they are.
+    pub ports: Option<Vec<crate::design::Port>>,
+}
+
+impl From<&str> for Site {
+    fn from(reference: &str) -> Site {
+        Site { reference: reference.into(), ports: None }
+    }
+}
+
 /// A chip as the circuit sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Chip {
@@ -141,7 +156,7 @@ fn gpio_of(name: &str) -> Option<u8> {
 
 impl Circuit {
     /// The circuit around the chips named in `running`.
-    pub fn new(netlist: &Netlist, library: &[LibSymbol], running: &[&str]) -> Result<Circuit, String> {
+    pub fn new(netlist: &Netlist, library: &[LibSymbol], running: &[Site]) -> Result<Circuit, String> {
         let supplies: BTreeMap<&str, f64> = netlist
             .symbols
             .iter()
@@ -176,18 +191,18 @@ impl Circuit {
         for symbol in netlist.symbols.iter().filter(|symbol| !symbol.dnp) {
             let reference = property(symbol, "Reference").unwrap_or_default().to_string();
             let Some(pins) = on.get(&symbol.uuid) else { continue };
-            if running.contains(&reference.as_str()) {
+            if let Some(site) = running.iter().find(|site| site.reference == reference) {
                 let drawn = library.iter().find(|known| known.lib_id == symbol.lib_id);
                 let drawn = drawn.ok_or_else(|| format!("the pins of `{reference}` are not known"))?;
-                circuit.chips.push(chip(reference, drawn, pins, &mut nets));
+                circuit.chips.push(chip(site, drawn, pins, &mut nets));
                 continue;
             }
             if !circuit.add(symbol, reference, pins) {
                 pins.values().for_each(|net| nets[*net].known = false);
             }
         }
-        if let Some(missing) = running.iter().find(|name| circuit.chips.iter().all(|chip| chip.reference != **name)) {
-            return Err(format!("there is no `{missing}` on the board"));
+        if let Some(missing) = running.iter().find(|site| circuit.chips.iter().all(|chip| chip.reference != site.reference)) {
+            return Err(format!("there is no `{}` on the board", missing.reference));
         }
         circuit.nets = nets;
         circuit.group();
@@ -574,7 +589,8 @@ impl Circuit {
     }
 }
 
-fn chip(reference: String, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut [Net]) -> Chip {
+fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut [Net]) -> Chip {
+    let reference = site.reference.clone();
     let named = drawn.pins.iter().filter_map(|pin| Some((pin.name.as_str(), *pins.get(pin.number.as_str())?)));
     let named: Vec<(&str, usize)> = named.collect();
     let plain = |name: &str| name.replace("~{", "").replace('}', "").to_uppercase();
@@ -585,11 +601,15 @@ fn chip(reference: String, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets
             nets[*net].supply.get_or_insert(3.3);
         }
     }
-    let supply = named.iter().filter(|(name, _)| ["IOVDD", "3V3", "VDDIO"].contains(&plain(name).as_str()));
+    let supply = named.iter().filter(|(name, _)| ["IOVDD", "3V3", "VDDIO"].contains(&plain(name).as_str()) || plain(name).starts_with("VCCIO"));
     let volts = supply.filter_map(|(_, net)| nets[*net].supply).find(|volts| *volts > 0.0);
-    let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST"].contains(&plain(name).as_str()));
+    let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM"].contains(&plain(name).as_str()));
     let mut found: Vec<ChipPin> = Vec::new();
-    for (name, net) in &named {
+    if let Some(ports) = &site.ports {
+        let on = ports.iter().enumerate().filter_map(|(index, port)| Some((index, port, *pins.get(port.pin.as_str())?)));
+        found.extend(on.map(|(index, port, net)| ChipPin { gpio: index as u8, net, name: format!("{reference}.{}", port.name) }));
+    }
+    for (name, net) in named.iter().filter(|_| site.ports.is_none()) {
         if let Some(gpio) = gpio_of(name).filter(|gpio| found.iter().all(|pin| pin.gpio != *gpio)) {
             found.push(ChipPin { gpio, net: *net, name: format!("{reference}.GPIO{gpio}") });
         }

@@ -1,7 +1,11 @@
 //! The firmware of a design: its files, and a run of it on the time line of
 //! a test.
 
-use cw_cosim::{Circuit, Cosim, Family, Image, Program, SECOND, TroubleKind, seconds, time};
+use std::path::PathBuf;
+
+use cw_cosim::design::Port;
+use cw_cosim::{Circuit, Cosim, Design, Family, Image, Program, Runs, SECOND, Site, TroubleKind, seconds, time};
+use cw_lang::ast::Pull;
 use cw_doc::Lowered;
 use cw_netlist::Netlist;
 use cw_sim::stimulus::{PinSource, Signal, Steps, Stimulus};
@@ -17,6 +21,27 @@ pub struct Boards {
     programs: Vec<Program>,
 }
 
+/// The chips that run something: those with firmware, and FPGAs with a design
+/// in Verilog.
+pub fn chips(lowered: &Lowered) -> Vec<String> {
+    let firmware = lowered.firmware.iter().map(|program| &program.reference);
+    firmware.chain(designs(lowered).map(|fpga| &fpga.reference)).cloned().collect()
+}
+
+/// The FPGAs whose design can run.
+fn designs(lowered: &Lowered) -> impl Iterator<Item = &cw_doc::Fpga> {
+    let is_verilog = |file: &PathBuf| file.extension().is_some_and(|kind| kind == "v" || kind == "sv");
+    lowered.fpgas.iter().filter(move |fpga| !fpga.sources.is_empty() && fpga.sources.iter().all(|(file, _)| is_verilog(file)))
+}
+
+/// Where the programs made of designs are kept: with the user, not in the
+/// project, which may be someone else's.
+fn cache() -> Result<PathBuf, String> {
+    let named = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let folder = named("XDG_CACHE_HOME").or_else(|| named("LOCALAPPDATA")).or_else(|| Some(named("HOME")?.join(".cache")));
+    Ok(folder.ok_or("there is no folder for what is built")?.join("circuitwright/gateware"))
+}
+
 /// Reads the programs of a design and puts them on its circuit.
 pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
     let program = |program: &cw_doc::Firmware| {
@@ -30,10 +55,25 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
             let (file, family) = (program.file.display(), image.family.name());
             return Err(format!("{file} is for an {family}, and `{}` is an {chip}", program.reference));
         }
-        Ok(Program { reference: program.reference.clone(), image })
+        Ok(Program { reference: program.reference.clone(), runs: Runs::Firmware(image) })
     };
-    let programs = lowered.firmware.iter().map(program).collect::<Result<Vec<_>, String>>()?;
-    let chips: Vec<&str> = programs.iter().map(|program| program.reference.as_str()).collect();
+    let mut programs = lowered.firmware.iter().map(program).collect::<Result<Vec<_>, String>>()?;
+    let mut chips: Vec<Site> = programs.iter().map(|program| program.reference.as_str().into()).collect();
+    for fpga in designs(lowered) {
+        let port = |port: &cw_doc::fpga::Port| Port {
+            name: port.name.clone(),
+            pin: cw_doc::fpga::pin_of(lowered, fpga, port).unwrap_or_default(),
+            clock: port.clock,
+            up: port.pull == Some(Pull::Up),
+            down: port.pull == Some(Pull::Down),
+        };
+        let ports: Vec<Port> = fpga.ports.iter().map(port).collect();
+        let sources: Vec<PathBuf> = fpga.sources.iter().map(|(file, _)| file.clone()).collect();
+        let design = Design::build(&sources, fpga.top.as_deref(), ports.clone(), &cache()?);
+        let design = design.map_err(|why| format!("the design of {}: {why}", fpga.reference))?;
+        programs.push(Program { reference: fpga.reference.clone(), runs: Runs::Design(design) });
+        chips.push(Site { reference: fpga.reference.clone(), ports: Some(ports) });
+    }
     let circuit = Circuit::new(netlist, &lowered.library, &chips)?;
     Ok(Boards { circuit, programs })
 }

@@ -3159,7 +3159,7 @@ mod tests {
     /// file, `None` where kicad-cli is not installed.
     fn kicad_cli_nets(base: &std::path::Path, rel: &str) -> Option<Result<Vec<Net>, String>> {
         let out = base.join("out.net");
-        let output = std::process::Command::new("kicad-cli")
+        let output = cw_core::tools::command(cw_core::tools::KICAD)
             .args(["sch", "export", "netlist", "--format", "kicadsexpr", "-o"])
             .arg(&out)
             .arg(base.join(rel))

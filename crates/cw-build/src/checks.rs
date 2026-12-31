@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 use cw_doc::Lowered;
 use cw_kicad::sexpr::{self, Sexp};
@@ -150,7 +149,7 @@ fn report(file: &Path, kind: [&str; 2], more: &[&str], dir: &Path) -> Result<Val
     let mut said = String::new();
     // Several that start at once may be in each other's way.
     for _ in 0..3 {
-        let run = Command::new("kicad-cli")
+        let run = cw_core::tools::command(cw_core::tools::KICAD)
             .args(kind)
             .args(["--format", "json", "--severity-error", "--severity-warning", "--units", "mm"])
             .args(more)

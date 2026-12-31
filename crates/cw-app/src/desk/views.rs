@@ -290,12 +290,23 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
         }
         View::Live => {
             let on = workbench.live.is_on();
-            if workbench.has_firmware() || on {
-                let (word, hint) = if on { ("Stop", "Stop the firmware") } else { ("Start", "Run the firmware on the circuit") };
+            if workbench.has_programs() || on {
+                let (word, hint) = if on { ("Stop", "Stop the programs") } else { ("Start", "Run the programs on the circuit") };
                 if ui.button(word).on_hover_text(context.keys.hint(ui.ctx(), hint, Command::RunLive)).clicked() {
                     context.commands.push(Command::RunLive);
                 }
                 crate::live::controls(ui, &mut workbench.live);
+            }
+            if workbench.live.is_building() {
+                ui.spinner();
+                ui.weak("Building the firmware…");
+            } else if !workbench.recipes.is_empty() {
+                let folders: Vec<String> = workbench.recipes.iter().map(|recipe| recipe.source.display().to_string()).collect();
+                let hint = format!("Builds the firmware with CMake, by the CMakeLists.txt in {}. What runs takes up the new program", folders.join(" and "));
+                if ui.button("Build").on_hover_text(hint).clicked() {
+                    let recipes = workbench.recipes.clone();
+                    workbench.live.build(ui.ctx(), recipes);
+                }
             }
             if !workbench.chips.is_empty() && workbench.kind == Kind::Mixed {
                 ui.menu_button("Programs", |ui| programs(ui, workbench)).response.on_hover_text("Which chips have a program");
@@ -642,6 +653,8 @@ pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Contex
 /// The firmware as it runs.
 fn live(ui: &mut Ui, rect: Rect, context: &mut Context) {
     let workbench = &mut *context.workbench;
+    let told = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| workbench.live.told(ui)).inner;
+    workbench.wants_setup = told.or(workbench.wants_setup);
     if workbench.live.is_on() {
         let net = workbench.selected_net.clone();
         let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6));
@@ -653,9 +666,7 @@ fn live(ui: &mut Ui, rect: Rect, context: &mut Context) {
             ui.add_space(8.0);
             programs(ui, workbench);
         });
-    } else if workbench.kind == Kind::Mixed && !workbench.has_firmware() {
-        empty(ui, rect, "Nothing to run", "The design of an FPGA is not simulated. Build writes the file of its pins");
-    } else if workbench.has_firmware() {
+    } else if workbench.has_programs() {
         let hint = "Start runs the program on this circuit: its lights glow, and its buttons can be pressed";
         empty(ui, rect, "Not running", &context.keys.hint(ui.ctx(), hint, Command::RunLive));
     } else {

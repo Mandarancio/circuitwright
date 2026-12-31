@@ -9,6 +9,7 @@ pub mod placement;
 pub mod project;
 pub mod schematic;
 pub mod selection;
+pub mod tools;
 
 #[test]
 fn crate_name_is_stable() {

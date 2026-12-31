@@ -55,6 +55,8 @@ pub enum Command {
     FactoryLayout,
     Palette,
     Settings,
+    /// The guides that set up the other programs.
+    SetUp,
 }
 
 impl Command {
@@ -79,6 +81,7 @@ impl Command {
             RestoreLayout,
             FactoryLayout,
             Settings,
+            SetUp,
             Quit,
         ]);
         all
@@ -151,6 +154,7 @@ impl Command {
             Command::FactoryLayout => "Reset layout to factory default".into(),
             Command::Palette => "Find a command".into(),
             Command::Settings => "Settings…".into(),
+            Command::SetUp => "Set up tools…".into(),
         }
     }
 

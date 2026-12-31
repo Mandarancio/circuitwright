@@ -89,6 +89,8 @@ A new project can begin with both, too. On the command line this is [`program`](
   mouse; a switch stays, and so does a button pressed with `Shift`.
 - The console shows what the chip prints on its serial port, and sends it a line. What a program prints only over USB is not shown.
 - **Traces** draws the voltage of nets. A net picked in the schematic has a button of its own there.
+- **Build** builds the firmware, where its `CMakeLists.txt` is beside it or in one of the two folders above. It needs CMake, the Arm
+  toolchain and the Pico SDK: [**Set up tools…**](installation.md#the-other-programs) leads to them.
 - Choose how fast it runs, or pause it. The number beside it is how fast it does run: the computer may not keep up with a
   program that never sleeps.
 - When the file is built anew, the new program starts by itself. After a change to the circuit, start it again.
@@ -113,7 +115,20 @@ then simulates the circuit with what the pins did.
 
 For Lattice's iCE40 and ECP5 the Live view has **Add a design**. It adds a block [`fpga`](language.md#fpga) with a port for
 each named net on the chip, and a Verilog module with these ports. **Build** then writes the file of pins, PCF or LPF, for nextpnr:
-move a net to another pin, and the file follows. Other FPGAs are found, but not supported yet, and the design is not simulated.
+move a net to another pin, and the file follows. Other FPGAs are found, but no file of pins is written for them yet.
+
+The design runs on the circuit as firmware does, live and in tests, and beside a microcontroller on the same nets. It needs
+[Verilator](installation.md#the-other-programs), and runs Verilog and SystemVerilog, not VHDL.
+
+- A `clock` with its frequency runs by itself, for no oscillator is simulated. Where another chip with a program is on its
+  net, the clock is what that chip does.
+- What `$display` prints is on the console, and in tests for `console U5 contains …`. `running U5` fails after `$finish`.
+- `level`, `when` and all other steps work as with firmware.
+- Outputs change with the clock, without the delays of the chip. Whether the design is fast enough only the tools of the maker say.
+- The primitives of a maker, such as `SB_PLL40_CORE`, are not known: put them behind `` `ifndef VERILATOR ``.
+- A design runs as a program on your computer. One that calls `$system`, `$c`, DPI, or writes files is refused.
+
+The first run takes some seconds to compile. The result is kept in `~/.cache/circuitwright/gateware`, which you can delete.
 
 ## Models
 

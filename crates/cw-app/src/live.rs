@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
 use cw_build::live::{Live, PAST, Trace};
+use cw_build::toolchain::Recipe;
 use cw_core::schematic::{Item, Schematic};
 use cw_sim::series::{Series, Unit};
 use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
@@ -40,6 +43,9 @@ pub struct LiveState {
     line: String,
     /// The button that the mouse holds down.
     held: Option<String>,
+    /// The build of the firmware, while it goes on, and how the last went.
+    building: Option<Receiver<Result<String, String>>>,
+    built: Option<Result<String, String>>,
 }
 
 impl Default for LiveState {
@@ -53,6 +59,8 @@ impl Default for LiveState {
             chip: String::new(),
             line: String::new(),
             held: None,
+            building: None,
+            built: None,
         }
     }
 }
@@ -71,6 +79,57 @@ impl LiveState {
         live.speed(self.speed);
         live.watch(self.traced.iter().cloned().collect());
         (self.live, self.outdated, self.held) = (Some(live), false, None);
+    }
+
+    /// Builds firmware on a thread. The run takes up the new program itself.
+    pub fn build(&mut self, ctx: &egui::Context, recipes: Vec<Recipe>) {
+        let (sender, receiver) = channel();
+        (self.building, self.built) = (Some(receiver), None);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let done: Result<Vec<String>, String> = recipes.iter().map(cw_build::toolchain::build).collect();
+            // The window may be gone by now.
+            let _ = sender.send(done.map(|told| told.join(". ")));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Whether it builds; takes in the end of that.
+    pub fn is_building(&mut self) -> bool {
+        match self.building.as_ref().map(Receiver::try_recv) {
+            Some(Err(TryRecvError::Empty)) => return true,
+            Some(Ok(done)) => self.built = Some(done),
+            Some(Err(TryRecvError::Disconnected)) => self.built = Some(Err("The build broke off".into())),
+            None => return false,
+        }
+        self.building = None;
+        false
+    }
+
+    /// Why there is no program, and the guide that helps with it.
+    fn helps(why: &str) -> Option<&'static str> {
+        let goal = if why.contains("Verilator") { "fpga" } else { "firmware" };
+        why.contains("see Settings, Tools").then_some(goal)
+    }
+
+    /// Tells how the build went. Returns the guide that the user asks for.
+    pub fn told(&self, ui: &mut Ui) -> Option<&'static str> {
+        let state = self.live.as_ref().and_then(|live| live.state().error.clone());
+        let mut wanted = None;
+        for (good, text) in self.built.iter().map(|built| match built {
+            Ok(told) => (true, told.clone()),
+            Err(why) => (false, why.clone()),
+        }).chain(state.map(|why| (false, why))) {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(if good { theme::GOOD } else { theme::BAD }, &text);
+                if let Some(goal) = Self::helps(&text).filter(|_| !good)
+                    && ui.button("Set it up…").clicked()
+                {
+                    wanted = Some(goal);
+                }
+            });
+        }
+        wanted
     }
 
     pub fn stop(&mut self) {
@@ -207,8 +266,11 @@ pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>) {
     let mut turned: Option<(String, f64)> = None;
     let (chips, nets, traces) = {
         let shown = live.state();
-        if let Some(error) = &shown.error {
-            ui.colored_label(theme::BAD, error);
+        if shown.building {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Building the design of the FPGA…");
+            });
         }
         for trouble in &shown.troubles {
             ui.colored_label(theme::WARN, trouble);
@@ -372,6 +434,15 @@ mod tests {
         let drawn = series("light", &trace, 0.5, 3.0);
         assert_eq!(drawn.x, [0.5, 1.0, 1.0, 2.0, 2.0, 3.0]);
         assert_eq!(drawn.y, [0.0, 0.0, 3.3, 3.3, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn what_is_missing_has_its_guide() {
+        let verilator = "the design of U1: Verilator, which runs Verilog, is not found: see Settings, Tools";
+        assert_eq!(LiveState::helps(verilator), Some("fpga"));
+        let cmake = "CMake is needed to build firmware, and is not found: see Settings, Tools";
+        assert_eq!(LiveState::helps(cmake), Some("firmware"));
+        assert_eq!(LiveState::helps("main.c:3: error: expected ';'"), None);
     }
 
     #[test]

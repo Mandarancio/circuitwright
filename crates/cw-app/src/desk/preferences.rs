@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use cw_build::Carried;
 use eframe::egui::{self, Event, Id, Key, KeyboardShortcut, Modifiers, RichText, Ui, vec2};
 
+use super::setup::{Setup, Toolbox};
 use super::{Command, keys, keys::Keys};
 use crate::settings::{Editing, Settings};
 use crate::layout::View;
@@ -25,6 +26,7 @@ enum Tab {
     #[default]
     General,
     Checks,
+    Tools,
     Keys,
 }
 
@@ -37,6 +39,9 @@ pub struct Preferences {
     /// What came of the last one.
     word: Option<String>,
     query: String,
+    toolbox: Toolbox,
+    /// The guide that is open over this.
+    setup: Option<Setup>,
     /// Whether the licence of EasyEDA is shown, to be accepted.
     licence: bool,
     /// What the project has for KiCad, read when it is first shown.
@@ -71,7 +76,7 @@ impl Preferences {
             ui.horizontal(|ui| {
                 ui.heading("Settings");
                 ui.add_space(12.0);
-                for (tab, name) in [(Tab::General, "General"), (Tab::Checks, "Checks"), (Tab::Keys, "Keys")] {
+                for (tab, name) in [(Tab::General, "General"), (Tab::Checks, "Checks"), (Tab::Tools, "Tools"), (Tab::Keys, "Keys")] {
                     if ui.selectable_label(self.tab == tab, name).clicked() {
                         (self.tab, self.catching, self.word) = (tab, None, None);
                     }
@@ -91,6 +96,10 @@ impl Preferences {
                     Tab::Checks => {
                         scroll("checks").show(ui, |ui| open = !self.checks_tab(ui, settings, workbench, commands));
                     }
+                    Tab::Tools => {
+                        let wanted = scroll("tools").show(ui, |ui| self.toolbox.tab(ui, settings)).inner;
+                        self.setup = wanted.map(|goal| Setup::new(Some(goal.id))).or(self.setup.take());
+                    }
                     Tab::Keys => self.keys(ui, settings, keys),
                 }
             });
@@ -100,6 +109,14 @@ impl Preferences {
                 open &= !ui.button("Close").clicked();
             });
         });
+        if let Some(mut setup) = self.setup.take() {
+            // Over the settings, which stay and look anew after it.
+            match setup.ui(ctx, settings) {
+                true => self.setup = Some(setup),
+                false => self.toolbox = Toolbox::default(),
+            }
+            return true;
+        }
         if self.licence {
             // Over the settings, which stay.
             if let Some(accepted) = super::shelf::licence(ctx) {
@@ -415,9 +432,6 @@ fn general(ui: &mut Ui, settings: &mut Settings) -> bool {
         ui.checkbox(&mut settings.follow, "Move to the part picked");
         ui.add_enabled(settings.follow, egui::Checkbox::new(&mut settings.follow_zoom, "Zoom as well"));
     });
-    row(ui, "Simulator", "The ngspice program: its name, or the path to it", &mut |ui| {
-        ui.add(egui::TextEdit::singleline(&mut settings.ngspice_path).desired_width(300.0));
-    });
     row(ui, "Temperature around the board", "Where the thermal estimate starts from", &mut |ui| {
         let range = -55.0..=150.0;
         ui.add(egui::DragValue::new(&mut settings.ambient_c).range(range).suffix(" °C").speed(0.5));
@@ -431,7 +445,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) -> bool {
         }
         licence |= ui.link("Read it").clicked();
     });
-    ui.weak("The model of the assistant is chosen in its own view.");
+    ui.weak("The simulator and the other programs have a tab of their own; the model of the assistant is chosen in its own view.");
     ui.add_space(4.0);
     ui.weak("circuitwright-cli sim and circuitwright-cli test on the command line use these as well.");
     licence

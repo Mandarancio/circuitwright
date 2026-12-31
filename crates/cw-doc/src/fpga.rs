@@ -119,15 +119,20 @@ fn format_of(lowered: &Lowered, reference: &str) -> Option<(&'static str, Option
     family(&symbol.lib_id, value.map_or("", |value| value.value.as_str()))
 }
 
+/// The number of the pin that a port is on.
+pub fn pin_of(lowered: &Lowered, fpga: &Fpga, port: &Port) -> Option<String> {
+    let nets = wired(lowered, &fpga.reference);
+    let pins = nets.iter().find(|(net, _)| net.name == port.net).map(|(_, pins)| pins)?;
+    Some(pins.iter().find(|pin| is_free(pin)).or(pins.first())?.number.clone())
+}
+
 /// The file of constraints of a design, and its format.
 pub fn constraints(lowered: &Lowered, fpga: &Fpga) -> Option<(Format, String)> {
     let format = format_of(lowered, &fpga.reference)?.1?;
-    let nets = wired(lowered, &fpga.reference);
     let mut text = format!("# The pins of {}, by Circuitwright: change the board or the code, not this.\n", fpga.reference);
     for port in &fpga.ports {
-        let pins = nets.iter().find(|(net, _)| net.name == port.net).map(|(_, pins)| pins);
-        let Some(pin) = pins.and_then(|pins| pins.iter().find(|pin| is_free(pin)).or(pins.first())) else { continue };
-        let (name, number) = (&port.name, &pin.number);
+        let Some(number) = pin_of(lowered, fpga, port) else { continue };
+        let name = &port.name;
         let mhz = port.clock.map(|hertz| hertz / 1e6);
         // Writing into a string cannot fail.
         _ = match format {

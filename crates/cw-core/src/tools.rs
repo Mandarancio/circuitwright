@@ -1,0 +1,423 @@
+//! The other programs that ours calls: where each is, whether it is there,
+//! and how it is installed. The user's settings say where those are that are
+//! not found by themselves.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{PoisonError, RwLock};
+
+/// What there is of one tool.
+#[derive(Debug, PartialEq)]
+pub struct Tool {
+    /// As in the settings.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// What it is called for.
+    pub purpose: &'static str,
+    /// The program, or a file within the folder when it is one.
+    pub program: &'static str,
+    /// Whether it is a folder, not a program.
+    pub is_folder: bool,
+    /// The oldest version that will do.
+    pub least: Option<(u32, u32)>,
+    pub site: &'static str,
+    /// By the manager of packages, the words after its command.
+    packages: &'static [(&'static str, &'static str)],
+}
+
+const fn program(id: &'static str, name: &'static str, purpose: &'static str, program: &'static str) -> Tool {
+    Tool { id, name, purpose, program, is_folder: false, least: None, site: "", packages: &[] }
+}
+
+pub const NGSPICE: &str = "ngspice";
+pub const KICAD: &str = "kicad";
+pub const POPPLER: &str = "poppler";
+pub const VERILATOR: &str = "verilator";
+pub const MAKE: &str = "make";
+pub const COMPILER: &str = "cxx";
+pub const CMAKE: &str = "cmake";
+pub const ARM: &str = "arm";
+pub const PICO_SDK: &str = "pico-sdk";
+
+pub const TOOLS: [Tool; 9] = [
+    Tool {
+        site: "https://ngspice.sourceforge.io/download.html",
+        packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
+        ..program(NGSPICE, "ngspice", "Simulates circuits, and runs their tests", "ngspice")
+    },
+    Tool {
+        least: Some((10, 0)),
+        site: "https://www.kicad.org/download/",
+        packages: &[
+            ("pacman", "kicad kicad-library kicad-library-3d"),
+            ("apt", "kicad"),
+            ("dnf", "kicad kicad-packages3d"),
+            ("zypper", "kicad"),
+            ("brew", "--cask kicad"),
+            ("winget", "KiCad.KiCad"),
+        ],
+        ..program(KICAD, "KiCad 10", "Its libraries of parts, Gerbers, the 3D view, and its own checks", "kicad-cli")
+    },
+    Tool {
+        site: "https://poppler.freedesktop.org/",
+        packages: &[("pacman", "poppler"), ("apt", "poppler-utils"), ("dnf", "poppler-utils"), ("zypper", "poppler-tools"), ("brew", "poppler")],
+        ..program(POPPLER, "Poppler", "Reads data sheets", "pdftotext")
+    },
+    Tool {
+        least: Some((5, 0)),
+        site: "https://verilator.org/guide/latest/install.html",
+        packages: &[("pacman", "verilator"), ("apt", "verilator"), ("dnf", "verilator"), ("zypper", "verilator"), ("brew", "verilator")],
+        ..program(VERILATOR, "Verilator", "Makes a program of an FPGA's design in Verilog, to run it on the circuit", "verilator")
+    },
+    Tool {
+        site: "https://www.gnu.org/software/make/",
+        packages: &[("pacman", "make"), ("apt", "make"), ("dnf", "make"), ("zypper", "make"), ("brew", "make")],
+        ..program(MAKE, "make", "Builds what Verilator writes", "make")
+    },
+    Tool {
+        site: "https://gcc.gnu.org/",
+        packages: &[("pacman", "gcc"), ("apt", "g++"), ("dnf", "gcc-c++"), ("zypper", "gcc-c++"), ("brew", "gcc")],
+        ..program(COMPILER, "C++ compiler", "Compiles what Verilator writes", "c++")
+    },
+    Tool {
+        site: "https://cmake.org/download/",
+        packages: &[("pacman", "cmake"), ("apt", "cmake"), ("dnf", "cmake"), ("zypper", "cmake"), ("brew", "cmake"), ("winget", "Kitware.CMake")],
+        ..program(CMAKE, "CMake", "Builds firmware", "cmake")
+    },
+    Tool {
+        site: "https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads",
+        packages: &[
+            ("pacman", "arm-none-eabi-gcc arm-none-eabi-newlib"),
+            ("apt", "gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib"),
+            ("dnf", "arm-none-eabi-gcc-cs arm-none-eabi-gcc-cs-c++ arm-none-eabi-newlib"),
+            ("brew", "--cask gcc-arm-embedded"),
+            ("winget", "Arm.GnuArmEmbeddedToolchain"),
+        ],
+        ..program(ARM, "Arm GNU toolchain", "Compiles firmware for the RP2040 and the RP2350", "arm-none-eabi-gcc")
+    },
+    Tool {
+        is_folder: true,
+        least: Some((2, 0)),
+        site: "https://github.com/raspberrypi/pico-sdk",
+        packages: &[],
+        ..program(PICO_SDK, "Pico SDK", "The library that firmware for the RP2040 and the RP2350 is built with", "pico_sdk_init.cmake")
+    },
+];
+
+/// What tools are for, each a guide to set them up by.
+#[derive(Debug, PartialEq)]
+pub struct Goal {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+    pub tools: &'static [&'static str],
+    /// What to do once they are there.
+    pub then: &'static str,
+}
+
+pub const GOALS: [Goal; 5] = [
+    Goal {
+        id: "simulation",
+        name: "Simulation",
+        about: "Voltages, curves, heat and tests of a circuit",
+        tools: &[NGSPICE],
+        then: "Run simulates the circuit and its tests.",
+    },
+    Goal {
+        id: "kicad",
+        name: "KiCad",
+        about: "All parts and footprints, Gerbers and the 3D view",
+        tools: &[KICAD],
+        then: "The Parts view has KiCad's libraries, and \u{201c}Check with KiCad\u{201d} runs its checks.",
+    },
+    Goal {
+        id: "firmware",
+        name: "Firmware",
+        about: "Building programs for the RP2040 and the RP2350",
+        tools: &[CMAKE, ARM, PICO_SDK],
+        then: "The Live view builds the firmware of the project and runs it on the circuit.",
+    },
+    Goal {
+        id: "fpga",
+        name: "FPGA designs",
+        about: "Running a design in Verilog on the circuit",
+        tools: &[VERILATOR, MAKE, COMPILER],
+        then: "The Live view and the tests run the design that an fpga block names.",
+    },
+    Goal {
+        id: "datasheets",
+        name: "Data sheets",
+        about: "Reading rules and parts from a PDF",
+        tools: &[POPPLER],
+        then: "The Parts view learns rules from a part's data sheet, and the assistant reads them.",
+    },
+];
+
+pub fn tool(id: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|tool| tool.id == id)
+}
+
+/// Where the user says that tools are.
+static CHOSEN: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
+
+/// Takes the places from the user's settings, by the ids of the tools.
+pub fn choose(places: BTreeMap<String, String>) {
+    *CHOSEN.write().unwrap_or_else(PoisonError::into_inner) = places;
+}
+
+fn chosen(id: &str) -> Option<String> {
+    let chosen = CHOSEN.read().unwrap_or_else(PoisonError::into_inner);
+    chosen.get(id).map(|place| place.trim().to_string()).filter(|place| !place.is_empty())
+}
+
+/// Whether the user says where a tool is.
+pub fn is_chosen(id: &str) -> bool {
+    chosen(id).is_some()
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
+fn expand(place: &str) -> PathBuf {
+    match (place.strip_prefix("~/"), home()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(place),
+    }
+}
+
+/// A program by its name, where the system looks and where installers put
+/// them: a window started from a menu may not have the shell's `PATH`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    folders.extend(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"].map(PathBuf::from));
+    folders.extend(home().map(|home| home.join(".local/bin")));
+    folders.push("/Applications/KiCad/KiCad.app/Contents/MacOS".into());
+    folders.push("C:\\Program Files\\KiCad\\10.0\\bin".into());
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    // Not one in the folder that we happen to be in.
+    folders.iter().filter(|folder| folder.is_absolute()).map(|folder| folder.join(&file)).find(|file| file.is_file())
+}
+
+/// The folder of the Pico SDK, where it usually is.
+fn usual_folder(tool: &Tool) -> Option<PathBuf> {
+    let home = home()?;
+    let mut places: Vec<PathBuf> = std::env::var_os("PICO_SDK_PATH").map(PathBuf::from).into_iter().collect();
+    places.extend([home.join("pico-sdk"), home.join("pico/pico-sdk"), "/usr/share/pico-sdk".into(), "/opt/pico-sdk".into()]);
+    // As the extension for VS Code has them, the latest last.
+    let mut others: Vec<PathBuf> =
+        std::fs::read_dir(home.join(".pico-sdk/sdk")).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+    others.sort();
+    places.extend(others.pop());
+    places.into_iter().find(|place| place.join(tool.program).is_file())
+}
+
+/// Where a tool is, or none when it is not found.
+pub fn place(id: &str) -> Option<PathBuf> {
+    let tool = tool(id)?;
+    match (chosen(id), tool.is_folder) {
+        (Some(place), true) => Some(expand(&place)).filter(|place| place.join(tool.program).is_file()),
+        (Some(place), false) if place.contains(['/', '\\']) => {
+            let place = expand(&place);
+            // The folder that it is in will do as well.
+            let within = place.join(format!("{}{}", tool.program, std::env::consts::EXE_SUFFIX));
+            [place, within].into_iter().find(|place| place.is_file())
+        }
+        // One named with its version, `ngspice-47`, may be here without.
+        (Some(name), false) => {
+            let is_versioned = name.strip_prefix(tool.program).is_some_and(|rest| rest.starts_with('-'));
+            on_path(&name).or_else(|| on_path(tool.program).filter(|_| is_versioned))
+        }
+        (None, true) => usual_folder(tool),
+        (None, false) => on_path(tool.program),
+    }
+}
+
+/// What to call a tool by. One that is not found keeps its name, for the
+/// caller to fail as it always has.
+pub fn program_of(id: &str) -> PathBuf {
+    place(id).unwrap_or_else(|| chosen(id).or(tool(id).map(|tool| tool.program.to_string())).unwrap_or_default().into())
+}
+
+pub fn command(id: &str) -> Command {
+    Command::new(program_of(id))
+}
+
+/// Another program of the same tool, from the same folder: `pdftoppm`.
+pub fn sibling(id: &str, name: &str) -> Command {
+    let beside = place(id).map(|place| place.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)));
+    Command::new(beside.filter(|file| file.is_file()).unwrap_or_else(|| name.into()))
+}
+
+/// How it stands with a tool.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Standing {
+    /// Where it is, and its version, when it tells one.
+    There { place: PathBuf, version: Option<String> },
+    /// It is there, but does not do, and why.
+    Unfit { place: PathBuf, why: String },
+    Missing,
+    /// It is not where the settings say.
+    Astray(String),
+}
+
+impl Standing {
+    pub fn is_there(&self) -> bool {
+        matches!(self, Standing::There { .. })
+    }
+}
+
+/// The first number with a dot in it: `ngspice-44.2`, `Verilator 5.054 2026`.
+fn version_in(text: &str) -> Option<String> {
+    let words = text.split(|c: char| !c.is_ascii_digit() && c != '.').map(|word| word.trim_matches('.'));
+    let (mut dotted, mut whole) = (None, None);
+    for word in words.filter(|word| !word.is_empty()) {
+        if word.contains('.') {
+            dotted = dotted.or(Some(word));
+        } else {
+            whole = whole.or(Some(word));
+        }
+    }
+    dotted.or(whole).map(str::to_string)
+}
+
+fn version_of(tool: &Tool, place: &Path) -> Result<Option<String>, String> {
+    if tool.is_folder {
+        let text = std::fs::read_to_string(place.join("pico_sdk_version.cmake")).unwrap_or_default();
+        let part = |name: &str| {
+            let rest = text.split(&format!("set(PICO_SDK_VERSION_{name} ")).nth(1)?;
+            Some(rest.split(')').next()?.trim().to_string())
+        };
+        let parts: Option<Vec<String>> = ["MAJOR", "MINOR", "REVISION"].into_iter().map(part).collect();
+        return Ok(parts.map(|parts| parts.join(".")));
+    }
+    let word = match tool.id {
+        KICAD => "version",
+        POPPLER => "-v",
+        _ => "--version",
+    };
+    let done = Command::new(place).arg(word).stdin(Stdio::null()).output().map_err(|error| format!("it does not start: {error}"))?;
+    let text = [done.stdout, done.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    // Its line with a number, not a frame of asterisks.
+    Ok(text.lines().take(6).find_map(version_in))
+}
+
+/// Looks for a tool and asks for its version, which takes a moment.
+pub fn look(tool: &Tool) -> Standing {
+    let Some(place) = place(tool.id) else {
+        return chosen(tool.id).map_or(Standing::Missing, Standing::Astray);
+    };
+    let version = match version_of(tool, &place) {
+        Ok(version) => version,
+        Err(why) => return Standing::Unfit { place, why },
+    };
+    if let (Some(least), Some(version)) = (tool.least, &version) {
+        let mut parts = version.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
+        let is = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        if is < least {
+            let why = format!("version {version} is too old: {}.{} or later is needed", least.0, least.1);
+            return Standing::Unfit { place, why };
+        }
+    }
+    // Without its other repositories only a part of it builds.
+    if tool.is_folder && !place.join("lib/tinyusb/src").is_dir() {
+        let why = format!("without its submodules, USB does not build: git -C {} submodule update --init", place.display());
+        return Standing::Unfit { place, why };
+    }
+    Standing::There { place, version }
+}
+
+/// The manager of packages of this system, and how it installs.
+fn manager() -> Option<(&'static str, &'static str)> {
+    const KNOWN: [(&str, &str); 6] = [
+        ("pacman", "sudo pacman -S"),
+        ("apt", "sudo apt install"),
+        ("dnf", "sudo dnf install"),
+        ("zypper", "sudo zypper install"),
+        ("brew", "brew install"),
+        ("winget", "winget install"),
+    ];
+    let is_mac = cfg!(target_os = "macos");
+    KNOWN.into_iter().filter(|(name, _)| !is_mac || *name == "brew").find(|(name, _)| on_path(name).is_some())
+}
+
+fn command_with(tool: &Tool, manager: Option<(&str, &str)>) -> Option<String> {
+    if tool.id == PICO_SDK {
+        return Some("git clone --recurse-submodules https://github.com/raspberrypi/pico-sdk ~/pico-sdk".into());
+    }
+    let (name, install) = manager?;
+    let packages = tool.packages.iter().find(|(known, _)| *known == name)?.1;
+    Some(format!("{install} {packages}"))
+}
+
+/// The command that installs a tool on this system, for the user to run.
+pub fn install(tool: &Tool) -> Option<String> {
+    command_with(tool, manager())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_read() {
+        assert_eq!(version_in("** ngspice-47 : Circuit level simulation program"), Some("47".into()));
+        assert_eq!(version_in("Verilator 5.054 2026-11-01 rev v5.054"), Some("5.054".into()));
+        assert_eq!(version_in("arm-none-eabi-gcc (Arch Repository) 14.2.0"), Some("14.2.0".into()));
+        assert_eq!(version_in("******"), None);
+    }
+
+    #[test]
+    fn goals_name_tools_that_there_are() {
+        for goal in &GOALS {
+            assert!(goal.tools.iter().all(|id| tool(id).is_some()), "{}", goal.name);
+        }
+        assert!(TOOLS.iter().all(|tool| GOALS.iter().any(|goal| goal.tools.contains(&tool.id))));
+        assert!(TOOLS.iter().all(|tool| tool.site.starts_with("https://")));
+    }
+
+    #[test]
+    fn the_command_is_that_of_the_system() {
+        let verilator = tool(VERILATOR).unwrap();
+        assert_eq!(command_with(verilator, Some(("apt", "sudo apt install"))).unwrap(), "sudo apt install verilator");
+        assert_eq!(command_with(verilator, Some(("winget", "winget install"))), None);
+        assert!(command_with(tool(PICO_SDK).unwrap(), None).unwrap().starts_with("git clone"));
+    }
+
+    /// All that changes the choice for the whole program is in this one test.
+    #[test]
+    fn a_tool_is_where_the_user_says() {
+        let folder = std::env::temp_dir().join(format!("cw-tools-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("lib/tinyusb/src")).unwrap();
+        std::fs::write(folder.join("pico_sdk_init.cmake"), "").unwrap();
+        let version = |major: u32| {
+            let text = format!("set(PICO_SDK_VERSION_MAJOR {major})\nset(PICO_SDK_VERSION_MINOR 1)\nset(PICO_SDK_VERSION_REVISION 0)\n");
+            std::fs::write(folder.join("pico_sdk_version.cmake"), text).unwrap();
+        };
+        let say = |id: &str, place: String| choose([(id.to_string(), place)].into());
+        let sdk = tool(PICO_SDK).unwrap();
+
+        version(2);
+        say(PICO_SDK, folder.display().to_string());
+        assert_eq!(look(sdk), Standing::There { place: folder.clone(), version: Some("2.1.0".into()) });
+        version(1);
+        assert!(matches!(look(sdk), Standing::Unfit { why, .. } if why.contains("too old")));
+        say(PICO_SDK, "/no/such/place".into());
+        assert_eq!(look(sdk), Standing::Astray("/no/such/place".into()));
+
+        // A program by its folder, and one that is not there.
+        let make = folder.join(format!("make{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&make, "").unwrap();
+        say(MAKE, folder.display().to_string());
+        assert_eq!(place(MAKE), Some(make));
+        say(MAKE, "make-99".into());
+        assert_eq!(place(MAKE), on_path("make"));
+        say(MAKE, "/no/such/make".into());
+        assert_eq!((place(MAKE), program_of(MAKE)), (None, "/no/such/make".into()));
+        choose(BTreeMap::new());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

@@ -290,7 +290,7 @@ impl<'a> Circuit<'a> {
             netlist,
             rails: rails.collect(),
             left_out: spice::not_simulated_with(netlist, &lowered.models),
-            boards: (!lowered.firmware.is_empty() && lowered.tests.iter().any(TestBlock::is_timed))
+            boards: (!firmware::chips(lowered).is_empty() && lowered.tests.iter().any(TestBlock::is_timed))
                 .then(|| firmware::boards(lowered, netlist)),
         }
     }
@@ -449,7 +449,7 @@ impl<'a> Circuit<'a> {
     /// The chip that the code calls so, which has to have firmware.
     fn chip(&self, said: &str) -> Result<String, String> {
         let reference = self.name(said)?;
-        match self.lowered.firmware.iter().any(|program| program.reference == reference) {
+        match firmware::chips(self.lowered).contains(&reference) {
             true => Ok(reference),
             false => Err(format!("`{said}` has no firmware: name it, as in `firmware {said} \"app.elf\"`")),
         }

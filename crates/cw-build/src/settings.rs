@@ -81,6 +81,10 @@ pub struct Settings {
     /// `"rename" = "F6"`. An empty one is no key.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<String, String>,
+    /// Where the other programs are that are not found by themselves, by the
+    /// ids of `cw_core::tools`: `verilator = "/opt/verilator/bin/verilator"`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -94,6 +98,7 @@ impl Default for Settings {
             follow: true,
             follow_zoom: true,
             strict: false,
+            tools: BTreeMap::new(),
             scale: 1.0,
             keys: BTreeMap::new(),
         }
@@ -142,6 +147,34 @@ impl Settings {
             self.ambient_c = usual.ambient_c;
         }
         self
+    }
+
+    /// Has all that calls other programs find them by these settings.
+    pub fn use_tools(&self) {
+        let mut places = self.tools.clone();
+        // The simulator has had a line of its own from the start.
+        places.insert(cw_core::tools::NGSPICE.into(), self.ngspice_path.clone());
+        cw_core::tools::choose(places);
+    }
+
+    /// Says where a tool is; nothing for where it is found by itself.
+    pub fn place_tool(&mut self, id: &str, place: &str) {
+        let place = place.trim();
+        if id == cw_core::tools::NGSPICE {
+            self.ngspice_path = if place.is_empty() { Self::default().ngspice_path } else { place.into() };
+        } else if place.is_empty() {
+            self.tools.remove(id);
+        } else {
+            self.tools.insert(id.into(), place.into());
+        }
+    }
+
+    /// Where the settings say that a tool is.
+    pub fn tool_place(&self, id: &str) -> Option<&str> {
+        if id == cw_core::tools::NGSPICE {
+            return Some(self.ngspice_path.as_str()).filter(|place| *place != Self::default().ngspice_path);
+        }
+        self.tools.get(id).map(String::as_str)
     }
 
     /// The settings as the text of a file spells it.
@@ -225,6 +258,21 @@ impl Settings {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn a_tool_has_its_place_in_the_file() {
+        let mut settings = Settings::default();
+        assert!(!settings.to_toml().contains("tools"));
+        settings.keys.insert("rename".into(), "F6".into());
+        settings.place_tool("verilator", " /opt/verilator ");
+        settings.place_tool("ngspice", "ngspice-47");
+        let read = Settings::from_toml(&settings.to_toml()).unwrap();
+        assert_eq!(read, settings);
+        assert_eq!((read.tool_place("verilator"), read.ngspice_path.as_str()), (Some("/opt/verilator"), "ngspice-47"));
+        settings.place_tool("verilator", "");
+        settings.place_tool("ngspice", "");
+        assert_eq!((settings.tool_place("verilator"), settings.tool_place("ngspice")), (None, None));
+    }
 
     #[test]
     fn a_saved_setting_is_loaded_again() {
