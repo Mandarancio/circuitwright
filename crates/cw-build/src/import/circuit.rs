@@ -74,8 +74,8 @@ pub(crate) struct Names {
 }
 
 /// Words that mean something where a name can be.
-const WORDS: [&str; 28] = [
-    "import", "project", "board", "circuit", "part", "net", "interface", "sheet", "test", "param", "simulate", "all",
+const WORDS: [&str; 29] = [
+    "import", "project", "board", "circuit", "part", "net", "interface", "sheet", "test", "param", "simulate", "firmware", "all",
     "power", "to", "on", "at", "width", "within", "gnd", "ground", "supply", "rail", "input", "output", "bidir", "off",
     "rotated", "GND",
 ];

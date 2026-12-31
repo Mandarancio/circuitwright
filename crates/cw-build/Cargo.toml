@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 cw-ai = { path = "../cw-ai" }
 cw-core = { path = "../cw-core" }
+cw-cosim = { path = "../cw-cosim" }
 cw-doc = { path = "../cw-doc" }
 cw-kicad = { path = "../cw-kicad" }
 cw-lang = { path = "../cw-lang" }

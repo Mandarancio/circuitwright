@@ -1,6 +1,9 @@
 //! The tests in which time passes: their steps on a time line, one run of
 //! ngspice for each, and what the curves say to the checks.
 //!
+//! Where a chip has its firmware, that runs first, on the same time line:
+//! what its pins do is then part of what ngspice is given.
+//!
 //! The time line is known before anything runs, for a check `within` a time
 //! takes all of it, whenever it comes true. So a test takes one run, and
 //! the same steps mean the same to whatever simulates them.
@@ -13,7 +16,7 @@ use cw_core::oppoint::OpPoint;
 use cw_core::schematic::SymbolInstance;
 use cw_doc::tests::{at_rest, not_run, outcome, verdict};
 use cw_doc::{Lowered, Outcome, TestResult};
-use cw_lang::ast::{ActionKind, Check, Edge, Step, TestBlock, TestKind, Wave, When};
+use cw_lang::ast::{ActionKind, Check, Edge, Event, Step, TestBlock, TestKind, Wave, When};
 use cw_netlist::Netlist;
 use cw_sim::series::{Series, Unit};
 use cw_sim::spice::{self, Emitted, SymbolInstanceKind};
@@ -21,6 +24,7 @@ use cw_sim::stimulus::{Signal, Steps, Stimulus, course, value_at};
 use cw_thermal::{DEFAULT_THETA_JA, ThermalReport, junction_temp_c, reference_of, theta_ja_of, watts};
 
 use crate::Settings;
+use crate::firmware::{self, Boards, Played};
 use crate::sim::{failure, first_curves, quantity};
 
 /// The most steps ngspice may take, and the fewest for one round of a signal.
@@ -60,6 +64,8 @@ pub struct CheckPlot {
 struct Ran {
     outcomes: Vec<Outcome>,
     plots: Vec<CheckPlot>,
+    /// What the firmware and the board do not agree on.
+    troubles: Vec<String>,
 }
 
 /// The runs of one test so far. Of many runs only the curves that will be
@@ -88,13 +94,14 @@ impl Runs {
 }
 
 /// The outcomes of all tests, in the order of their checks, and for each what
-/// there is to see: nothing for one at the resting point.
+/// there is to see: nothing for one at the resting point. The last are what
+/// the firmware and the board do not agree on.
 pub fn run(
     lowered: &Lowered,
     op: Option<&OpPoint>,
     heat: Option<&ThermalReport>,
     settings: &Settings,
-) -> (Vec<Outcome>, Vec<Option<CheckPlot>>) {
+) -> (Vec<Outcome>, Vec<Option<CheckPlot>>, Vec<String>) {
     let netlist = cw_netlist::resolve(&lowered.schematic, &lowered.library);
     let circuit = Circuit::new(lowered, &netlist);
     let at_op = |kind: TestKind, name: &str| {
@@ -114,13 +121,15 @@ pub fn run(
         .collect();
     let next = AtomicUsize::new(0);
     let done: Mutex<HashMap<usize, Runs>> = Mutex::default();
+    let troubles: Mutex<std::collections::BTreeSet<String>> = Mutex::default();
     let threads = std::thread::available_parallelism().map_or(2, |count| count.get() / 2).clamp(1, 8);
     std::thread::scope(|scope| {
         for _ in 0..threads.min(jobs.len()) {
             scope.spawn(|| {
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let (index, seed) = *job;
-                    let ran = circuit.over_time(&tests[index], seed, settings);
+                    let mut ran = circuit.over_time(&tests[index], seed, settings);
+                    troubles.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).append(&mut ran.troubles.drain(..).collect());
                     let mut done = done.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     done.entry(index).or_default().add(seed, tests[index].seed.unwrap_or(1), ran);
                 }
@@ -142,7 +151,8 @@ pub fn run(
             plots.push(runs.plots.get(&seed).and_then(|plots| plots.get(check)).cloned());
         }
     }
-    (outcomes, plots)
+    let troubles = troubles.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    (outcomes, plots, troubles.into_iter().collect())
 }
 
 /// Whether something in a test is left to chance.
@@ -231,9 +241,21 @@ struct Moment {
     counted: f64,
 }
 
-/// A test as it is given to ngspice.
-struct Plan {
+/// How fine the time has to be looked at.
+struct Pace {
+    /// The shortest thing there is to see.
+    finest: f64,
+    /// The shortest round of a signal.
+    fastest: f64,
+}
+
+/// A test as it is given to ngspice, and to the firmware.
+struct Plan<'t> {
     stimulus: Stimulus,
+    /// What is sent to a chip, and when.
+    sent: Vec<(f64, String, &'t str)>,
+    /// What is done once something is so, looked for since then.
+    events: Vec<(f64, &'t Event)>,
     stop: f64,
     step: f64,
     /// One for each check.
@@ -248,6 +270,8 @@ struct Circuit<'a> {
     rails: BTreeMap<&'a str, f64>,
     /// The parts without a model.
     left_out: Vec<String>,
+    /// The chips with firmware, or why it cannot run.
+    boards: Option<Result<Boards, String>>,
 }
 
 fn property<'a>(symbol: &'a SymbolInstance, name: &str) -> Option<&'a str> {
@@ -266,6 +290,8 @@ impl<'a> Circuit<'a> {
             netlist,
             rails: rails.collect(),
             left_out: spice::not_simulated_with(netlist, &lowered.models),
+            boards: (!lowered.firmware.is_empty() && lowered.tests.iter().any(TestBlock::is_timed))
+                .then(|| firmware::boards(lowered, netlist)),
         }
     }
 
@@ -323,9 +349,13 @@ impl<'a> Circuit<'a> {
 
     /// One test, with one seed.
     fn over_time(&self, test: &TestBlock, seed: u32, settings: &Settings) -> Ran {
-        let not_run = |reason: &str| Ran { outcomes: not_run(test, reason), plots: Vec::new() };
-        let plan = match self.plan(test, seed) {
+        let not_run = |reason: &str| Ran { outcomes: not_run(test, reason), ..Ran::default() };
+        let mut plan = match self.plan(test, seed) {
             Ok(plan) => plan,
+            Err(reason) => return not_run(&reason),
+        };
+        let played = match self.play(&mut plan, seed) {
+            Ok(played) => played,
             Err(reason) => return not_run(&reason),
         };
         let models = &self.lowered.models;
@@ -343,21 +373,25 @@ impl<'a> Circuit<'a> {
         }
         let curves = curves.into_iter().map(|curve| (curve.name.to_lowercase(), curve.y)).collect();
         let traces = Traces { circuit: self, emitted: &emitted, plan: &plan, time, curves };
+        let mut heard = HashMap::new();
         let judged = test.checks().zip(&plan.moments);
-        let outcomes = judged.map(|(check, moment)| traces.judge(test, check, *moment, settings.ambient_c)).collect();
-        Ran { outcomes, plots: traces.plots(test) }
+        let judge = |(check, moment): (&Check, &Moment)| match (check.kind, &played) {
+            (TestKind::Console | TestKind::Running, Some(played)) => self.judge_firmware(test, check, *moment, played, &mut heard),
+            _ => traces.judge(test, check, *moment, settings.ambient_c),
+        };
+        let outcomes = judged.map(judge).collect();
+        Ran { outcomes, plots: traces.plots(test), troubles: played.map(|played| played.troubles).unwrap_or_default() }
     }
 
     /// The steps of a test on a time line.
-    fn plan(&self, test: &TestBlock, seed: u32) -> Result<Plan, String> {
+    fn plan<'t>(&self, test: &'t TestBlock, seed: u32) -> Result<Plan<'t>, String> {
         let mut chance = Chance(u64::from(seed));
         let mut stimulus = Stimulus::default();
         let (mut now, mut last) = (0.0, (0.0, 0.0));
         let mut moments = Vec::new();
         let mut counted: HashMap<(&str, Option<Edge>), f64> = HashMap::new();
-        // The shortest thing there is to see.
-        let mut finest = f64::INFINITY;
-        let mut fastest = f64::INFINITY;
+        let mut pace = Pace { finest: f64::INFINITY, fastest: f64::INFINITY };
+        let (mut sent, mut events) = (Vec::new(), Vec::new());
         let pass = |now: &mut f64, last: &mut (f64, f64), finest: &mut f64, time: f64| {
             *finest = finest.min(time / 100.0);
             *last = (*now, *now + time);
@@ -373,8 +407,20 @@ impl<'a> Circuit<'a> {
                     }
                     moments.push(moment);
                     if let When::Within(time) | When::For(time) = &check.when {
-                        pass(&mut now, &mut last, &mut finest, time.scaled());
+                        pass(&mut now, &mut last, &mut pace.finest, time.scaled());
                     }
+                    continue;
+                }
+                Step::Await(event) => {
+                    if self.boards.is_none() {
+                        return Err("`when` goes by the firmware of a chip, and none has any".into());
+                    }
+                    // Whether it can be done is told now, not when it is.
+                    let mut trial = Stimulus::default();
+                    for action in &event.actions {
+                        self.act(&action.kind, now, &mut trial, &mut chance, &mut pace)?;
+                    }
+                    events.push((now, event));
                     continue;
                 }
                 Step::Act(action) => &action.kind,
@@ -384,7 +430,38 @@ impl<'a> Circuit<'a> {
                 now = 1e-6;
             }
             match action {
-                ActionKind::Run(time) => pass(&mut now, &mut last, &mut finest, time.scaled()),
+                ActionKind::Run(time) => pass(&mut now, &mut last, &mut pace.finest, time.scaled()),
+                ActionKind::Send { part, text } => sent.push((now, self.chip(&part.name)?, text.as_str())),
+                action => self.act(action, now, &mut stimulus, &mut chance, &mut pace)?,
+            }
+        }
+        // A test without a `run` looks at the circuit as the steps leave it.
+        let stop = if now > 0.0 { now } else { 1e-6 };
+        let step = pace.finest.min(pace.fastest / STEPS_A_ROUND).min(stop / 1000.0);
+        let most = stop / MOST_STEPS;
+        if most > pace.fastest / 8.0 {
+            let rounds = (stop / pace.fastest) as u64;
+            return Err(format!("{} with {rounds} rounds of a signal is too much to simulate", quantity(stop, "s")));
+        }
+        Ok(Plan { stimulus, sent, events, stop, step: step.max(most), moments })
+    }
+
+    /// The chip that the code calls so, which has to have firmware.
+    fn chip(&self, said: &str) -> Result<String, String> {
+        let reference = self.name(said)?;
+        match self.lowered.firmware.iter().any(|program| program.reference == reference) {
+            true => Ok(reference),
+            false => Err(format!("`{said}` has no firmware: name it, as in `firmware {said} \"app.elf\"`")),
+        }
+    }
+
+    /// One thing that is done at a time.
+    fn act(&self, action: &ActionKind, now: f64, stimulus: &mut Stimulus, chance: &mut Chance, pace: &mut Pace) -> Result<(), String> {
+            match action {
+                ActionKind::Run(_) => {}
+                ActionKind::Send { part, .. } => {
+                    self.chip(&part.name)?;
+                }
                 ActionKind::Contact { part, closed, bounce } => {
                     let reference = self.name(&part.name)?;
                     let kind = SymbolInstanceKind::from_lib_id(&self.part(&reference)?.lib_id);
@@ -396,12 +473,12 @@ impl<'a> Circuit<'a> {
                     steps.retain(|(time, _)| *time <= now);
                     let closed = f64::from(u8::from(*closed));
                     if value_at(steps, now) == closed {
-                        continue;
+                        return Ok(());
                     }
                     match bounce {
                         Some(length) => {
                             let length = length.scaled();
-                            fastest = fastest.min(length / 5.0);
+                            pace.fastest = pace.fastest.min(length / 5.0);
                             steps.extend(chance.bounce(now, length, closed));
                         }
                         None => steps.push((now, closed)),
@@ -437,9 +514,9 @@ impl<'a> Circuit<'a> {
                     }
                     let signal = signal(wave)?;
                     if let Some(period) = signal.period() {
-                        fastest = fastest.min(period);
+                        pace.fastest = pace.fastest.min(period);
                     } else if let Wave::Pulse { length, .. } | Wave::Ramp { length, .. } = wave {
-                        finest = finest.min(length.scaled() / 20.0);
+                        pace.finest = pace.finest.min(length.scaled() / 20.0);
                     }
                     stimulus.drives.entry(name).or_default().push((now, signal));
                 }
@@ -455,16 +532,112 @@ impl<'a> Circuit<'a> {
                     place.entry(reference).or_insert(now);
                 }
             }
+        Ok(())
+    }
+
+    /// Runs the firmware for as long as the test takes, and puts what its
+    /// pins do, and what was done because of it, into the plan.
+    fn play(&self, plan: &mut Plan, seed: u32) -> Result<Option<Played>, String> {
+        let boards = match &self.boards {
+            None => return Ok(None),
+            Some(boards) => boards.as_ref().map_err(String::clone)?,
+        };
+        let mut player = boards.player(&plan.stimulus, plan.stop)?;
+        for (at, chip, text) in &plan.sent {
+            player.send(*at, chip, text);
         }
-        // A test without a `run` looks at the circuit as the steps leave it.
-        let stop = if now > 0.0 { now } else { 1e-6 };
-        let step = finest.min(fastest / STEPS_A_ROUND).min(stop / 1000.0);
-        let most = stop / MOST_STEPS;
-        if most > fastest / 8.0 {
-            let rounds = (stop / fastest) as u64;
-            return Err(format!("{} with {rounds} rounds of a signal is too much to simulate", quantity(stop, "s")));
+        let mut chance = Chance(u64::from(seed) << 32 | 0x5EED);
+        let mut waiting = plan.events.clone();
+        while player.step()? {
+            let now = player.now();
+            let mut left = Vec::new();
+            for (since, event) in std::mem::take(&mut waiting) {
+                let name = self.name(&event.check.target)?;
+                let is_so = since <= now
+                    && match event.check.kind {
+                        TestKind::Console => player.said(&name, since, event.check.text.as_deref().unwrap_or_default()),
+                        _ => {
+                            let (low, high) = self.levels_of(&name, &event.check, None)?;
+                            let wants_high = event.check.expected.scaled() > 0.5;
+                            player.was(&name, since, |volts| if wants_high { volts >= high } else { volts <= low })
+                        }
+                    };
+                if !is_so {
+                    left.push((since, event));
+                    continue;
+                }
+                // What a button is now says whether anything changes.
+                let mut done = Stimulus { contacts: plan.stimulus.contacts.clone(), ..Stimulus::default() };
+                let mut pace = Pace { finest: f64::INFINITY, fastest: f64::INFINITY };
+                for action in &event.actions {
+                    if let ActionKind::Send { part, text } = &action.kind {
+                        player.send(now, &self.chip(&part.name)?, text);
+                    }
+                    self.act(&action.kind, now, &mut done, &mut chance, &mut pace)?;
+                }
+                player.add(&done, now);
+                firmware::merge(&mut plan.stimulus, done, now);
+            }
+            waiting = left;
         }
-        Ok(Plan { stimulus, stop, step: step.max(most), moments })
+        let played = player.done();
+        plan.stimulus.pins = played.pins.clone();
+        Ok(Some(played))
+    }
+
+    /// Below which voltage a net is low, and above which it is high.
+    fn levels_of(&self, net: &str, check: &Check, drives: Option<&Vec<(f64, Signal)>>) -> Result<(f64, f64), String> {
+        if let Some(threshold) = &check.threshold {
+            let volts = threshold.scaled();
+            let room = (volts.abs() * 0.05).max(1e-3);
+            return Ok((volts - room, volts + room));
+        }
+        let supply = self.logic(net, drives);
+        let supply = supply.ok_or("what is high is not known without a supply: say it, as in `at 1.5V`")?;
+        Ok((LOW * supply, HIGH * supply))
+    }
+
+    /// What the firmware has said, and whether it still runs. `heard` is how
+    /// much of what each chip says the checks before have used up.
+    fn judge_firmware(
+        &self,
+        test: &TestBlock,
+        check: &Check,
+        moment: Moment,
+        played: &Played,
+        heard: &mut HashMap<String, usize>,
+    ) -> Outcome {
+        let chip = match self.chip(&check.target) {
+            Ok(chip) => chip,
+            Err(reason) => return outcome(test, check, Err(reason)),
+        };
+        let until = match &check.when {
+            When::Within(time) => moment.now + time.scaled(),
+            _ => moment.now,
+        };
+        let mut found = outcome(test, check, Ok((f64::NAN, None)));
+        let (result, note) = if check.kind == TestKind::Running {
+            match played.stopped.iter().find(|(at, stopped, _)| *stopped == chip && *at <= until) {
+                Some((at, _, why)) => (Err("running".to_string()), format!("{why}, after {}", quantity(*at, "s"))),
+                None => (Ok(()), String::new()),
+            }
+        } else {
+            let wanted = check.text.as_deref().unwrap_or_default();
+            let from = heard.get(&chip).copied().unwrap_or(0);
+            match played.find(&chip, from, until, wanted) {
+                Ok((end, at)) => {
+                    heard.insert(chip, end);
+                    (Ok(()), format!("at {}", quantity(at, "s")))
+                }
+                Err(said) => (Err(format!("{wanted:?} on the console")), said),
+            }
+        };
+        found.result = match result {
+            Ok(()) => TestResult::Pass(f64::NAN),
+            Err(wanted) => TestResult::Fail { wanted, got: f64::NAN },
+        };
+        found.note = Some(note).filter(|note| !note.is_empty());
+        found
     }
 
     /// The volts of the supply that a digital net goes by: of a chip that is
@@ -474,6 +647,11 @@ impl<'a> Circuit<'a> {
             Some((_, Signal::Pwm { high, .. })) => Some(*high),
             _ => None,
         });
+        if let Some(Ok(boards)) = &self.boards
+            && let (None, Some(volts)) = (driven, boards.logic(net))
+        {
+            return Some(volts);
+        }
         let lowest = |volts: Vec<f64>| volts.into_iter().filter(|volts| *volts > 0.0).min_by(f64::total_cmp);
         let of_net = self.netlist.nets.iter().find(|known| known.name == net)?;
         let near = of_net.pins.iter().filter_map(|pin| self.netlist.symbols.iter().find(|s| s.uuid == pin.symbol));
@@ -542,7 +720,7 @@ fn points(path: &str, text: Option<&str>) -> Result<Steps, String> {
 struct Traces<'a> {
     circuit: &'a Circuit<'a>,
     emitted: &'a Emitted,
-    plan: &'a Plan,
+    plan: &'a Plan<'a>,
     time: Vec<f64>,
     curves: HashMap<String, Vec<f64>>,
 }
@@ -632,7 +810,7 @@ fn curve_name(kind: TestKind, target: &str) -> String {
 
 /// A curve with few enough points to draw: of each stretch the lowest and the
 /// highest, so that no spike is lost.
-fn thinned(name: String, unit: Unit, time: &[f64], values: &[f64]) -> Series {
+pub fn thinned(name: String, unit: Unit, time: &[f64], values: &[f64]) -> Series {
     let mut series = Series::new(name, unit);
     let points = time.len().min(values.len());
     if points <= POINTS {
@@ -667,7 +845,16 @@ impl Traces<'_> {
     fn plots(&self, test: &TestBlock) -> Vec<CheckPlot> {
         let mut curves = Curves::default();
         let mut drawn = Vec::new();
-        for step in &test.steps {
+        // What waits for a level shows that net as a check does.
+        let steps = test.steps.iter().flat_map(|step| match step {
+            Step::Await(event) => {
+                let actions = event.actions.iter().cloned().map(Step::Act);
+                std::iter::once(Step::Check(event.check.clone())).chain(actions).collect()
+            }
+            other => vec![other.clone()],
+        });
+        let steps: Vec<Step> = steps.collect();
+        for step in &steps {
             let mut draw = |name: String, unit: Unit, values: Result<Vec<f64>, String>| {
                 if let Ok(values) = values
                     && curves.named.iter().all(|known| known.name != name)
@@ -706,6 +893,7 @@ impl Traces<'_> {
                     }
                     _ => {}
                 },
+                Step::Await(_) => {}
             }
         }
         for net in &self.circuit.netlist.nets {
@@ -832,16 +1020,8 @@ impl Traces<'_> {
         Ok(watts)
     }
 
-    /// Below which voltage a net is low, and above which it is high.
     fn levels(&self, net: &str, check: &Check) -> Result<(f64, f64), String> {
-        if let Some(threshold) = &check.threshold {
-            let volts = threshold.scaled();
-            let room = (volts.abs() * 0.05).max(1e-3);
-            return Ok((volts - room, volts + room));
-        }
-        let supply = self.circuit.logic(net, self.plan.stimulus.drives.get(net));
-        let supply = supply.ok_or("what is high is not known without a supply: say it, as in `at 1.5V`")?;
-        Ok((LOW * supply, HIGH * supply))
+        self.circuit.levels_of(net, check, self.plan.stimulus.drives.get(net))
     }
 
     fn judge(&self, test: &TestBlock, check: &Check, moment: Moment, ambient: f64) -> Outcome {
@@ -877,6 +1057,9 @@ impl Traces<'_> {
                 }
                 Err(reason) => Err(reason),
             },
+            TestKind::Console | TestKind::Running => {
+                Err(format!("`{0}` has no firmware: name it, as in `firmware {0} \"app.elf\"`", check.target))
+            }
             TestKind::Level => unreachable!("done above"),
         };
         outcome(test, check, found)

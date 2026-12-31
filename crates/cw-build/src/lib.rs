@@ -5,6 +5,7 @@
 //! they cannot come to different answers. Nothing here draws or prints.
 
 pub mod bench;
+pub mod firmware;
 pub mod carried;
 pub mod checks;
 pub mod datasheet;
@@ -14,6 +15,7 @@ pub mod export;
 pub mod find;
 pub mod import;
 pub mod kicad;
+pub mod live;
 pub mod model;
 pub mod reference;
 pub mod routes;

@@ -74,6 +74,8 @@ pub struct Lowered {
     pub routing: Routing,
     /// The document's `test` blocks, in source order.
     pub tests: Vec<ast::TestBlock>,
+    /// The programs of the chips.
+    pub firmware: Vec<Firmware>,
     /// The symbols of the parts, those the design defines included. What
     /// reads the schematic's nets or draws it needs them.
     pub library: Vec<LibSymbol>,
@@ -96,6 +98,16 @@ pub struct Lowered {
     pub hand: Hand,
     /// What is allowed, but hardly meant.
     pub warnings: Vec<Diagnostic>,
+}
+
+/// The program that a chip runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Firmware {
+    /// The chip, as the schematic calls it.
+    pub reference: String,
+    pub file: std::path::PathBuf,
+    /// The path in the code.
+    pub span: Span,
 }
 
 /// What the code says about routing its board.
@@ -279,6 +291,7 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
         board: None,
         routing: Routing::default(),
         tests: Vec::new(),
+        firmware: Vec::new(),
         names: BTreeMap::new(),
         netlist: netlist.clone(),
         meanings,
@@ -309,6 +322,19 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
             }
             None => lowered.warnings.push(names.unknown(target, span)),
         }
+    }
+    for item in &document.items {
+        let ast::Item::Firmware(ast::Firmware { part, file, place, .. }) = item else { continue };
+        let Some(reference) = names.part(&part.name) else {
+            lowered.warnings.push(names.unknown(&part.name, part.span));
+            continue;
+        };
+        if lowered.firmware.iter().any(|other| other.reference == reference) {
+            let message = format!("`{}` has a program already", part.name);
+            lowered.warnings.push(Diagnostic::warning(part.span, message));
+            continue;
+        }
+        lowered.firmware.push(Firmware { reference, file: file.clone(), span: *place });
     }
     if stated {
         let items = names.board(board_items, &mut lowered.warnings);

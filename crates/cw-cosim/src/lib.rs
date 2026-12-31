@@ -1,0 +1,20 @@
+//! The real firmware on the circuit, before the board is made.
+//!
+//! An [`Engine`] runs the program of one chip. [`Circuit`] says what the nets
+//! make of the levels that its pins have, and [`Cosim`] keeps the time of
+//! both: it lets a chip run until its pins change, works out the nets around
+//! them, and gives the chips their inputs.
+
+mod circuit;
+mod cosim;
+mod engine;
+mod image;
+mod rp;
+
+pub use circuit::{Circuit, Lamp};
+pub use cosim::{Cosim, Program, Said, Trace, Trouble, TroubleKind};
+pub use engine::{Condition, Engine, Pins, SECOND, Time, engine_for, seconds, time};
+pub use image::{Family, Image};
+
+/// Where an input of a chip is low and where it is high, by its supply.
+pub use cosim::{HIGH, LOW};

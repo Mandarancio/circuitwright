@@ -711,7 +711,7 @@ fn previews(ui: &mut Ui, preview: &mut Preview, look: &mut Look) {
     let nothing_lit = Highlight::default();
     if let (Some(rect), Some((schematic, drawing))) = (sheet, &preview.sheet) {
         let mut inner = framed(ui, "symbol", rect);
-        let scene = canvas::Scene { schematic, drawing, thermal: None, lit: &nothing_lit, clickable: false };
+        let scene = canvas::Scene { schematic, drawing, thermal: None, lit: &nothing_lit, live: None, clickable: false };
         canvas::show(&mut inner, rect, &scene, &mut look.symbol);
         caption(&inner, rect, "Symbol");
     }

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/cw-core",
+    "crates/cw-cosim",
     "crates/cw-kicad",
     "crates/cw-netlist",
     "crates/cw-sim",
@@ -37,3 +38,12 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.cw-doc]
 opt-level = 2
+# Firmware runs at about the speed of the chip only when optimised.
+[profile.dev.package.cw-cosim]
+opt-level = 2
+[profile.dev.package.picoem-common]
+opt-level = 3
+[profile.dev.package.rp2040-emu]
+opt-level = 3
+[profile.dev.package.rp2350-emu]
+opt-level = 3

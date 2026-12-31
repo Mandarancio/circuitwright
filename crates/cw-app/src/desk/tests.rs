@@ -1626,3 +1626,77 @@ fn a_library_part_is_completed_in_the_editor() {
     let text = &window.desk.workbench.buffer;
     assert!(text.contains("U1 = \"Timer:"), "{text}");
 }
+
+/// The firmware of the example runs in the window: its lamp follows the
+/// button on the schematic and in the view, and the console answers.
+#[test]
+fn the_firmware_runs_in_the_window() {
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/lamp");
+    let window = Window::open();
+    std::fs::create_dir(window.dir.join("firmware")).unwrap();
+    std::fs::copy(format!("{example}/firmware/lamp.elf"), window.dir.join("firmware/lamp.elf")).unwrap();
+    std::fs::copy(format!("{example}/main.ecl"), window.dir.join("main.ecl")).unwrap();
+    let mut window = Window::on(window.dir.clone());
+    window.desk.layout = Layout::single(View::Schematic);
+    window.desk.settings.follow = false;
+    window.press(Modifiers::SHIFT, EguiKey::F5);
+    assert!(window.desk.workbench.live.is_on(), "{:?}", window.desk.workbench.message);
+    assert!(window.desk.shows(View::Live));
+    let until = |window: &mut Window, what: &str| {
+        let start = std::time::Instant::now();
+        while find(&window.frame(vec![]), what).is_none() {
+            assert!(start.elapsed().as_secs() < 20, "{what} is not shown");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    until(&mut window, "lamp off");
+
+    // Held down, the button is pressed; let go, it is not.
+    let place = {
+        let workbench = &window.desk.workbench;
+        let of_button = std::collections::BTreeSet::from(["SW1".to_string()]);
+        let extent = crate::canvas::place(workbench.schematic.as_ref().unwrap(), workbench.drawing.as_ref().unwrap(), &of_button);
+        let middle = [(extent.min.x.0 + extent.max.x.0) / 2.0, (extent.min.y.0 + extent.max.y.0) / 2.0];
+        window.desk.states[&window.area(View::Schematic).0].on_screen(View::Schematic, middle)
+    };
+    let button = |pressed| Event::PointerButton { pos: place, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+    window.frame(vec![Event::PointerMoved(place)]);
+    window.frame(vec![button(true)]);
+    assert!(window.desk.workbench.live.holds());
+    let start = std::time::Instant::now();
+    while !window.desk.workbench.live.glow().unwrap().contacts["SW1"] {
+        assert!(start.elapsed().as_secs() < 20, "the button is not pressed");
+        window.frame(vec![]);
+    }
+    until(&mut window, "lamp dim");
+    window.frame(vec![button(false)]);
+    window.frame(vec![]);
+    assert_eq!(window.desk.workbench.selected, None, "a press is no pick");
+    assert!(!window.desk.workbench.live.holds());
+    until(&mut window, "lamp dim");
+    let start = std::time::Instant::now();
+    while window.desk.workbench.live.glow().unwrap().lamps["D1"] < 0.1 {
+        assert!(start.elapsed().as_secs() < 20, "the lamp stays dark");
+        window.frame(vec![]);
+    }
+
+    // The console.
+    let field = window.find("A line for U1");
+    window.tap(field);
+    window.frame(vec![Event::Text("on".into())]);
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    until(&mut window, "lamp on");
+
+    // Other code is told, and the same key stops it.
+    typed_into(&mut window, "R9 = 1k\n");
+    assert!(window.desk.workbench.live.outdated);
+    window.press(Modifiers::SHIFT, EguiKey::F5);
+    assert!(!window.desk.workbench.live.is_on());
+}
+
+/// Puts a line at the end of the open file.
+fn typed_into(window: &mut Window, line: &str) {
+    let text = window.desk.workbench.buffer.clone() + line;
+    window.desk.workbench.set_buffer(text);
+    window.frame(vec![]);
+}

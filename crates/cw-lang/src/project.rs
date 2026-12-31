@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ast::{
-    Action, ActionKind, BoardItem, Document, Import, ImportNames, Item, ModelFile, Module, SheetBlock, SheetOf, Step, Wave,
+    ActionKind, BoardItem, Document, Import, ImportNames, Item, ModelFile, Module, SheetBlock, SheetOf, Step, Wave,
     is_model_file,
 };
 use crate::diagnostic::Diagnostic;
@@ -174,8 +174,13 @@ impl State<'_> {
                     sheet.push(Item::Circuit(circuit));
                 }
                 Item::Test(mut test) => {
-                    for step in &mut test.steps {
-                        let Step::Act(Action { kind: ActionKind::Drive { wave, .. }, .. }) = step else { continue };
+                    let actions = test.steps.iter_mut().flat_map(|step| match step {
+                        Step::Act(action) => std::slice::from_mut(action),
+                        Step::Await(event) => &mut event.actions,
+                        Step::Check(_) => &mut [],
+                    });
+                    for action in actions {
+                        let ActionKind::Drive { wave, .. } = &mut action.kind else { continue };
                         let Wave::File { path: file, text, span } = wave else { continue };
                         match self.read_models(&resolve_path(file, path, self.root)) {
                             Ok(read) => *text = Some(read),
@@ -183,6 +188,10 @@ impl State<'_> {
                         }
                     }
                     sheet.push(Item::Test(test));
+                }
+                Item::Firmware(mut firmware) => {
+                    firmware.file = resolve_path(&firmware.path, path, self.root);
+                    sheet.push(Item::Firmware(firmware));
                 }
                 other => sheet.push(other),
             }

@@ -338,6 +338,7 @@ fn span_of(item: &Item) -> Span {
         Item::Interface(item) => item.span,
         Item::Sheet(item) => item.span,
         Item::Test(item) => item.span,
+        Item::Firmware(item) => item.span,
         Item::Assign(item) => item.span,
         Item::Connect(item) => item.span,
     }
@@ -729,6 +730,7 @@ impl<'a> Builder<'a> {
                     self.simulate(sim);
                 }
             }
+            Item::Firmware(firmware) => self.path(firmware.part.span, scope, false),
             Item::Test(test) => {
                 if self.marking {
                     let (name, span) = (test.name.clone(), test.span);

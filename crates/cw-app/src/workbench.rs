@@ -216,6 +216,10 @@ pub struct Workbench {
     aim_left: bool,
     /// The last simulation run.
     pub sim: crate::sim::SimState,
+    /// The firmware, while it runs.
+    pub live: crate::live::LiveState,
+    /// The code that it runs with.
+    live_with: Vec<Source>,
     /// The board under the PCB views.
     pub pcb: crate::sim::PcbState,
     /// The board's 3D model.
@@ -272,6 +276,8 @@ impl Workbench {
             aim_left: false,
             cursor_by_hand: false,
             sim: Default::default(),
+            live: Default::default(),
+            live_with: Vec::new(),
             pcb: Default::default(),
             view3d: Default::default(),
             message: None,
@@ -470,6 +476,7 @@ impl Workbench {
         self.nets = Some((lowered.netlist, lowered.meanings));
         // Another file of the same code may just have been opened.
         self.sim.outdated = self.sources.is_empty() || self.simulated != self.sources;
+        self.live.outdated = self.sources.is_empty() || self.live_with != self.sources;
         match lowered.board {
             Some(board) => {
                 let file = self.sources.first().map(|entry| cw_build::routes::file(&entry.path));
@@ -1575,6 +1582,31 @@ impl Workbench {
             lowered.board.clone_from(&self.pcb.board);
         }
         Ok(lowered)
+    }
+
+    /// Whether the code names the program of a chip.
+    pub fn has_firmware(&self) -> bool {
+        let items = self.document.iter().flat_map(|document| &document.items);
+        items.into_iter().any(|item| matches!(item, lang::ast::Item::Firmware(_)))
+    }
+
+    /// Runs the firmware of the design on show, from its beginning.
+    pub fn run_live(&mut self) {
+        let lowered = match &self.document {
+            Some(document) if !self.outdated() => cw_doc::lower_unrouted(document).ok(),
+            _ => None,
+        };
+        let Some(lowered) = lowered else {
+            self.message = Some("Fix the problems in the code before running its firmware".into());
+            return;
+        };
+        if lowered.firmware.is_empty() {
+            self.message = Some("The code names no firmware: write  firmware U1 \"build/app.elf\"".into());
+            return;
+        }
+        self.message = None;
+        self.live.start(lowered);
+        self.live_with = self.sources.clone();
     }
 
     /// Simulates the design on show, by the settings.

@@ -1,0 +1,76 @@
+//! What runs the program of a chip.
+
+use crate::image::{Family, Image};
+
+/// Simulated time in picoseconds since the start.
+pub type Time = u64;
+
+pub const SECOND: Time = 1_000_000_000_000;
+
+pub fn seconds(time: Time) -> f64 {
+    time as f64 / SECOND as f64
+}
+
+pub fn time(seconds: f64) -> Time {
+    (seconds * SECOND as f64).round() as Time
+}
+
+/// What a chip does with its pins. Bit `n` is the pin that the firmware calls
+/// `n`: GPIO `n`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pins {
+    /// The pins that it drives, and those of them that it drives high.
+    pub driven: u64,
+    pub high: u64,
+    /// The pins with a pull-up or a pull-down of its own.
+    pub up: u64,
+    pub down: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Condition {
+    Running,
+    /// It waits for an interrupt.
+    Asleep,
+    /// It has run into a fault, or has given up.
+    Stopped(String),
+}
+
+/// Runs the program of one chip. It stays in the thread that made it.
+pub trait Engine {
+    /// How long it has run.
+    fn now(&self) -> Time;
+
+    /// As the RUN or RESET pin does. The time goes on.
+    fn reset(&mut self);
+
+    /// Lets time pass without the chip, which is held in reset.
+    fn skip(&mut self, until: Time);
+
+    /// Runs until the pins have changed, but not past `until` by more than an
+    /// instruction or two.
+    fn run(&mut self, until: Time) -> Result<(), String>;
+
+    fn pins(&self) -> Pins;
+
+    /// The levels from outside, of the pins in `mask`; the others float.
+    fn set_inputs(&mut self, mask: u64, level: u64);
+
+
+    /// What the program has said since the last call, on each of its serial
+    /// ports.
+    fn said(&mut self) -> Vec<(u8, Vec<u8>)>;
+
+    /// Bytes on the wire to its serial port.
+    fn send(&mut self, bytes: &[u8]);
+
+    fn condition(&self) -> Condition;
+}
+
+/// The engine for a program.
+pub fn engine_for(image: &Image) -> Result<Box<dyn Engine>, String> {
+    Ok(match image.family {
+        Family::Rp2350 => Box::new(crate::rp::Rp::rp2350(image)?),
+        Family::Rp2040 => Box::new(crate::rp::Rp::rp2040(image)?),
+    })
+}

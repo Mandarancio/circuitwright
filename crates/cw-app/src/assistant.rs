@@ -646,6 +646,8 @@ pub fn run_lines<'a>(
     let mut lines: Vec<String> = error.iter().map(|error| format!("error: {error}")).collect();
     for outcome in outcomes {
         let result = match &outcome.result {
+            TestResult::Pass(value) if value.is_nan() => "passed".into(),
+            TestResult::Fail { wanted, got } if got.is_nan() => format!("FAILED: wanted {wanted}"),
             TestResult::Pass(value) => format!("passed with {value} {}", outcome.unit),
             TestResult::Fail { wanted, got } => format!("FAILED: wanted {wanted}, got {got} {}", outcome.unit),
             TestResult::Skipped(why) => format!("not run: {why}"),

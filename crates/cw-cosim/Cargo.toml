@@ -1,0 +1,19 @@
+[package]
+name = "cw-cosim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cw-core = { path = "../cw-core" }
+cw-kicad = { path = "../cw-kicad" }
+cw-lang = { path = "../cw-lang" }
+cw-netlist = { path = "../cw-netlist" }
+cw-sim = { path = "../cw-sim" }
+uuid = "1"
+# Our fork: what it adds is in its README.
+rp2040-emu = { git = "https://github.com/Mandarancio/picoem", rev = "637635b1246b8736d1c79a877e968377ad77c9d6" }
+rp2350-emu = { git = "https://github.com/Mandarancio/picoem", rev = "637635b1246b8736d1c79a877e968377ad77c9d6" }
+
+[dev-dependencies]
+cw-doc = { path = "../cw-doc" }

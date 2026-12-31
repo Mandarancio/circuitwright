@@ -63,6 +63,41 @@ the part the `ThetaJA` of its data sheet, or the result says that it is a guess.
 
 [`examples/button`](examples.md) has such tests. All steps and checks are in the [guide to the language](language.md#tests).
 
+## Firmware
+
+The program of an RP2040 or RP2350 runs on the circuit before the board is made. Name the file that your own tools build,
+an ELF, HEX or UF2:
+
+```ecl
+firmware U1 "firmware/lamp.elf"
+```
+
+**Live** beside Run, or `Shift+F5`, starts it and opens the Live view:
+
+- Lights glow in the schematic. A press on a button there, or on its name in the view, closes it for as long as you hold the
+  mouse; a switch stays, and so does a button pressed with `Shift`.
+- The console shows what the chip prints on its serial port, and sends it a line. What a program prints only over USB is not shown.
+- **Traces** draws the voltage of nets. A net picked in the schematic has a button of its own there.
+- Choose how fast it runs, or pause it. The number beside it is how fast it does run: the computer may not keep up with a
+  program that never sleeps.
+- When the file is built anew, the new program starts by itself. After a change to the circuit, start it again.
+
+The same program runs in tests, in the window and with `circuitwright-cli test`:
+
+```ecl
+test "a press lights the lamp" {
+    console U1 contains "ready" within 1s
+    press SW1 bounce 3ms
+    console U1 contains "lamp dim" within 50ms
+}
+```
+
+Live, a net is only high, low or floating for the chip: it has no capacitors, and the ADC has no input yet. In a test, ngspice
+then simulates the circuit with what the pins did.
+
+[`examples/lamp`](examples.md) is such a project, with the source of its program. The steps and checks are in the
+[guide to the language](language.md#firmware).
+
 ## Models
 
 Resistors, capacitors, inductors, diodes and LEDs are simulated in a simple form without a model. Every other part

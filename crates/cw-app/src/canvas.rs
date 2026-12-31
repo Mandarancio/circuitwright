@@ -39,6 +39,8 @@ pub struct Scene<'a> {
     /// table's swatches use.
     pub thermal: Option<&'a cw_thermal::ThermalReport>,
     pub lit: &'a Highlight,
+    /// The lights and buttons, while the firmware runs.
+    pub live: Option<&'a crate::live::Glow>,
     /// Whether a click does anything, which the pointer then shows.
     pub clickable: bool,
 }
@@ -121,13 +123,21 @@ pub fn draw(
         let reference = cw_thermal::reference_of(symbol);
         let (colour, picked) =
             (heat.get(reference.as_str()), scene.lit.parts.contains(&reference));
-        if colour.is_none() && !picked {
+        let bright = scene.live.and_then(|live| live.lamps.get(&reference)).copied();
+        let closed = scene.live.is_some_and(|live| live.contacts.get(&reference) == Some(&true));
+        if colour.is_none() && !picked && bright.is_none() && !closed {
             continue;
         }
         let extent = extent(symbol, drawing);
         let body = egui::Rect::from_two_pos(at_point(extent.min), at_point(extent.max));
         if let Some(colour) = colour {
             painter.rect_filled(body.expand(3.0), 4.0, *colour);
+        }
+        if let Some(bright) = bright {
+            crate::live::paint_glow(&painter, body, bright);
+        }
+        if closed {
+            painter.rect_filled(body.expand(3.0), 4.0, theme::GOOD.gamma_multiply(0.35));
         }
         if picked {
             let mark = body.expand(5.0);

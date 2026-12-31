@@ -8,6 +8,9 @@ simulation. It works without KiCad.
 [`examples/button`](../examples/button) has a button with a filter and a transistor with
 a load, and [tests over time](simulation.md#tests-over-time) that press the one and change the other.
 
+[`examples/lamp`](../examples/lamp) is a lamp and a button on a Raspberry Pi Pico, with [the
+program](simulation.md#firmware) that dims it. Run it live, or let its tests press the button.
+
 [`examples/daq`](../examples/daq) is a whole instrument: an RP2354A on USB-C with a
 PMOD connector, and two inputs and two outputs of ±10 V at 16 bits behind an
 isolation barrier. It needs KiCad's libraries, and routing its 90 parts takes

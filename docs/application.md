@@ -14,6 +14,7 @@ header.
 | Sim Results | the curves of the simulation |
 | Thermal | the power and temperature of each part |
 | Tests | which tests pass; a click leads to the code |
+| Live | the [firmware](simulation.md#firmware) as it runs: buttons, lights, console and traces |
 | Problems | errors, the linter, broken design rules and what KiCad finds |
 | Parts | the catalogue: see [Parts and libraries](parts.md) |
 | Assistant | a language model: see [below](#the-assistant) |
@@ -69,6 +70,7 @@ These are the usual ones. Change them in **File > Settings…**, under **Keys**.
 |---|---|
 | `Ctrl+K` | find any command by its name |
 | `F5` | run the simulation and the tests |
+| `Shift+F5` | run the firmware live, or stop it |
 | `Ctrl+O`, `Ctrl+N` | open or create a project; make a new file |
 | `Ctrl+E`, `Ctrl+Shift+E` | open a file of the project; switch to a recent one |
 | `Ctrl+S`, `Ctrl+Shift+S` | save; save all |

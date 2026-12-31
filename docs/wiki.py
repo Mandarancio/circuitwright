@@ -20,13 +20,13 @@ PAGES = {
     "Begin": [
         ("installation.md", "Installation", "the AppImage, from source, and the programs it works with"),
         ("getting-started.md", "Your first board", "from the first line to the Gerbers"),
-        ("examples.md", "Examples", "five projects to open and take apart"),
+        ("examples.md", "Examples", "six projects to open and take apart"),
         ("features.md", "Features", "all it does, in short"),
     ],
     "Design": [
         ("application.md", "The window", "views, workspaces, editing with the mouse, keys"),
         ("boards.md", "Designing a board", "tracks, planes, areas, pairs, isolation"),
-        ("simulation.md", "Simulation and tests", "ngspice, models and tests"),
+        ("simulation.md", "Simulation and tests", "ngspice, models, tests and firmware"),
         ("parts.md", "Parts and libraries", "find a part, import one, make one"),
         ("kicad.md", "Working with KiCad", "import, export, checks and rules"),
         ("troubleshooting.md", "Problems and answers", "when something does not work"),

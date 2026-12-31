@@ -88,6 +88,8 @@ have none.
 
 - Parts in `left_out` have no model and are not simulated: what they would drive
   reads 0 V. Never call such a net verified.
+- `firmware U1 "build/app.elf"` runs the program of an RP2040 or RP2350 in the tests: `console U1 contains "ready" within 1s`,
+  `send U1 "text"`, `running U1`. Build the file first; `test` tells in `warnings` what the pins and the board disagree on.
 - A test with steps runs over time: `run 10ms`, `press SW1 bounce 3ms`, `drive in pwm 1kHz 40% 3.3V`,
   `set R4 2k`, `open R2`, then `level`, `count`, `duty`, `power` or `temperature`. Test what the circuit has
   to do, and the worst case, not only the voltages at rest. See the guide.

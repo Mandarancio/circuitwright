@@ -35,6 +35,8 @@ pub enum View {
     Plots,
     Thermal,
     Tests,
+    /// The firmware as it runs.
+    Live,
     Problems,
     /// The catalogue of the libraries.
     Parts,
@@ -46,7 +48,7 @@ pub enum View {
 
 impl View {
     /// Every view, as the view menu lists them.
-    pub const ALL: [View; 12] = [
+    pub const ALL: [View; 13] = [
         View::Editor,
         View::Schematic,
         View::Pcb,
@@ -54,6 +56,7 @@ impl View {
         View::Plots,
         View::Thermal,
         View::Tests,
+        View::Live,
         View::Problems,
         View::Parts,
         View::Assistant,
@@ -71,6 +74,7 @@ impl View {
             View::Plots => "Sim Results",
             View::Thermal => "Thermal",
             View::Tests => "Tests",
+            View::Live => "Live",
             View::Problems => "Problems",
             View::Parts => "Parts",
             View::Assistant => "Assistant",

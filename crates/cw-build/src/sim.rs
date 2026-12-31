@@ -26,6 +26,8 @@ pub struct Run {
     /// What there is to see of each outcome; `None` for one at the resting
     /// point.
     pub test_plots: Vec<Option<crate::bench::CheckPlot>>,
+    /// What the firmware and the board do not agree on, in the tests.
+    pub troubles: Vec<String>,
     /// What went wrong.
     pub error: Option<String>,
 }
@@ -67,16 +69,25 @@ pub fn run_all(
         nets.map(|(net, value)| (net_label(&netlist, &net), value)).collect()
     };
     let heat = op.as_ref().map(|op| thermal::report(schematic, library, op, settings.ambient_c));
-    let (outcomes, test_plots) = crate::bench::run(lowered, op.as_ref(), heat.as_ref(), settings);
+    let (outcomes, test_plots, troubles) = crate::bench::run(lowered, op.as_ref(), heat.as_ref(), settings);
     Run {
         voltages: op.as_ref().map(named).unwrap_or_default(),
         thermal: heat,
-        skipped: spice::not_simulated_with(&netlist, models),
+        skipped: left_out(lowered, &netlist),
         outcomes,
         test_plots,
+        troubles,
         plot,
         error,
     }
+}
+
+/// The parts that a simulation leaves out. A chip with its firmware is in the
+/// tests.
+fn left_out(lowered: &cw_doc::Lowered, netlist: &cw_netlist::Netlist) -> Vec<String> {
+    let mut skipped = spice::not_simulated_with(netlist, &lowered.models);
+    skipped.retain(|part| lowered.firmware.iter().all(|program| program.reference != *part));
+    skipped
 }
 
 /// The curves of a run, and what ngspice said in it.
@@ -476,7 +487,7 @@ project \"p\" { simulate { ANALYSIS } }
         assert!(power("R1") < 1e-6);
         // The rest of 3.3 V over 100 ohms, and the same current in the LED.
         let current = (power("R2") / 100.0).sqrt();
-        assert!(current > 0.02 && current < 0.033, "{current}");
+        assert!(current > 0.012 && current < 0.015, "{current}");
         let forward = 3.3 - 100.0 * current;
         assert!((power("D1") - forward * current).abs() < 1e-4, "{}", power("D1"));
     }

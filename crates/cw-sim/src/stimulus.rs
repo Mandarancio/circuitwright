@@ -23,6 +23,16 @@ pub struct Stimulus {
     pub open: BTreeMap<String, f64>,
     /// Since when the ends of a part are joined.
     pub short: BTreeMap<String, f64>,
+    /// What the pins of chips do that run their firmware.
+    pub pins: Vec<PinSource>,
+}
+
+/// The pin of a chip: a source with some resistance, both of which change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinSource {
+    pub net: String,
+    pub volts: Steps,
+    pub ohms: Steps,
 }
 
 /// A signal, whose own time begins when it takes over.

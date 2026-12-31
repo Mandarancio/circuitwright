@@ -32,6 +32,7 @@ pub mod pcb;
 pub mod welcome;
 pub mod workbench;
 pub mod launch;
+pub mod live;
 pub mod layout;
 pub mod modal;
 pub mod nav;

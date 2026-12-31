@@ -44,6 +44,8 @@ pub enum Item {
     /// `sheet { place U1 at 20, 10 }`.
     Sheet(SheetBlock),
     Test(TestBlock),
+    /// `firmware U3 "build/app.elf"`.
+    Firmware(Firmware),
     Assign(Assign),
     Connect(Connect),
 }
@@ -100,6 +102,19 @@ pub fn is_model_file(path: &str) -> bool {
     extension.is_some_and(|extension| KNOWN.contains(&extension.as_str()))
 }
 
+/// `firmware U3 "build/app.elf"`: the program that a chip runs, as an ELF, HEX
+/// or UF2 file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Firmware {
+    pub part: Ident,
+    /// The path as the code has it, and where that is.
+    pub path: String,
+    pub place: Span,
+    /// Where the file is, once the project is resolved.
+    pub file: std::path::PathBuf,
+    pub span: Span,
+}
+
 /// `param pull = 10k`: a value by name. In a circuit it is the default,
 /// which `U1 = stage { pull = 1k }` replaces.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,22 +153,31 @@ pub struct TestBlock {
 impl TestBlock {
     /// The nets and parts it names, and whether each is a net.
     pub fn names(&self) -> Vec<(&str, Span, bool)> {
+        fn of_check<'a>(check: &'a Check, names: &mut Vec<(&'a str, Span, bool)>) {
+            let net = check.kind.is_of_net();
+            names.push((check.target.as_str(), check.place, net));
+            names.extend(check.second.iter().map(|(name, _)| (name.name.as_str(), name.span, net)));
+        }
+        fn of_action<'a>(action: &'a Action, names: &mut Vec<(&'a str, Span, bool)>) {
+            match &action.kind {
+                ActionKind::Run(_) => {}
+                ActionKind::Drive { net, .. } => names.push((&net.name, net.span, true)),
+                ActionKind::Contact { part, .. }
+                | ActionKind::Set { part, .. }
+                | ActionKind::Send { part, .. }
+                | ActionKind::Open(part)
+                | ActionKind::Short(part) => names.push((&part.name, part.span, false)),
+            }
+        }
         let mut names = Vec::new();
         for step in &self.steps {
             match step {
-                Step::Check(check) => {
-                    let net = check.kind.is_of_net();
-                    names.push((check.target.as_str(), check.place, net));
-                    names.extend(check.second.iter().map(|(name, _)| (name.name.as_str(), name.span, net)));
+                Step::Check(check) => of_check(check, &mut names),
+                Step::Act(action) => of_action(action, &mut names),
+                Step::Await(event) => {
+                    of_check(&event.check, &mut names);
+                    event.actions.iter().for_each(|action| of_action(action, &mut names));
                 }
-                Step::Act(action) => match &action.kind {
-                    ActionKind::Run(_) => {}
-                    ActionKind::Drive { net, .. } => names.push((&net.name, net.span, true)),
-                    ActionKind::Contact { part, .. }
-                    | ActionKind::Set { part, .. }
-                    | ActionKind::Open(part)
-                    | ActionKind::Short(part) => names.push((&part.name, part.span, false)),
-                },
             }
         }
         names
@@ -162,14 +186,15 @@ impl TestBlock {
     pub fn checks(&self) -> impl Iterator<Item = &Check> {
         self.steps.iter().filter_map(|step| match step {
             Step::Check(check) => Some(check),
-            Step::Act(_) => None,
+            Step::Act(_) | Step::Await(_) => None,
         })
     }
 
     pub fn actions(&self) -> impl Iterator<Item = &Action> {
-        self.steps.iter().filter_map(|step| match step {
-            Step::Act(action) => Some(action),
-            Step::Check(_) => None,
+        self.steps.iter().flat_map(|step| match step {
+            Step::Act(action) => std::slice::from_ref(action),
+            Step::Await(event) => &event.actions,
+            Step::Check(_) => &[],
         })
     }
 
@@ -186,6 +211,17 @@ impl TestBlock {
 pub enum Step {
     Check(Check),
     Act(Action),
+    /// `when console U3 contains "ready" { press SW1 }`.
+    Await(Event),
+}
+
+/// What is done as soon as something is so, while the test goes on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    /// A `console` or a `level`.
+    pub check: Check,
+    pub actions: Vec<Action>,
+    pub span: Span,
 }
 
 /// What a test does to the circuit.
@@ -206,6 +242,8 @@ pub enum ActionKind {
     Set { part: Ident, value: Value },
     /// `drive in sine 1kHz 2V`.
     Drive { net: Ident, wave: Wave },
+    /// `send U3 "speed 50"`: a line to its serial port.
+    Send { part: Ident, text: String },
     /// `open R4`: no current through it from now on.
     Open(Ident),
     /// `short C2`: its two ends are joined from now on.
@@ -247,6 +285,8 @@ pub struct Check {
     /// For a `level`, 1 is high and 0 low.
     pub comparison: Comparison,
     pub expected: Value,
+    /// `console U3 contains "ready"`: that text.
+    pub text: Option<String>,
     /// How far off is still right; `None` when the code does not say.
     pub tolerance: Option<Tolerance>,
     pub when: When,
@@ -308,11 +348,15 @@ pub enum TestKind {
     Count,
     /// `delay <net> rising to <net> falling`.
     Delay,
+    /// `console <part> contains "text"`: what its firmware has said.
+    Console,
+    /// `running <part>`: its firmware has not crashed.
+    Running,
 }
 
 impl TestKind {
     /// The words for them, the older ones last.
-    pub const WORDS: [(&'static str, TestKind); 11] = [
+    pub const WORDS: [(&'static str, TestKind); 13] = [
         ("voltage", TestKind::Node),
         ("current", TestKind::Current),
         ("value", TestKind::Value),
@@ -323,6 +367,8 @@ impl TestKind {
         ("duty", TestKind::Duty),
         ("count", TestKind::Count),
         ("delay", TestKind::Delay),
+        ("console", TestKind::Console),
+        ("running", TestKind::Running),
         ("node", TestKind::Node),
     ];
 
@@ -338,7 +384,7 @@ impl TestKind {
 
     /// Whether it says nothing about one moment.
     pub fn needs_time(self) -> bool {
-        matches!(self, Self::Frequency | Self::Duty | Self::Count | Self::Delay)
+        matches!(self, Self::Frequency | Self::Duty | Self::Count | Self::Delay | Self::Console | Self::Running)
     }
 
     /// The unit it is told in.
@@ -350,7 +396,7 @@ impl TestKind {
             Self::Temperature => "°C",
             Self::Frequency => "Hz",
             Self::Delay => "s",
-            Self::Value | Self::Duty | Self::Count => "",
+            Self::Value | Self::Duty | Self::Count | Self::Console | Self::Running => "",
         }
     }
 }

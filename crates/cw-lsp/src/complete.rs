@@ -41,6 +41,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("sheet", "param", "a value by name: `param r = 1k`"),
     ("sheet", "import", "another file: `import \"power.ecl\"`"),
     ("sheet", "net", "a net by its pins: `net out { R1.2 R2.1 }`"),
+    ("sheet", "firmware", "the program of a chip, for the tests and to run live: `firmware U3 \"build/app.elf\"`"),
     ("sheet", "interface", "what nets are for, which the linter goes by: `interface i2c data, clock`"),
     ("sheet", "simulate", "what to simulate: `simulate { op }`"),
     ("sheet", "test", "what has to be true: `test \"x\" { voltage out = 3.3V }`"),
@@ -94,6 +95,10 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("test", "duty", "the part of the time that a net is high: `duty out = 40% +- 2%`"),
     ("test", "count", "the edges of a net since the last count: `count EN rising = 1`"),
     ("test", "delay", "between two edges: `delay in rising to out rising < 1ms`"),
+    ("test", "console", "what the firmware has said since the last such check: `console U3 contains \"ready\" within 1s`"),
+    ("test", "running", "that the firmware has not crashed: `running U3`"),
+    ("test", "send", "a line to the serial port of a chip: `send U3 \"speed 50\"`"),
+    ("test", "when", "does something once the firmware does: `when console U3 contains \"ready\" { press SW1 }`"),
     ("test", "run", "lets time pass: `run 50ms`"),
     ("test", "press", "closes a button or a switch: `press SW1 bounce 5ms`"),
     ("test", "release", "opens a button or a switch: `release SW1`"),
@@ -108,6 +113,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("in test", "high", "above 70 % of the supply"),
     ("in test", "low", "below 30 % of the supply"),
     ("in test", "for", "all of that time: `voltage out < 3.4V for 10ms`"),
+    ("in test", "contains", "a text that the firmware has said: `console U3 contains \"ready\"`"),
     ("in test", "bounce", "how long the contact chatters: `press SW1 bounce 5ms`"),
     ("signal", "pwm", "frequency, duty and height: `pwm 1kHz 40% 3.3V`"),
     ("signal", "square", "frequency and height: `square 1kHz 3.3V`"),
@@ -406,12 +412,22 @@ impl Project {
                 supplies
             }
             "test" if line.is_empty() => words("test"),
-            "test" if line.len() == 1 => match first {
+            "when" if line.is_empty() => {
+                const DONE: [&str; 7] = ["press", "release", "set", "drive", "open", "short", "send"];
+                words("test").into_iter().filter(|word| DONE.contains(&word.label.as_str())).collect()
+            }
+            "test" | "when" if line.len() == 1 => match first {
+                "when" => words("test").into_iter().filter(|word| ["console", "level"].contains(&word.label.as_str())).collect(),
                 "voltage" | "node" | "level" | "frequency" | "duty" | "count" | "delay" | "drive" => self.things(scope),
                 "run" | "repeat" | "seed" => Vec::new(),
                 _ => self.all_parts(SHEET),
             },
-            "test" => {
+            "test" | "when" => {
+                // What comes after `when` is as in a line of its own.
+                let (first, line) = match (first, line.get(1)) {
+                    ("when", Some(Token::Ident { name, .. })) => (name.as_str(), &line[1..]),
+                    _ => (first, line),
+                };
                 let said = |word: &str| matches!(last, Some(Token::Ident { name, .. }) if name == word);
                 let some = |group: &str, wanted: &[&str]| {
                     let mut known = words(group);
@@ -420,6 +436,10 @@ impl Project {
                 };
                 let after_number = matches!(last, Some(Token::Number { .. })) || said("high") || said("low");
                 match first {
+                    "level" if line.len() == 1 => self.things(scope),
+                    "console" if line.len() == 1 => self.all_parts(SHEET),
+                    "console" if line.len() == 2 => some("in test", &["contains"]),
+                    "console" if matches!(last, Some(Token::Str { .. })) => some("on board", &["within"]),
                     "drive" if line.len() == 2 => words("signal"),
                     "press" | "release" if line.len() == 2 => some("in test", &["bounce"]),
                     "delay" if said("to") => self.things(scope),

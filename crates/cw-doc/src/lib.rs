@@ -32,7 +32,7 @@ pub use block::{Block, Shift, Spot};
 pub use impedance::Impedance;
 pub use lint::{lint, silenced};
 pub use rules::Rules;
-pub use lower::{lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};
+pub use lower::{Firmware, lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};
 pub use meaning::{Meanings, Thing};
 pub use track::Hand;
 pub use package::{footprint as full_package, short as short_package};

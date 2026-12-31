@@ -300,6 +300,9 @@ fn outcomes(outcomes: &[Outcome]) -> Vec<Value> {
         let mut document = Map::new();
         document.insert("name".into(), json!(outcome.name));
         let details = match &outcome.result {
+            // What a console said is no number.
+            TestResult::Pass(value) if value.is_nan() => json!({ "result": "pass" }),
+            TestResult::Fail { wanted, got } if got.is_nan() => json!({ "result": "fail", "wanted": wanted }),
             TestResult::Pass(value) => json!({ "result": "pass", "value": value }),
             TestResult::Fail { wanted, got } => {
                 json!({ "result": "fail", "value": got, "wanted": wanted })
@@ -330,13 +333,16 @@ pub fn test(cwd: &Path, project: Option<&Path>) -> Result<Value, CliError> {
     let passed = count(|result| matches!(result, TestResult::Pass(_)));
     let failed = count(|result| matches!(result, TestResult::Fail { .. }));
     let skipped = run.outcomes.len() - passed - failed;
-    let document = json!({
+    let mut document = json!({
         "entry": entry,
         "passed": passed,
         "failed": failed,
         "skipped": skipped,
         "tests": outcomes(&run.outcomes),
     });
+    if !run.troubles.is_empty() {
+        document["warnings"] = json!(run.troubles);
+    }
     if failed + skipped > 0 {
         let message = format!("{failed} failed, {skipped} could not be run, {passed} passed");
         return Err(CliError::new("tests_failed", message).with(document));

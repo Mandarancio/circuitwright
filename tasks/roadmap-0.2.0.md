@@ -79,15 +79,17 @@ checks read the curves. No library yet.
 
 ### R15: firmware on the RP2350 and RP2040
 
-- [ ] The fork of picoem: PWM on the pins, the RP2040's clock while it sleeps, an I2C that answers and refuses as the chip does
-- [ ] Skip the time while both cores sleep
-- [ ] The crate `cw-cosim`: the trait `Engine`, time, the resolved nets with pull-ups from the circuit, conflicts and floating inputs
-- [ ] `firmware U3 "build/app.elf"`: ELF, HEX and UF2; which GPIO is which pin of the package
-- [ ] `live`: runs on a thread of its own, with stop, reset and the speed beside Run
-- [ ] LEDs that glow and buttons to press in the schematic; the console, which also sends; traces of nets
-- [ ] The file built anew is loaded anew
-- [ ] Checks and steps `console`, `send`, `running`, and `when`
-- [ ] The test programs blink, button, UART echo and PWM, for both chips, with their source, run in CI
+- [x] The fork of picoem: PWM on the pins, the RP2040's clock while it sleeps, an I2C that answers and refuses as the chip does
+- [x] Skip the time while both cores sleep
+- [x] The crate `cw-cosim`: the trait `Engine`, time, the resolved nets with pull-ups from the circuit, conflicts and floating inputs
+- [x] `firmware U3 "build/app.elf"`: ELF, HEX and UF2; which GPIO is which pin of the package
+- [x] Live: runs on a thread of its own, with stop and the speed beside Run, and reset in its view. It needs no word in the code: a project
+  with `firmware` has the button
+- [x] LEDs that glow and buttons to press in the schematic; the console, which also sends; traces of nets
+- [x] The file built anew is loaded anew
+- [x] Checks and steps `console`, `send`, `running`, and `when`
+- [x] The test programs blink, button, UART echo and PWM, for both chips, with their source, run in CI
+- [ ] The RP2350's USB serial for the console, for projects that print only there
 
 Done when an example with a light and a button runs from the window, and passes a test with a bouncing button there and in
 `circuitwright-cli test`.

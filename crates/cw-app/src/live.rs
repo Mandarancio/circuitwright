@@ -1,0 +1,381 @@
+//! The firmware as it runs in the window: the lights and the buttons on the
+//! schematic, the console and the traces.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cw_build::live::{Live, PAST, Trace};
+use cw_core::schematic::{Item, Schematic};
+use cw_sim::series::{Series, Unit};
+use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
+
+use crate::drawing::Drawing;
+use crate::nav::Nav;
+use crate::theme;
+
+/// The current at which a light is as bright as it is drawn, in amperes.
+const BRIGHT: f64 = 0.005;
+/// The speeds to choose from.
+const SPEEDS: [(Option<f64>, &str); 6] = [
+    (Some(0.0), "Paused"),
+    (Some(0.01), "1 % of real time"),
+    (Some(0.1), "10 % of real time"),
+    (Some(1.0), "Real time"),
+    (Some(10.0), "10 times real time"),
+    (None, "As fast as it goes"),
+];
+/// How far back the traces are drawn, in seconds.
+const SPANS: [(f64, &str); 4] = [(0.01, "10 ms"), (0.1, "100 ms"), (1.0, "1 s"), (PAST, "10 s")];
+
+/// The run of the firmware, and what the user has set for it.
+#[derive(Debug)]
+pub struct LiveState {
+    live: Option<Live>,
+    /// Whether the circuit is no longer the one that runs.
+    pub outdated: bool,
+    speed: Option<f64>,
+    traced: BTreeSet<String>,
+    span: f64,
+    /// The chip whose console is shown, and the line for it.
+    chip: String,
+    line: String,
+    /// The button that the mouse holds down.
+    held: Option<String>,
+}
+
+impl Default for LiveState {
+    fn default() -> Self {
+        Self {
+            live: None,
+            outdated: false,
+            speed: Some(1.0),
+            traced: BTreeSet::new(),
+            span: 1.0,
+            chip: String::new(),
+            line: String::new(),
+            held: None,
+        }
+    }
+}
+
+/// What the schematic shows of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Glow {
+    /// How bright each light is, 0 to 1.
+    pub lamps: BTreeMap<String, f32>,
+    pub contacts: BTreeMap<String, bool>,
+}
+
+impl LiveState {
+    pub fn start(&mut self, lowered: cw_doc::Lowered) {
+        let live = Live::start(lowered);
+        live.speed(self.speed);
+        live.watch(self.traced.iter().cloned().collect());
+        (self.live, self.outdated, self.held) = (Some(live), false, None);
+    }
+
+    pub fn stop(&mut self) {
+        self.live = None;
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// How fast it runs, in a few words.
+    pub fn pace(&self) -> Option<String> {
+        let live = self.live.as_ref()?;
+        let state = live.state();
+        Some(match self.speed {
+            _ if state.error.is_some() && state.time == 0.0 => "stopped".into(),
+            Some(most) if most <= 0.0 => "paused".into(),
+            _ => format!("{}× real time", rounded(state.speed)),
+        })
+    }
+
+    /// What there is to see on the schematic.
+    pub fn glow(&self) -> Option<Glow> {
+        let state = self.live.as_ref()?.state();
+        let bright = |amps: &f64| (amps / BRIGHT).clamp(0.0, 1.0).sqrt() as f32;
+        let lamps = state.lamps.iter().map(|(name, amps)| (name.clone(), bright(amps))).collect();
+        Some(Glow { lamps, contacts: state.contacts.clone() })
+    }
+
+    fn contact(&mut self, part: &str, closed: bool) {
+        if let Some(live) = &self.live {
+            live.contact(part, closed);
+        }
+    }
+
+    /// The button or switch under the pointer, and whether it stays as it is
+    /// put.
+    pub fn over(&self, ui: &Ui, rect: egui::Rect, nav: &Nav, schematic: &Schematic, drawing: &Drawing) -> Option<(String, bool)> {
+        let live = self.live.as_ref()?;
+        // Not through a menu or a dialog over it.
+        let pointer = ui.input(|input| input.pointer.hover_pos()).filter(|_| ui.rect_contains_pointer(rect))?;
+        let at = nav.to_document(rect, pointer);
+        let state = live.state();
+        schematic.items.iter().find_map(|item| {
+            let Item::Symbol(symbol) = item else { return None };
+            let reference = cw_thermal::reference_of(symbol);
+            if !state.contacts.contains_key(&reference) {
+                return None;
+            }
+            let extent = crate::canvas::extent(symbol, drawing);
+            let is_in = (extent.min.x.0..=extent.max.x.0).contains(&at.x.0) && (extent.min.y.0..=extent.max.y.0).contains(&at.y.0);
+            is_in.then(|| (reference, symbol.lib_id.ends_with("SW_SPST")))
+        })
+    }
+
+    /// Lets the mouse press what it is on. Says whether it did, for the click
+    /// to mean nothing else.
+    pub fn press(&mut self, ui: &Ui, over: Option<(String, bool)>) -> bool {
+        let (pressed, released, stays) =
+            ui.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_released(), input.modifiers.shift));
+        if released && let Some(part) = self.held.take() {
+            self.contact(&part, false);
+            return true;
+        }
+        let Some((part, is_switch)) = over else { return false };
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        if pressed {
+            let closed = self.live.as_ref().is_some_and(|live| live.state().contacts.get(&part) == Some(&true));
+            if is_switch || stays || closed {
+                self.contact(&part, !closed);
+            } else {
+                self.contact(&part, true);
+                self.held = Some(part);
+            }
+        }
+        true
+    }
+
+    /// Whether the mouse holds a button down.
+    pub fn holds(&self) -> bool {
+        self.held.is_some()
+    }
+}
+
+fn rounded(speed: f64) -> String {
+    match speed {
+        speed if speed >= 10.0 => format!("{speed:.0}"),
+        speed if speed >= 0.095 => format!("{speed:.1}"),
+        speed => format!("{speed:.2}"),
+    }
+}
+
+/// The light of a lamp, under its symbol.
+pub fn paint_glow(painter: &egui::Painter, body: egui::Rect, bright: f32) {
+    if bright < 0.02 {
+        return;
+    }
+    let colour = Color32::from_rgb(255, 84, 60);
+    let radius = body.size().max_elem().max(12.0);
+    for ring in 1..=8 {
+        let part = ring as f32 / 8.0;
+        painter.circle_filled(body.center(), radius * part, colour.gamma_multiply(0.16 * bright));
+    }
+}
+
+/// What can be set for the run, in the head of its view.
+pub fn controls(ui: &mut Ui, state: &mut LiveState) {
+    let Some(live) = &state.live else { return };
+    if ui.button("Reset").on_hover_text("Reset the chips, as their reset pins do").clicked() {
+        live.reset();
+    }
+    let name = SPEEDS.iter().find(|speed| speed.0 == state.speed).map_or("", |speed| speed.1);
+    let mut chosen = state.speed;
+    egui::ComboBox::from_id_salt("speed").selected_text(name).width(150.0).show_ui(ui, |ui| {
+        for (speed, name) in SPEEDS {
+            ui.selectable_value(&mut chosen, speed, name);
+        }
+    });
+    if chosen != state.speed {
+        state.speed = chosen;
+        live.speed(chosen);
+    }
+    let time = live.state().time;
+    ui.weak(format!("{time:.2} s, {}", state.pace().unwrap_or_default()));
+    if state.outdated {
+        ui.colored_label(theme::WARN, "Older than the code: start it again");
+    }
+}
+
+/// The body of the view, while it runs.
+pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>) {
+    let Some(live) = &state.live else { return };
+    let mut orders: Vec<(String, bool)> = Vec::new();
+    let mut turned: Option<(String, f64)> = None;
+    let (chips, nets, traces) = {
+        let shown = live.state();
+        if let Some(error) = &shown.error {
+            ui.colored_label(theme::BAD, error);
+        }
+        for trouble in &shown.troubles {
+            ui.colored_label(theme::WARN, trouble);
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (part, closed) in &shown.contacts {
+                let button = egui::Button::new(part).selected(*closed).sense(Sense::click_and_drag());
+                let hint = "Press it for as long as the mouse is down. With Shift, or for a switch, it stays";
+                let response = ui.add(button).on_hover_text(hint);
+                let (pressed, stays) = ui.input(|input| (input.pointer.primary_pressed(), input.modifiers.shift));
+                if response.is_pointer_button_down_on() && pressed {
+                    orders.push((part.clone(), stays));
+                }
+            }
+            for (part, at) in &shown.pots {
+                let mut percent = at * 100.0;
+                let slider = egui::Slider::new(&mut percent, 0.0..=100.0).suffix(" %").fixed_decimals(0).text(part);
+                if ui.add(slider).changed() {
+                    turned = Some((part.clone(), percent / 100.0));
+                }
+            }
+            for (part, amps) in &shown.lamps {
+                let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let bright = (amps / BRIGHT).clamp(0.0, 1.0).sqrt() as f32;
+                ui.painter().circle_filled(rect.center(), 5.0, theme::GRID);
+                ui.painter().circle_filled(rect.center(), 5.0, Color32::from_rgb(255, 84, 60).gamma_multiply(bright));
+                ui.label(part).on_hover_text(cw_build::sim::quantity(*amps, "A"));
+            }
+        });
+        let nets: Vec<String> = shown.volts.keys().filter(|net| *net != "GND").cloned().collect();
+        let chips: Vec<(String, bool)> =
+            shown.lamps.keys().chain(shown.said.keys()).filter(|name| shown.said.contains_key(*name)).map(|name| (name.clone(), shown.stopped.contains(name))).collect();
+        let first = shown.time - state.span;
+        let traces: Vec<Series> = shown.traces.iter().map(|(net, trace)| series(net, trace, first.max(0.0), shown.time)).collect();
+        (chips, nets, traces)
+    };
+    for (part, stays) in orders {
+        let closed = live.state().contacts.get(&part) == Some(&true);
+        live.contact(&part, !closed);
+        if !stays && !closed {
+            state.held = Some(part);
+        }
+    }
+    if let Some((part, to)) = turned {
+        live.set(&part, to);
+    }
+    if ui.input(|input| input.pointer.primary_released())
+        && let Some(part) = state.held.take()
+    {
+        live.contact(&part, false);
+    }
+
+    ui.separator();
+    let mut watch = false;
+    ui.horizontal(|ui| {
+        ui.menu_button("Traces", |ui| {
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for net in nets.iter().filter(|net| uuid::Uuid::parse_str(net).is_err()) {
+                    let mut on = state.traced.contains(net);
+                    if ui.checkbox(&mut on, net).changed() {
+                        watch = true;
+                        if on { state.traced.insert(net.clone()) } else { state.traced.remove(net) };
+                    }
+                }
+            });
+        });
+        if let Some(net) = net.filter(|net| !state.traced.contains(*net) && nets.iter().any(|known| known == net)) {
+            let title = if uuid::Uuid::parse_str(net).is_ok() { "the net picked" } else { net };
+            if ui.button(format!("Trace {title}")).clicked() {
+                state.traced.insert(net.into());
+                watch = true;
+            }
+        }
+        if !state.traced.is_empty() {
+            for (span, name) in SPANS {
+                ui.selectable_value(&mut state.span, span, name);
+            }
+        } else {
+            ui.weak("Pick a net in the schematic, or here, to see its voltage");
+        }
+    });
+    if watch {
+        live.watch(state.traced.iter().cloned().collect());
+    }
+    // The console has what the curves leave, and a third at least.
+    let room = ui.available_height();
+    let each = (room * 0.6 / traces.len().max(1) as f32 - 26.0).clamp(60.0, 130.0);
+    if !traces.is_empty() {
+        egui::ScrollArea::vertical().id_salt("traces").max_height(room * 0.62).show(ui, |ui| {
+            crate::sim::traces_ui(ui, &traces, each);
+        });
+        ui.separator();
+    }
+    console(ui, live, &chips, &mut state.chip, &mut state.line);
+}
+
+fn console(ui: &mut Ui, live: &Live, chips: &[(String, bool)], chip: &mut String, line: &mut String) {
+    let all = live.chips();
+    if !all.contains(chip) {
+        *chip = all.first().cloned().unwrap_or_default();
+    }
+    ui.horizontal(|ui| {
+        ui.label("Console");
+        for name in all {
+            ui.selectable_value(chip, name.clone(), name);
+        }
+        if chips.iter().any(|(name, stopped)| name == chip && *stopped) {
+            ui.colored_label(theme::BAD, "crashed");
+        }
+    });
+    let height = (ui.available_height() - 34.0).max(40.0);
+    egui::Frame::NONE.fill(theme::CANVAS).inner_margin(6.0).show(ui, |ui| {
+        let scroll = egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink(false);
+        scroll.max_height(height - 12.0).show(ui, |ui| {
+            let shown = live.state();
+            let said = shown.said.get(chip).map(String::as_str).unwrap_or_default();
+            // Only the end of it: all is laid out anew in each frame.
+            let from = said.len().saturating_sub(8000);
+            let from = (from..=said.len()).find(|at| said.is_char_boundary(*at)).unwrap_or(0);
+            let text = RichText::new(&said[from..]).monospace();
+            ui.add(egui::Label::new(text).wrap().selectable(true));
+        });
+    });
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - 60.0;
+        let hint = format!("A line for {chip}");
+        let field = ui.add(egui::TextEdit::singleline(line).font(egui::TextStyle::Monospace).hint_text(hint).desired_width(width));
+        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if ui.button("Send").clicked() || entered {
+            live.send(chip, &format!("{line}\n"));
+            line.clear();
+            field.request_focus();
+        }
+    });
+}
+
+/// The stairs that a digital net makes, from one time to another.
+fn series(net: &str, trace: &Trace, from: f64, to: f64) -> Series {
+    let (mut x, mut y) = (vec![from], Vec::new());
+    let start = trace.partition_point(|(at, _)| *at <= from).saturating_sub(1);
+    let mut last = trace.get(start).and_then(|(_, volts)| *volts).unwrap_or(0.0);
+    y.push(last);
+    for (at, volts) in trace[start.min(trace.len())..].iter().filter(|(at, _)| *at > from && *at <= to) {
+        let volts = volts.unwrap_or(0.0);
+        x.extend([*at, *at]);
+        y.extend([last, volts]);
+        last = volts;
+    }
+    x.push(to);
+    y.push(last);
+    cw_build::bench::thinned(net.into(), Unit::Volts, &x, &y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trace_is_drawn_as_stairs() {
+        let trace = vec![(0.0, Some(0.0)), (1.0, Some(3.3)), (2.0, None)];
+        let drawn = series("light", &trace, 0.5, 3.0);
+        assert_eq!(drawn.x, [0.5, 1.0, 1.0, 2.0, 2.0, 3.0]);
+        assert_eq!(drawn.y, [0.0, 0.0, 3.3, 3.3, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_speed_is_told_shortly() {
+        assert_eq!([12.34, 1.0, 0.4567, 0.012].map(rounded), ["12", "1.0", "0.5", "0.01"]);
+    }
+}

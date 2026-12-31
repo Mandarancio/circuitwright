@@ -22,7 +22,8 @@ const SIMULATED: Tolerance = Tolerance::Relative(0.01);
 /// One test's verdict.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TestResult {
-    /// The check passed, with the value that was observed.
+    /// The check passed, with the value that was observed: not a number
+    /// where there is none, as for what a console said.
     Pass(f64),
     /// The check failed: what was asked for, in words, and the value.
     Fail { wanted: String, got: f64 },

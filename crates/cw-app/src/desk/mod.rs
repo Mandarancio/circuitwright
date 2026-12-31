@@ -306,6 +306,9 @@ impl Desk {
         if self.workbench.sim.poll() {
             next = Some(Duration::from_millis(30));
         }
+        if self.workbench.live.is_on() {
+            next = Some(Duration::from_millis(16));
+        }
         if self.workbench.poll_routing() {
             next = Some(Duration::from_millis(30));
         }
@@ -454,6 +457,13 @@ impl Desk {
                 let results = [View::Plots, View::Thermal, View::Tests];
                 if self.workbench.sim.running() && !results.iter().any(|view| self.shows(*view)) {
                     self.layout.reveal(View::Plots);
+                }
+            }
+            Command::RunLive if self.workbench.live.is_on() => self.workbench.live.stop(),
+            Command::RunLive => {
+                self.workbench.run_live();
+                if self.workbench.live.is_on() && !self.shows(View::Live) {
+                    self.layout.reveal(View::Live);
                 }
             }
             Command::Build => self.build(),
@@ -780,6 +790,9 @@ impl Desk {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if run_button(ui, &self.keys, self.workbench.sim.running()) {
                         commands.push(Command::Simulate);
+                    }
+                    if live_button(ui, &self.keys, &self.workbench) {
+                        commands.push(Command::RunLive);
                     }
                     if ui.button("Find a command").on_hover_text(self.keys.hint(ui.ctx(), "Any command by its name", Command::Palette)).clicked() {
                         commands.push(Command::Palette);
@@ -1528,6 +1541,21 @@ fn run_button(ui: &mut Ui, keys: &Keys, running: bool) -> bool {
     ui.painter().text(text, Align2::LEFT_CENTER, "Run", font, Color32::WHITE);
     let hint = keys.hint(ui.ctx(), "Run simulation and tests", Command::Simulate);
     response.on_hover_text(hint).clicked() && !running
+}
+
+/// Starts and stops the firmware, for a project that has some, and tells how
+/// fast it runs.
+fn live_button(ui: &mut Ui, keys: &Keys, workbench: &Workbench) -> bool {
+    let on = workbench.live.is_on();
+    if !on && !workbench.has_firmware() {
+        return false;
+    }
+    let (word, hint) = if on { ("Stop live", "Stop the firmware") } else { ("Live", "Run the firmware on the circuit") };
+    let clicked = ui.add(egui::Button::new(word).selected(on)).on_hover_text(keys.hint(ui.ctx(), hint, Command::RunLive)).clicked();
+    if let Some(pace) = workbench.live.pace() {
+        ui.weak(pace);
+    }
+    clicked
 }
 
 /// The shell key of a window event, if it is one the shell knows.

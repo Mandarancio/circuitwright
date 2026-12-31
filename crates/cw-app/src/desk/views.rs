@@ -280,8 +280,21 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             } else if ui.button("Run").on_hover_text(context.keys.hint(ui.ctx(), "Run simulation and tests", Command::Simulate)).clicked() {
                 context.commands.push(Command::Simulate);
             }
+            if !workbench.sim.troubles.is_empty() && view == View::Tests {
+                ui.colored_label(theme::WARN, "Firmware and board disagree").on_hover_text(workbench.sim.troubles.join("\n"));
+            }
             if workbench.sim.ran && workbench.sim.outdated {
                 ui.colored_label(theme::WARN, "Older than the code");
+            }
+        }
+        View::Live => {
+            let on = workbench.live.is_on();
+            if workbench.has_firmware() || on {
+                let (word, hint) = if on { ("Stop", "Stop the firmware") } else { ("Start", "Run the firmware on the circuit") };
+                if ui.button(word).on_hover_text(context.keys.hint(ui.ctx(), hint, Command::RunLive)).clicked() {
+                    context.commands.push(Command::RunLive);
+                }
+                crate::live::controls(ui, &mut workbench.live);
             }
         }
         View::Assistant => chat::controls(ui, context.assistant),
@@ -618,6 +631,23 @@ pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Contex
         }
         View::Parts => shelf::show(ui, context.shelf, &mut state.look, context.workbench),
         View::Plots | View::Thermal | View::Tests => results(ui, rect, view, context),
+        View::Live => live(ui, rect, context),
+    }
+}
+
+/// The firmware as it runs.
+fn live(ui: &mut Ui, rect: Rect, context: &mut Context) {
+    let workbench = &mut *context.workbench;
+    if workbench.live.is_on() {
+        let net = workbench.selected_net.clone();
+        let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6));
+        frame.show(ui, |ui| crate::live::show(ui, &mut workbench.live, net.as_deref()));
+    } else if workbench.has_firmware() {
+        let hint = "Start runs the program on this circuit: its lights glow, and its buttons can be pressed";
+        empty(ui, rect, "Not running", &context.keys.hint(ui.ctx(), hint, Command::RunLive));
+    } else {
+        let hint = "Name the program of an RP2040 or RP2350 in the code:  firmware U1 \"build/app.elf\"";
+        empty(ui, rect, "No firmware", hint);
     }
 }
 
@@ -692,7 +722,7 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
         return;
     }
     let editing = state.sheet_edit.on && workbench.document.is_some();
-    state.schematic.hands = editing;
+    let glow = workbench.live.glow().filter(|_| !editing);
     // What is changed by hand is not to move away from it.
     let follow = *follow && !editing;
     let (aim, parts) = workbench.aim();
@@ -705,7 +735,17 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
             state.schematic.fit();
         }
     }
-    if let Some(sheet) = state.part.clone().and_then(|part| workbench.sheet(&part)) {
+    // Where a button is the mouse presses that, and does not move the sheet.
+    let sheet = state.part.clone().and_then(|part| workbench.sheet(&part));
+    let (on, drawn) = match (&sheet, &workbench.schematic, &workbench.drawing) {
+        (Some(sheet), ..) => (&sheet.schematic, &sheet.drawing),
+        (None, Some(schematic), Some(drawing)) => (schematic, &**drawing),
+        _ => return,
+    };
+    let over = glow.as_ref().and_then(|_| workbench.live.over(ui, rect, &state.schematic, on, drawn));
+    state.schematic.hands = editing || over.is_some() || workbench.live.holds();
+    let pressing = glow.is_some() && workbench.live.press(ui, over);
+    if let Some(sheet) = sheet {
         let rect = match editing {
             true => {
                 let shown = Shown { part: state.part.as_ref(), sheet: Some(&sheet) };
@@ -724,13 +764,14 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
             drawing: &sheet.drawing,
             thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
             lit: &workbench.lit_on(&sheet),
+            live: glow.as_ref(),
             clickable: !editing,
         };
         let (clicked, response) = canvas::draw(ui, rect, &scene, &mut state.schematic);
         if editing {
             let shown = Shown { part: state.part.as_ref(), sheet: Some(&sheet) };
             state.sheet_edit.act(ui, rect, &response, &state.schematic, shown, workbench);
-        } else if let Some(Click { on, twice }) = clicked {
+        } else if let Some(Click { on, twice }) = clicked.filter(|_| !pressing) {
             match on.and_then(|uuid| sheet.net_of(&uuid)) {
                 Some(net) => workbench.select_net(net),
                 None => {
@@ -760,12 +801,13 @@ fn schematic(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Conte
         drawing,
         thermal: workbench.sim.thermal.as_ref().filter(|_| state.heat),
         lit: workbench.lit(),
+        live: glow.as_ref(),
         clickable: !editing,
     };
     let (clicked, response) = canvas::draw(ui, rect, &scene, &mut state.schematic);
     if editing {
         state.sheet_edit.act(ui, rect, &response, &state.schematic, whole, workbench);
-    } else if let Some(Click { on, twice }) = clicked {
+    } else if let Some(Click { on, twice }) = clicked.filter(|_| !pressing) {
         match on.and_then(|uuid| workbench.net_of(&uuid)) {
             Some(net) => workbench.select_net(net),
             None => {

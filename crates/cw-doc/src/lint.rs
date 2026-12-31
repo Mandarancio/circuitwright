@@ -142,6 +142,11 @@ pub fn lint(lowered: &Lowered, texts: &[&str], rules: &Rules) -> Vec<Diagnostic>
     }
     let (allowed, mut unknown) = allowed(texts, rules);
     unknown.extend(circuit.interfaces(lowered));
+    // It is built apart from this, and may not be yet.
+    unknown.extend(lowered.firmware.iter().filter(|program| !program.file.is_file()).map(|program| {
+        let message = format!("{} is not there: what needs the firmware does not run until it is", program.file.display());
+        Diagnostic::warning(program.span, message)
+    }));
     // Of no file of the code, so at its beginning.
     unknown.extend(rules.wrong.iter().map(|(name, why)| {
         let message = format!("{}/{name}.toml, {why}", crate::rules::FOLDER);

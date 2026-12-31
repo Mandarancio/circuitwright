@@ -32,6 +32,8 @@ pub struct SimState {
     pub test_plots: Vec<Option<CheckPlot>>,
     /// The outcome whose curves are open.
     pub shown: Option<Shown>,
+    /// What the firmware and the board do not agree on, in the tests.
+    pub troubles: Vec<String>,
     /// What went wrong in the last run.
     pub error: Option<String>,
     /// Whether there has been a run.
@@ -86,6 +88,7 @@ impl SimState {
         self.skipped = run.skipped;
         self.outcomes = run.outcomes;
         self.test_plots = run.test_plots;
+        self.troubles = run.troubles;
         self.shown = None;
         self.error = run.error;
         false
@@ -155,6 +158,15 @@ pub fn plot_ui(ui: &mut egui::Ui, plot: &Plot, cursor: &mut Option<f64>) {
     let room = ui.available_height() / curves.len() as f32 - row;
     for (index, series) in curves {
         chart(ui, series, CURVES[index % CURVES.len()], room.max(110.0), cursor, &Marks::default());
+    }
+}
+
+/// Curves of the same time below each other, with nothing to point at.
+pub fn traces_ui(ui: &mut egui::Ui, traces: &[Series], height: f32) {
+    for (index, series) in traces.iter().enumerate() {
+        let window = series.x.last().map(|last| (*last, *last));
+        let marks = Marks { window, ..Marks::default() };
+        chart(ui, series, CURVES[index % CURVES.len()], height, &mut None, &marks);
     }
 }
 
@@ -469,6 +481,9 @@ pub fn thermal_ui(
 fn told(outcome: &cw_doc::Outcome) -> (egui::Color32, &'static str, String) {
     use cw_doc::TestResult;
     let (colour, verdict, detail) = match &outcome.result {
+        // What a console said is no number.
+        TestResult::Pass(got) if got.is_nan() => (theme::GOOD, "Pass", String::new()),
+        TestResult::Fail { wanted, got } if got.is_nan() => (theme::BAD, "Fail", format!("should be {wanted}")),
         TestResult::Pass(got) => (theme::GOOD, "Pass", short(*got, outcome.unit)),
         TestResult::Fail { wanted, got } => {
             (theme::BAD, "Fail", format!("should be {wanted}, is {}", short(*got, outcome.unit)))
@@ -476,6 +491,7 @@ fn told(outcome: &cw_doc::Outcome) -> (egui::Color32, &'static str, String) {
         TestResult::Skipped(reason) => (theme::FAINT, "Skipped", reason.clone()),
     };
     match &outcome.note {
+        Some(note) if detail.is_empty() => (colour, verdict, note.clone()),
         Some(note) => (colour, verdict, format!("{detail} ({note})")),
         None => (colour, verdict, detail),
     }

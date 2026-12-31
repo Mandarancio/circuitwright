@@ -293,6 +293,30 @@ of the supply, or say `at 1.5V` after the net. `temperature` is the settled one,
 the part's `ThetaJA` in °C/W: `Q1 = npn BC817 ThetaJA=300`. A part without a model
 needs `power=150mW`.
 
+## Firmware
+
+The program of an RP2040 or an RP2350 runs on the circuit, unchanged, before the
+board is made: an ELF, HEX or UF2 file that your own tools have built.
+
+```ecl
+firmware U3 "build/app.elf"
+
+test "it starts and listens" {
+    when level EN = high { press SW1 bounce 3ms }
+    console U3 contains "ready" within 1s
+    send U3 "speed 50"              # a line to its serial port
+    console U3 contains "ok" within 20ms
+    running U3                      # it has not crashed
+}
+```
+
+Its pins are found by their names, `GPIO14` or `GPIO26/ADC0`. All other steps and
+checks work as well: what the pins do is part of the simulation. Each `console`
+looks at what came after the text that the last one found. `when` waits for a
+`console` or a `level` while the test goes on, and then does what is in its block.
+The chip sees its nets as high, low or floating, without the time that a capacitor
+takes, and its ADC has no input yet.
+
 ## Board
 
 ```ecl

@@ -25,6 +25,8 @@
   to go on with there.
 - **Simulation:** operating point, AC, transient and DC sweeps with ngspice,
   using the SPICE models of the makers, and an estimate of the heat on the board.
+- **Firmware:** the program of an RP2040 or RP2350 runs on the circuit, [live](simulation.md#firmware) with
+  glowing LEDs, buttons to press and its console, and in tests.
 - **Parts:** search in the KiCad libraries you have and among the parts of
   JLCPCB and LCSC; import from SnapMagic, Ultra Librarian and SamacSys.
 - **Editing:** completion, renaming and go to definition, with the keys of Vim

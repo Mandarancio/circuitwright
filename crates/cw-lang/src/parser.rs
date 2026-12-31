@@ -276,6 +276,7 @@ impl Parser {
             "interface" => self.parse_interface().map(Item::Interface),
             "sheet" if self.begins_sheet() => self.parse_sheet().map(Item::Sheet),
             "test" => self.parse_test().map(Item::Test),
+            "firmware" => self.parse_firmware().map(Item::Firmware),
             "param" => self.parse_param().map(Item::Param),
             "simulate" => self.parse_sim().map(Item::Simulate),
             _ => return self.parse_assign_or_connect(items).is_some(),
@@ -342,6 +343,17 @@ impl Parser {
         Some(Param { name, value, span: self.since(start) })
     }
 
+    // ---------------------------------------------------------- firmware
+
+    /// `firmware U3 "build/app.elf"`.
+    fn parse_firmware(&mut self) -> Option<Firmware> {
+        let start = self.peek().span()?;
+        self.advance(); // 'firmware'
+        let part = self.expect_path()?;
+        let (path, place) = self.expect_str("the file of the program, in quotes")?;
+        Some(Firmware { part, file: path.clone().into(), path, place, span: self.since(start) })
+    }
+
     // ---------------------------------------------------------- test
 
     /// `test "name" { … }`, with one step a line; see [`Step`].
@@ -367,6 +379,11 @@ impl Parser {
             return Some(());
         }
         let kind = match word {
+            "when" => {
+                let event = self.parse_event(id.span)?;
+                test.steps.push(Step::Await(event));
+                return Some(());
+            }
             "repeat" | "seed" => {
                 let value = self.expect_number("a whole number")?;
                 let whole = value.scaled();
@@ -398,6 +415,11 @@ impl Parser {
                 self.eat(&Token::Eq);
                 ActionKind::Drive { net, wave: self.parse_wave()? }
             }
+            "send" => {
+                let part = self.expect_path()?;
+                let (text, _) = self.expect_str("what to send, in quotes")?;
+                ActionKind::Send { part, text }
+            }
             "open" => ActionKind::Open(self.expect_path()?),
             "short" => ActionKind::Short(self.expect_path()?),
             other => {
@@ -407,6 +429,38 @@ impl Parser {
         };
         test.steps.push(Step::Act(Action { kind, span: self.since(id.span) }));
         Some(())
+    }
+
+    /// `when console U3 contains "ready" { press SW1 }`.
+    fn parse_event(&mut self, start: Span) -> Option<Event> {
+        let word = self.eat_ident();
+        let kind = match word.as_ref().map(|word| word.name.as_str()) {
+            Some("console") => TestKind::Console,
+            Some("level") => TestKind::Level,
+            _ => {
+                let span = word.map_or(start, |word| word.span);
+                self.error(span, "`when` waits for a `console` or a `level`".into());
+                return None;
+            }
+        };
+        let check = self.parse_check(word?.span, kind)?;
+        if check.when != When::Now {
+            self.error(check.span, "`when` waits as long as the test takes: leave out the time".into());
+            return None;
+        }
+        // The steps of a test, but none in which time passes.
+        let mut inner = TestBlock { name: String::new(), steps: Vec::new(), repeat: None, seed: None, span: start };
+        let done = self.block("when", |parser| parser.parse_step(&mut inner).is_some());
+        let mut actions = Vec::new();
+        for step in inner.steps {
+            match step {
+                Step::Act(action) if !matches!(action.kind, ActionKind::Run(_)) => actions.push(action),
+                Step::Act(Action { span, .. }) | Step::Check(Check { span, .. }) | Step::Await(Event { span, .. }) => {
+                    self.error(span, "`when` does something at once: put what takes time, and checks, after it".into());
+                }
+            }
+        }
+        done.then(|| Event { check, actions, span: self.since(start) })
     }
 
     /// A number of the unit `base`, or of none.
@@ -502,6 +556,9 @@ impl Parser {
 
     fn parse_check(&mut self, start: Span, kind: TestKind) -> Option<Check> {
         let target = self.expect_path()?;
+        if matches!(kind, TestKind::Console | TestKind::Running) {
+            return self.parse_check_of_firmware(start, kind, target);
+        }
         let (mut edge, mut second) = (None, None);
         if matches!(kind, TestKind::Count | TestKind::Delay) {
             edge = Some(self.parse_edge()?);
@@ -595,7 +652,39 @@ impl Parser {
         }
         let span = self.since(start);
         let (place, target) = (target.span, target.name);
-        Some(Check { kind, target, place, edge, second, threshold, comparison, expected, tolerance, when, span })
+        Some(Check { kind, target, place, edge, second, threshold, comparison, expected, text: None, tolerance, when, span })
+    }
+
+    /// `console U3 contains "ready" within 1s`, or `running U3`.
+    fn parse_check_of_firmware(&mut self, start: Span, kind: TestKind, target: Ident) -> Option<Check> {
+        let mut text = None;
+        let mut when = When::Now;
+        if kind == TestKind::Console {
+            if !self.eat_word("contains") {
+                self.expected("`contains` and a text");
+                return None;
+            }
+            text = Some(self.expect_str("a text, in quotes")?.0);
+            if self.eat_word("within") {
+                when = When::Within(self.expect_time("how long, as `10ms`")?);
+            }
+        }
+        let span = self.since(start);
+        let expected = Value { magnitude: 1.0, prefix: None, base: None, text: String::new(), span };
+        Some(Check {
+            kind,
+            target: target.name,
+            place: target.span,
+            edge: None,
+            second: None,
+            threshold: None,
+            comparison: Comparison::Equal,
+            expected,
+            text,
+            tolerance: None,
+            when,
+            span,
+        })
     }
 
     // ---------------------------------------------------------- simulate

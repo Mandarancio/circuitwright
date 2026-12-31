@@ -545,6 +545,15 @@ fn emit_inner(netlist: &Netlist, models: &str, stimulus: &Stimulus) -> Emitted {
         let since = [(0.0, 0.0), (drives[0].0, 1.0)];
         out.push_str(&contact(&format!("drive_{tag}"), [&format!("drive_{tag}"), &node], &since));
     }
+    for (index, pin) in stimulus.pins.iter().enumerate() {
+        let node = node_of(&pin.net, &mut node_counter, &mut nodes);
+        if node == "0" {
+            continue;
+        }
+        let siemens: Steps = pin.ohms.iter().map(|(time, ohms)| (*time, 1.0 / ohms)).collect();
+        out.push_str(&format!("Vpin_{index} pin_{index} 0 {}\nVpg_{index} pg_{index} 0 {}\n", stairs(&pin.volts), stairs(&siemens)));
+        out.push_str(&format!("Bpin_{index} 0 {node} I=(v(pin_{index})-v({node}))*v(pg_{index})\nRpin_{index} {node} 0 1e9\n"));
+    }
     if out.contains(" CONTACT ") {
         out.push_str(CONTACT);
     }
@@ -554,7 +563,8 @@ fn emit_inner(netlist: &Netlist, models: &str, stimulus: &Stimulus) -> Emitted {
         out.push('\n');
     }
     if devices.iter().any(|d| d.model.as_deref() == Some("DLED")) {
-        out.push_str(".model DLED D (IS=1e-15 RS=1)\n");
+        // A red one: 1.8 V at 2 mA, 2 V at 20 mA.
+        out.push_str(".model DLED D (IS=1e-18 N=2 RS=5)\n");
     }
     if devices.iter().any(|d| d.model.as_deref() == Some("DSCHOTTKY")) {
         out.push_str(".model DSCHOTTKY D (IS=1e-7 RS=0.1)\n");
