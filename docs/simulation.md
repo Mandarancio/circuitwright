@@ -89,8 +89,9 @@ A new project can begin with both, too. On the command line this is [`program`](
   mouse; a switch stays, and so does a button pressed with `Shift`.
 - The console shows what the chip prints on its serial port, and sends it a line. What a program prints only over USB is not shown.
 - Chips can talk over serial wires, two microcontrollers as well as a microcontroller and an FPGA. The bytes are real levels on the
-  net, at the speed that the program sets, so that a wrong speed or a broken wire shows as on the bench. SPI and I2C between chips are
-  not simulated yet.
+  net, at the speed that the program sets, so that a wrong speed or a broken wire shows as on the bench. The same goes for I2C
+  and SPI, where the microcontroller asks and an FPGA answers.
+- A sensor or a converter answers on I2C or SPI by [a model](models.md), which the line `behaviour` names. What it measures has a slider.
 - **Traces** draws the voltage of nets. A net picked in the schematic has a button of its own there.
 - **Build** builds the firmware, where its `CMakeLists.txt` is beside it or in one of the two folders above. It needs CMake, the Arm
   toolchain and the Pico SDK: [**Set up tools…**](installation.md#the-other-programs) leads to them. `Ctrl+F5` builds

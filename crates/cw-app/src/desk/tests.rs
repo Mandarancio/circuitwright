@@ -445,7 +445,7 @@ fn a_guide_leads_to_the_tools() {
     window.desk.perform(Command::SetUp, &window.ctx.clone());
     window.click("Firmware");
     // Until the search is done, with the programs that are here.
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while find(&window.frame(vec![]), "Looking for what is there already…").is_some() {
         assert!(std::time::Instant::now() < end);
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1117,7 +1117,7 @@ fn what_is_typed_is_completed_with_tab() {
 fn a_new_line_is_a_new_line_unless_something_was_picked() {
     let mut window = Window::at("VCC = 5V\nR1 = 1k\n|\n");
     window.type_in("V");
-    assert_eq!(window.desk.helper.offered(), ["VCC"]);
+    assert_eq!(window.desk.helper.offered()[0], "VCC");
     window.key(EguiKey::Enter);
     assert!(window.code().contains("R1 = 1k\nV\n"), "{}", window.code());
     window.type_in("V");

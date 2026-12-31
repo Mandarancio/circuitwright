@@ -11,6 +11,9 @@ a load, and [tests over time](simulation.md#tests-over-time) that press the one 
 [`examples/lamp`](../examples/lamp) is a lamp and a button on a Raspberry Pi Pico, with [the
 program](simulation.md#firmware) that dims it. Run it live, or let its tests press the button.
 
+[`examples/thermostat`](../examples/thermostat) reads a temperature sensor over I2C and switches a heater. The
+sensor is [a model](models.md): move its slider in the Live view, or let the tests make it cold.
+
 [`examples/daq`](../examples/daq) is a whole instrument: an RP2354A on USB-C with a
 PMOD connector, and two inputs and two outputs of ±10 V at 16 bits behind an
 isolation barrier. It needs KiCad's libraries, and routing its 90 parts takes

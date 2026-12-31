@@ -41,6 +41,17 @@ pub trait Engine {
     /// How long it has run.
     fn now(&self) -> Time;
 
+    /// How far all that it does to its pins is known. An emulator goes in steps,
+    /// and what a bus does within one comes out afterwards, one by one.
+    fn reached(&self) -> Time {
+        self.now()
+    }
+
+    /// When the pins became what they are.
+    fn since(&self) -> Time {
+        self.now()
+    }
+
     /// As the RUN or RESET pin does. The time goes on.
     fn reset(&mut self);
 
@@ -48,7 +59,8 @@ pub trait Engine {
     fn skip(&mut self, until: Time);
 
     /// Runs until the pins have changed, but not past `until` by more than an
-    /// instruction or two.
+    /// instruction or two. It also returns when it is about to look at a wire,
+    /// for the others to come that far first.
     fn run(&mut self, until: Time) -> Result<(), String>;
 
     fn pins(&self) -> Pins;
@@ -61,11 +73,18 @@ pub trait Engine {
     /// need not be made into levels.
     fn wire(&mut self, _pins: u64) {}
 
-    /// How long it can wait for the levels that other chips make.
-    fn patience(&mut self) -> Time {
-        Time::MAX
+    /// Whether it has no time of its own: it only answers, at once, to what
+    /// its inputs do.
+    fn reacts(&self) -> bool {
+        false
     }
 
+    /// Whether it sees its inputs all the time, as a design does at each
+    /// clock. It must then not run ahead of who makes them. A processor may:
+    /// it stops before it looks at a wire.
+    fn watches(&self) -> bool {
+        false
+    }
 
     /// What the program has said since the last call, on each of its serial
     /// ports.
@@ -75,6 +94,11 @@ pub trait Engine {
     fn send(&mut self, bytes: &[u8]);
 
     fn condition(&self) -> Condition;
+
+    /// Gives what a model measures a value. False: it measures no such thing.
+    fn feel(&mut self, _input: &str, _value: f64) -> bool {
+        false
+    }
 }
 
 /// The engine for a program.

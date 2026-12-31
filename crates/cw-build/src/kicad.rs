@@ -762,7 +762,8 @@ fn settings(name: &str, sheet: &SchematicFile, board: Option<&Board>, lowered: &
         for net in pair.nets {
             let clearance = own(net);
             let name = format!("Pair {} mm, {} mm apart", size(width), size(gap));
-            let name = name + &clearance.map(|least| format!(", {} mm from others", size(least))).unwrap_or_default();
+            let from = clearance.map(|least| format!(", {} mm from others", size(least))).unwrap_or_default();
+            let name = format!("{name}{from}");
             put(net, name, Class { pair: Some([width, gap]), clearance, ..Class::default() });
         }
     }

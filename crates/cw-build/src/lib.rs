@@ -67,7 +67,8 @@ impl Design {
         let root = entry.parent().unwrap_or(Path::new("."));
         cw_kicad::installed::use_project(root);
         let files = project::resolve_with(entry, root, &|_| None);
-        let (lowered, problems) = cw_doc::lower_project(&files);
+        let (lowered, mut problems) = cw_doc::lower_project(&files);
+        problems.extend(lowered.iter().flat_map(firmware::problems));
         Self { files, lowered, problems }
     }
 

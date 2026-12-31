@@ -38,6 +38,8 @@ pub struct State {
     pub contacts: BTreeMap<String, bool>,
     /// The potentiometers and where each stands, 0 to 1.
     pub pots: BTreeMap<String, f64>,
+    /// What the models of chips measure, by the chip and its name.
+    pub senses: BTreeMap<(String, String), Sense>,
     /// The voltage of each net, or none when nothing holds it.
     pub volts: BTreeMap<String, Option<f64>>,
     /// The nets asked for with [`Live::watch`].
@@ -56,10 +58,19 @@ pub struct State {
     pub error: Option<String>,
 }
 
+/// Something that a model measures, and what it is set to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sense {
+    pub unit: String,
+    pub range: [f64; 2],
+    pub value: f64,
+}
+
 #[derive(Debug, Clone)]
 enum Order {
     Contact(String, bool),
     Set(String, f64),
+    Feel(String, String, f64),
     Send(String, String),
     Watch(Vec<String>),
     /// How fast to go, or as fast as it can.
@@ -120,6 +131,11 @@ impl Live {
         self.order(Order::Set(reference.into(), to));
     }
 
+    /// Gives what the model of a chip measures a value.
+    pub fn feel(&self, reference: &str, input: &str, to: f64) {
+        self.order(Order::Feel(reference.into(), input.into(), to));
+    }
+
     /// Sends text to the serial port of a chip, as it is.
     pub fn send(&self, reference: &str, text: &str) {
         self.order(Order::Send(reference.into(), text.into()));
@@ -153,6 +169,7 @@ struct Bench {
     /// What the user has set, for a program that is loaded anew.
     contacts: BTreeMap<String, bool>,
     settings: BTreeMap<String, f64>,
+    senses: BTreeMap<(String, String), f64>,
     /// The time that ran before the last load.
     before: f64,
 }
@@ -166,6 +183,7 @@ impl Bench {
             most: Some(1.0),
             contacts: BTreeMap::new(),
             settings: BTreeMap::new(),
+            senses: BTreeMap::new(),
             before: 0.0,
         }
     }
@@ -175,7 +193,18 @@ impl Bench {
         lock(&self.shown).building = !self.lowered.fpgas.is_empty();
         let boards = firmware::boards(&self.lowered, &netlist);
         lock(&self.shown).building = false;
-        let mut cosim = boards?.start(true)?;
+        let boards = boards?;
+        let mut cosim = boards.start(true)?;
+        let mut senses = BTreeMap::new();
+        for (chip, model) in boards.models() {
+            for (name, input) in &model.inputs {
+                let key = (chip.to_string(), name.clone());
+                let value = self.senses.get(&key).copied().unwrap_or(input.start).clamp(input.range[0], input.range[1]);
+                cosim.feel(chip, name, value);
+                senses.insert(key, Sense { unit: input.unit.clone(), range: input.range, value });
+            }
+        }
+        lock(&self.shown).senses = senses;
         self.contacts.iter().for_each(|(part, closed)| cosim.contact(part, *closed));
         self.settings.iter().for_each(|(part, to)| cosim.set(part, *to));
         Ok(cosim)
@@ -188,7 +217,7 @@ impl Bench {
             Some((file.modified().ok()?, file.len()))
         };
         let designs = self.lowered.fpgas.iter().flat_map(|fpga| fpga.sources.iter().map(|(file, _)| file));
-        self.lowered.firmware.iter().map(|program| &program.file).chain(designs).map(file).collect()
+        self.lowered.firmware.iter().chain(&self.lowered.behaviours).map(|program| &program.file).chain(designs).map(file).collect()
     }
 
     /// Runs until the window lets go of it.
@@ -289,6 +318,13 @@ impl Bench {
             Order::Set(part, to) => {
                 cosim.set(&part, to);
                 self.settings.insert(part, to);
+            }
+            Order::Feel(chip, input, to) => {
+                cosim.feel(&chip, &input, to);
+                if let Some(sense) = lock(&self.shown).senses.get_mut(&(chip.clone(), input.clone())) {
+                    sense.value = to;
+                }
+                self.senses.insert((chip, input), to);
             }
             Order::Send(chip, text) => cosim.send(&chip, text.as_bytes()),
             Order::Watch(nets) => {

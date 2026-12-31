@@ -6,6 +6,7 @@ use crate::circuit::{Circuit, Lamp, OUTPUT, PULL, Source};
 use crate::engine::{Condition, Engine, Pins, Time, engine_for, seconds};
 use crate::design::{Design, Fpga};
 use crate::image::Image;
+use crate::model::Model;
 
 /// How far chips that have nets in common run ahead of each other.
 const WINDOW: Time = 1_000_000;
@@ -32,6 +33,8 @@ type PinTrace = Vec<(f64, Option<(f64, f64)>)>;
 pub enum Runs {
     Firmware(Image),
     Design(Design),
+    /// Only its answers on a bus.
+    Model(Box<Model>),
 }
 
 /// The program of one chip.
@@ -78,6 +81,10 @@ struct Running {
     held: bool,
     inputs: (u64, u64),
     stopped: bool,
+    /// When its pins changed, until that takes effect.
+    changed: Option<Time>,
+    /// What of them has.
+    shown: Pins,
 }
 
 /// What may be wrong at a pin, and since when.
@@ -121,6 +128,7 @@ impl Cosim {
             let program = program.ok_or_else(|| format!("`{}` has no program", chip.reference))?;
             let mut engine: Box<dyn Engine> = match &program.runs {
                 Runs::Firmware(image) => engine_for(image)?,
+                Runs::Model(model) => Box::new(model.start()?),
                 Runs::Design(design) => {
                     // An oscillator is not simulated, so a design has its
                     // clock by itself, unless another chip makes it.
@@ -135,13 +143,14 @@ impl Cosim {
                 }
             };
             engine.wire(circuit.chips[index].pins.iter().fold(0, |all, pin| all | 1 << pin.gpio));
-            chips.push(Running { engine, held: false, inputs: (0, 0), stopped: false });
+            chips.push(Running { engine, held: false, inputs: (0, 0), stopped: false, changed: None, shown: Pins::default() });
         }
         let groups = |chip: &crate::circuit::Chip| -> Vec<usize> {
             let nets = chip.pins.iter().map(|pin| pin.net).filter(|net| circuit.is_supply(*net).is_none());
             nets.map(|net| circuit.group_of(net)).collect()
         };
-        let all: Vec<Vec<usize>> = circuit.chips.iter().map(groups).collect();
+        let clocked = circuit.chips.iter().zip(&chips).filter(|(_, running)| !running.engine.reacts());
+        let all: Vec<Vec<usize>> = clocked.map(|(chip, _)| groups(chip)).collect();
         let shared = |(index, mine): (usize, &Vec<usize>)| all[index + 1..].iter().any(|other| other.iter().any(|group| mine.contains(group)));
         let linked = all.iter().enumerate().any(shared);
         let pins = circuit.chips.iter().map(|chip| vec![Vec::new(); chip.pins.len()]).collect();
@@ -174,60 +183,90 @@ impl Cosim {
 
     /// Lets time pass for the chips and what is around them.
     pub fn run(&mut self, until: Time) -> Result<(), String> {
-        while self.now < until {
-            let ahead = if self.linked {
-                let patience = self.chips.iter_mut().map(|chip| chip.engine.patience()).min();
-                until.min(self.now + patience.unwrap_or(WINDOW).clamp(1, WINDOW))
-            } else {
-                until
-            };
+        if self.linked {
+            self.run_together(until)?;
+        } else {
             for chip in 0..self.chips.len() {
-                self.advance(chip, ahead)?;
+                while !self.chips[chip].engine.reacts() && self.chips[chip].engine.reached() < until {
+                    if self.advance(chip, until)? {
+                        self.pins_changed(chip, self.chips[chip].engine.since());
+                    }
+                }
             }
-            self.now = ahead;
-            self.look();
         }
+        self.now = self.now.max(until);
+        self.look();
         Ok(())
     }
 
-    fn advance(&mut self, chip: usize, until: Time) -> Result<(), String> {
-        while self.chips[chip].engine.now() < until {
-            let running = &mut self.chips[chip];
-            if running.held || running.stopped {
-                running.engine.skip(until);
-                break;
-            }
-            // Often enough for the console to have its times.
-            let next = until.min(running.engine.now() + 1_000_000_000);
-            let before = running.engine.pins();
-            running.engine.run(next)?;
-            let at = running.engine.now();
-            let changed = running.engine.pins() != before;
-            for (port, bytes) in running.engine.said() {
-                let reference = self.circuit.chips[chip].reference.clone();
-                match self.said.last_mut() {
-                    Some(last) if last.reference == reference && last.port == port && at - last.at < 1_000_000_000 => {
-                        last.bytes.extend(bytes);
-                    }
-                    _ => self.said.push(Said { at, reference, port, bytes }),
-                }
-            }
-            if let Condition::Stopped(why) = self.chips[chip].engine.condition() {
-                self.chips[chip].stopped = true;
-                let reference = self.circuit.chips[chip].reference.clone();
-                let text = format!("the program of {reference} stopped at {why}");
-                self.troubles.push(Trouble { at, kind: TroubleKind::Stopped, reference, net: None, text });
-            }
-            if changed {
+    /// The same for chips that act on each other. It is always the turn of
+    /// the one that is most behind, and what a pin does takes effect once all
+    /// have come that far: so each hears of all in its order. One that runs
+    /// ahead, by no more than a window, waits before it looks at a wire. A
+    /// design looks always, so it runs ahead of no processor; two designs hear
+    /// of each other up to a window late.
+    fn run_together(&mut self, until: Time) -> Result<(), String> {
+        let clocked: Vec<usize> = (0..self.chips.len()).filter(|chip| !self.chips[*chip].engine.reacts()).collect();
+        loop {
+            let nows = clocked.iter().map(|chip| {
+                let engine = &self.chips[*chip].engine;
+                (engine.reached(), engine.watches(), *chip)
+            });
+            let Some((least, watches, chip)) = nows.clone().min() else { return Ok(()) };
+            let due = clocked.iter().filter_map(|chip| Some((self.chips[*chip].changed?, *chip))).min();
+            if let Some((at, chip)) = due.filter(|(at, _)| *at <= least) {
+                self.chips[chip].changed = None;
                 self.pins_changed(chip, at);
+                continue;
+            }
+            if least >= until {
+                return Ok(());
+            }
+            let others = nows.filter(|(_, _, other)| *other != chip);
+            let ahead = others.map(|(now, too, _)| if watches && !too { now } else { now + WINDOW }).min().unwrap_or(until);
+            let ahead = due.map_or(ahead, |(at, _)| ahead.min(at));
+            if self.advance(chip, ahead.min(until))? {
+                self.chips[chip].changed = Some(self.chips[chip].engine.since());
             }
         }
-        Ok(())
+    }
+
+    /// Lets one chip run until its pins change, or a time. Says whether they
+    /// have.
+    fn advance(&mut self, chip: usize, until: Time) -> Result<bool, String> {
+        let running = &mut self.chips[chip];
+        if running.held || running.stopped {
+            running.engine.skip(until);
+            return Ok(false);
+        }
+        // Often enough for the console to have its times.
+        let next = until.min(running.engine.now() + 1_000_000_000);
+        let before = running.engine.pins();
+        running.engine.run(next)?;
+        let at = running.engine.now();
+        let changed = running.engine.pins() != before;
+        for (port, bytes) in running.engine.said() {
+            let reference = self.circuit.chips[chip].reference.clone();
+            match self.said.last_mut() {
+                Some(last) if last.reference == reference && last.port == port && at - last.at < 1_000_000_000 => {
+                    last.bytes.extend(bytes);
+                }
+                _ => self.said.push(Said { at, reference, port, bytes }),
+            }
+        }
+        if let Condition::Stopped(why) = self.chips[chip].engine.condition() {
+            self.chips[chip].stopped = true;
+            let reference = self.circuit.chips[chip].reference.clone();
+            let text = format!("the program of {reference} stopped at {why}");
+            self.troubles.push(Trouble { at, kind: TroubleKind::Stopped, reference, net: None, text });
+        }
+        Ok(changed)
     }
 
     /// Puts what a chip does with its pins on the nets.
     fn pins_changed(&mut self, chip: usize, at: Time) {
         let pins = if self.chips[chip].held { Pins::default() } else { self.chips[chip].engine.pins() };
+        self.chips[chip].shown = pins;
         let volts = self.circuit.chips[chip].volts;
         let mut groups = Vec::new();
         for index in 0..self.circuit.chips[chip].pins.len() {
@@ -281,6 +320,13 @@ impl Cosim {
             }
         }
         self.suspect(at);
+        // Those that only answer do so now.
+        for chip in 0..self.chips.len() {
+            let running = &self.chips[chip];
+            if running.engine.reacts() && !running.held && running.engine.pins() != running.shown {
+                self.pins_changed(chip, at);
+            }
+        }
     }
 
     /// Gives a chip the levels at its pins, which they have since `at`.
@@ -433,6 +479,12 @@ impl Cosim {
     pub fn set(&mut self, reference: &str, value: f64) {
         let groups = self.circuit.set(reference, value);
         self.settle(groups, self.now);
+    }
+
+    /// Gives what a model measures a value. Says whether it measures that.
+    pub fn feel(&mut self, reference: &str, input: &str, value: f64) -> bool {
+        let chip = self.circuit.chips.iter().position(|chip| chip.reference == reference);
+        chip.is_some_and(|chip| self.chips[chip].engine.feel(input, value))
     }
 
     /// Breaks a part, or bridges it.

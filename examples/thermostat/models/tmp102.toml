@@ -1,0 +1,34 @@
+# How a TMP102 answers on its bus, for `behaviour` in main.ecl.
+about = "Temperature sensor, 12 bits, I2C"
+source = "TI, TMP102 data sheet (SBOS397): pointer register, temperature register, configuration register"
+
+[i2c]
+address = 0x48      # with ADD0 at ground
+
+[input.temperature]
+unit = "°C"
+range = [-40, 125]
+start = 25
+
+[register.0x00]
+about = "Temperature: a step is 0.0625 °C, in the upper 12 bits"
+bits = 16
+read = "floor(temperature / 0.0625) * 16"
+
+[register.0x01]
+about = "Configuration"
+bits = 16
+write = true
+start = 0x60A0
+
+[register.0x02]
+about = "The low limit of the alert, 75 °C at the start"
+bits = 16
+write = true
+start = 0x4B00
+
+[register.0x03]
+about = "The high limit of the alert, 80 °C at the start"
+bits = 16
+write = true
+start = 0x5000

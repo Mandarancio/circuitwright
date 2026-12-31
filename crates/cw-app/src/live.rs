@@ -272,6 +272,7 @@ pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>) {
     let Some(live) = &state.live else { return };
     let mut orders: Vec<(String, bool)> = Vec::new();
     let mut turned: Option<(String, f64)> = None;
+    let mut felt: Option<(String, String, f64)> = None;
     let (chips, nets, traces) = {
         let shown = live.state();
         if shown.building {
@@ -300,6 +301,14 @@ pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>) {
                     turned = Some((part.clone(), percent / 100.0));
                 }
             }
+            for ((chip, name), sense) in &shown.senses {
+                let mut value = sense.value;
+                let unit = if sense.unit.is_empty() { String::new() } else { format!(" {}", sense.unit) };
+                let slider = egui::Slider::new(&mut value, sense.range[0]..=sense.range[1]).suffix(unit).text(format!("{chip} {name}"));
+                if ui.add(slider).on_hover_text("What the model of this chip measures").changed() {
+                    felt = Some((chip.clone(), name.clone(), value));
+                }
+            }
             for (part, amps) in &shown.lamps {
                 let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 let bright = (amps / BRIGHT).clamp(0.0, 1.0).sqrt() as f32;
@@ -324,6 +333,9 @@ pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>) {
     }
     if let Some((part, to)) = turned {
         live.set(&part, to);
+    }
+    if let Some((chip, name, to)) = felt {
+        live.feel(&chip, &name, to);
     }
     if ui.input(|input| input.pointer.primary_released())
         && let Some(part) = state.held.take()

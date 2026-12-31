@@ -914,7 +914,7 @@ mod tests {
     fn a_new_file_comes_with_the_change_that_uses_it() {
         let lib = "circuit load {\n    input in\n    R1 = 1k\n    in -- R1 -- GND\n}\n";
         let main = "import load from \"lib/load.ecl\"\nVCC = 5V\nL1 = load { in = VCC }\n";
-        let answer = file("lib/load.ecl", lib) + &file("main.ecl", main);
+        let answer = file("lib/load.ecl", lib) + file("main.ecl", main).as_str();
         let mut desk = Desk::new(&[&answer]);
         desk.ask("Make the load a circuit");
         assert_eq!(desk.proposal().problems, Vec::<String>::new());

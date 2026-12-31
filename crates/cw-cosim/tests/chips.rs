@@ -208,3 +208,88 @@ fn a_broken_wire_carries_nothing() {
     let said = cosim.said();
     assert_eq!((text_of(&said, "U1").as_str(), text_of(&said, "U2").as_str()), ("B", ""));
 }
+
+/// A chip with a program and a model with its pins on a bus.
+fn with_model(chip: &str, program: &str, model: &str, code: &str) -> Cosim {
+    let code = format!(
+        "part mcu {{
+    left   1 GPIO4, 2 GPIO5, 3 GPIO16, 4 GPIO17, 5 GPIO18, 6 GPIO19
+    right  8 IOVDD, 9 GND
+}}
+part sensor {{
+    left  1 SDA, 2 SCL, 3 CS, 4 SCK
+    right 5 SDI, 6 SDO, 7 VDD, 8 GND
+}}
+V3 = 3.3V
+U1 = mcu
+U2 = sensor
+V3 -- U1.IOVDD
+V3 -- U2.VDD
+U1.GND -- GND
+U2.GND -- GND
+{code}"
+    );
+    let lowered = cw_doc::lower(&cw_lang::parse(&code).0).unwrap();
+    let model = cw_cosim::Model::parse(model).unwrap();
+    let numbers = [("SDA", "1"), ("SCL", "2"), ("CS", "3"), ("SCK", "4"), ("SDI", "5"), ("SDO", "6")];
+    let port = |name: &str| cw_cosim::design::Port {
+        name: name.into(),
+        pin: numbers.iter().find(|known| known.0 == name).unwrap().1.into(),
+        ..Default::default()
+    };
+    let ports = model.pins().into_iter().map(port).collect();
+    let sites = ["U1".into(), cw_cosim::Site { reference: "U2".into(), ports: Some(ports), is_model: true }];
+    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap();
+    let path = format!("{}/tests/firmware/{chip}/{program}.elf", env!("CARGO_MANIFEST_DIR"));
+    let programs = [
+        Program { reference: "U1".into(), runs: Runs::Firmware(Image::read(path.as_ref()).unwrap()) },
+        Program { reference: "U2".into(), runs: Runs::Model(Box::new(model)) },
+    ];
+    Cosim::new(circuit, &programs, true).unwrap()
+}
+
+const THERMOMETER: &str = "[i2c]\naddress = 0x48\n[input.temperature]\nrange = [-40, 125]\nstart = 25\n\
+    [register.0]\nbits = 16\nread = \"temperature / 0.0078125\"\n";
+
+#[test]
+fn firmware_reads_a_modelled_sensor() {
+    let wires = "U1.GPIO4 -- sda -- U2.SDA\nU1.GPIO5 -- scl -- U2.SCL\nR1, R2 = 4.7k\nV3 -- R1 -- sda\nV3 -- R2 -- scl\n";
+    for chip in CHIPS {
+        let mut cosim = with_model(chip, "scan", THERMOMETER, wires);
+        assert!(cosim.feel("U2", "temperature", 100.0) && !cosim.feel("U2", "pressure", 1.0));
+        cosim.run(100 * MS).unwrap();
+        // 100 degrees are 12800 steps. Only it answers, and only at 0x48.
+        assert_eq!(text(&mut cosim).replace('\r', ""), "found 48\nsent 1 read 2\n3200\n", "{chip}");
+        assert_eq!(cosim.troubles(), [], "{chip}");
+        // 400 kHz on the wire.
+        let rises: Vec<f64> = edges(&cosim, "scl").iter().filter(|(_, high)| *high).map(|(at, _)| *at).collect();
+        assert!((rises[3] - rises[2] - 2.5e-6).abs() < 0.1e-6, "{chip}: {:?}", &rises[..5]);
+    }
+}
+
+#[test]
+fn without_its_wires_the_sensor_is_not_there() {
+    // The two lines the wrong way round, as it happens.
+    let wires = "U1.GPIO4 -- sda -- U2.SCL\nU1.GPIO5 -- scl -- U2.SDA\nR1, R2 = 4.7k\nV3 -- R1 -- sda\nV3 -- R2 -- scl\n";
+    for chip in CHIPS {
+        let mut cosim = with_model(chip, "scan", THERMOMETER, wires);
+        cosim.run(100 * MS).unwrap();
+        assert!(!text(&mut cosim).contains("found"), "{chip}");
+    }
+}
+
+#[test]
+fn firmware_reads_and_writes_registers_over_spi() {
+    let wires = "U1.GPIO16 -- U2.SDO\nU1.GPIO17 -- cs -- U2.CS\nU1.GPIO18 -- sck -- U2.SCK\nU1.GPIO19 -- U2.SDI\n\
+        R1 = 10k\nV3 -- R1 -- cs\n";
+    let model = "[spi]\nselect = \"CS\"\nclock = \"SCK\"\nin = \"SDI\"\nout = \"SDO\"\nmode = MODE\n\
+        [register.0x10]\nwrite = true\n[register.0x20]\nstart = 0x12\n[register.0x21]\nread = \"register(0x10) + 1\"\n";
+    for chip in CHIPS {
+        for (mode, wanted) in [(0, "mode 0: 5a 125b"), (3, "mode 3: 5d 125e")] {
+            let mut cosim = with_model(chip, "spi", &model.replace("MODE", &mode.to_string()), wires);
+            cosim.run(50 * MS).unwrap();
+            let said = text(&mut cosim);
+            assert!(said.contains(wanted), "{chip}, mode {mode}: {said}");
+        }
+    }
+}

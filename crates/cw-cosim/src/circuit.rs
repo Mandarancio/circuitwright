@@ -35,11 +35,13 @@ pub struct Site {
     /// The ports of an FPGA's design, as the engine numbers them. The pins of
     /// a microcontroller say by their names which they are.
     pub ports: Option<Vec<crate::design::Port>>,
+    /// It is a model: its supply may have any of the usual names.
+    pub is_model: bool,
 }
 
 impl From<&str> for Site {
     fn from(reference: &str) -> Site {
-        Site { reference: reference.into(), ports: None }
+        Site { reference: reference.into(), ports: None, is_model: false }
     }
 }
 
@@ -601,8 +603,13 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
             nets[*net].supply.get_or_insert(3.3);
         }
     }
-    let supply = named.iter().filter(|(name, _)| ["IOVDD", "3V3", "VDDIO"].contains(&plain(name).as_str()) || plain(name).starts_with("VCCIO"));
-    let volts = supply.filter_map(|(_, net)| nets[*net].supply).find(|volts| *volts > 0.0);
+    let is_io = |name: &str| ["IOVDD", "3V3", "VDDIO", "VDD_IO", "VIO", "VLOGIC"].contains(&name) || name.starts_with("VCCIO");
+    let is_any = |name: &str| ["VDD", "VCC", "VS", "V+", "DVDD", "AVDD", "VIN", "VDD_3V3"].contains(&name);
+    let supply = |is: &dyn Fn(&str) -> bool| {
+        let supplies = named.iter().filter(|(name, _)| is(&plain(name))).filter_map(|(_, net)| nets[*net].supply);
+        supplies.into_iter().find(|volts| *volts > 0.0)
+    };
+    let volts = supply(&is_io).or_else(|| supply(&is_any).filter(|_| site.is_model));
     let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM"].contains(&plain(name).as_str()));
     let mut found: Vec<ChipPin> = Vec::new();
     if let Some(ports) = &site.ports {
@@ -615,7 +622,8 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
         }
     }
     let light = (is_module && !drawn.lib_id.to_lowercase().contains("pico_w")).then_some(25);
-    let reset = reset.map(|(_, net)| *net);
+    // What a model does at its reset is not known.
+    let reset = reset.map(|(_, net)| *net).filter(|_| !site.is_model);
     Chip { reference, pins: found, reset, volts: volts.unwrap_or(3.3), light }
 }
 

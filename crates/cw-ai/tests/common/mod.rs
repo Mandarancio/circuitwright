@@ -64,5 +64,5 @@ pub fn ollama(pieces: &[&str]) -> (u16, String) {
         body += &format!("{message}\n");
     }
     let end = serde_json::json!({"message": {"content": ""}, "done": true, "done_reason": "stop"});
-    (200, body + &format!("{end}\n"))
+    (200, format!("{body}{end}\n"))
 }

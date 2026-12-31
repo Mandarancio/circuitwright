@@ -105,6 +105,7 @@ All of it is also in the [wiki](https://github.com/Mandarancio/circuitwright/wik
 - [Features](docs/features.md) and [examples](docs/examples.md)
 - [The command line](docs/cli.md), also for CI
 - [The linter's rules](docs/rules.md), and how to write your own
+- [Models of sensors](docs/models.md) that answer firmware on I2C and SPI
 - [Other editors](docs/editors.md): Emacs, Neovim and Helix
 - [AI assistants](docs/assistants.md), with an MCP server and a skill
 - [Development](docs/development.md): build, test and release

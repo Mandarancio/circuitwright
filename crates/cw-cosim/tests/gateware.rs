@@ -66,7 +66,7 @@ fn board() -> Option<Cosim> {
         ports.retain(|port| port.name != "sda");
     }
     let lowered = cw_doc::lower(&cw_lang::parse(BOARD).0).unwrap();
-    let site = Site { reference: "U1".into(), ports: Some(ports.clone()) };
+    let site = Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false };
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
     let design = Design::build(&[source()], Some("top"), ports, &cache()).unwrap();
     Some(Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Design(design) }], true).unwrap())
@@ -173,7 +173,7 @@ fn a_design_and_firmware_talk() {
     let design = Design::build(&[source], Some("uart"), ports.clone(), &cache()).unwrap();
     let lowered = cw_doc::lower(&cw_lang::parse(code).0).unwrap();
     for chip in ["rp2040", "rp2350"] {
-        let sites = [Site { reference: "U1".into(), ports: Some(ports.clone()) }, "U2".into()];
+        let sites = [Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false }, "U2".into()];
         let circuit = Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap();
         let path = format!("{}/tests/firmware/{chip}/echo.elf", env!("CARGO_MANIFEST_DIR"));
         let image = cw_cosim::Image::read(path.as_ref()).unwrap();
@@ -195,5 +195,63 @@ fn a_design_and_firmware_talk() {
         for pair in said[from..].windows(lap + 1) {
             assert_eq!(pair[lap], (pair[0] + 1).to_ascii_uppercase(), "{chip}: {said:?}");
         }
+    }
+}
+
+/// An FPGA with this design at the other end of the wires of a
+/// microcontroller, and what the program of that says.
+fn asked(chip: &str, program: &str, module: &str, ports: &[(&str, &str)], wires: &str) -> Option<String> {
+    let code = format!(
+        "part fpga {{\n left 1 CLK, 2 A, 3 B, 4 C, 5 D\n right 8 VCCIO_0, 9 GND\n}}\n\
+        part mcu {{\n left 1 GPIO4, 2 GPIO5, 3 GPIO16, 4 GPIO17, 5 GPIO18, 6 GPIO19\n right 8 IOVDD, 9 GND\n}}\n\
+        V3 = 3.3V\nU1 = fpga\nU2 = mcu\nV3 -- U1.VCCIO_0\nV3 -- U2.IOVDD\nU1.GND -- GND\nU2.GND -- GND\nU1.CLK -- clock\n{wires}"
+    );
+    let port = |(name, pin): &(&str, &str)| Port { name: (*name).into(), pin: (*pin).into(), ..Port::default() };
+    let mut ports: Vec<Port> = ports.iter().map(port).collect();
+    ports.push(Port { clock: Some(48e6), ..port(&("clk", "1")) });
+    let source = source().with_file_name(format!("{module}.v"));
+    let design = match Design::build(&[source], Some(module), ports.clone(), &cache()) {
+        // Verilator 5.020 cannot have such a port on the board.
+        Err(why) if why.contains("inout") => return None,
+        design => design.unwrap(),
+    };
+    let lowered = cw_doc::lower(&cw_lang::parse(&code).0).unwrap();
+    let sites = [Site { reference: "U1".into(), ports: Some(ports), is_model: false }, "U2".into()];
+    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap();
+    let path = format!("{}/tests/firmware/{chip}/{program}.elf", env!("CARGO_MANIFEST_DIR"));
+    let image = cw_cosim::Image::read(path.as_ref()).unwrap();
+    let programs = [
+        Program { reference: "U1".into(), runs: Runs::Design(design) },
+        Program { reference: "U2".into(), runs: Runs::Firmware(image) },
+    ];
+    let mut cosim = Cosim::new(circuit, &programs, true).unwrap();
+    cosim.run(SECOND / 20).unwrap();
+    let said = cosim.said().into_iter().flat_map(|said| said.bytes).collect();
+    Some(String::from_utf8(said).unwrap())
+}
+
+#[test]
+fn a_design_answers_over_spi() {
+    if !is_there() {
+        return;
+    }
+    let ports = [("cs", "2"), ("sck", "3"), ("mosi", "4"), ("miso", "5")];
+    let wires = "U2.GPIO17 -- cs -- U1.A\nU2.GPIO18 -- U1.B\nU2.GPIO19 -- U1.C\nU2.GPIO16 -- U1.D\nR1 = 10k\nV3 -- R1 -- cs\n";
+    for chip in ["rp2040", "rp2350"] {
+        let said = asked(chip, "spi", "spi", &ports, wires).unwrap();
+        assert!(said.contains("mode 0: 5a 125b"), "{chip}: {said}");
+    }
+}
+
+#[test]
+fn a_design_answers_over_i2c() {
+    if !is_there() {
+        return;
+    }
+    let ports = [("scl", "2"), ("sda", "3")];
+    let wires = "U2.GPIO4 -- sda -- U1.B\nU2.GPIO5 -- scl -- U1.A\nR1, R2 = 4.7k\nV3 -- R1 -- sda\nV3 -- R2 -- scl\n";
+    for chip in ["rp2040", "rp2350"] {
+        let Some(said) = asked(chip, "scan", "i2c", &ports, wires) else { return };
+        assert!(said.contains("found 48") && said.contains("1234"), "{chip}: {said}");
     }
 }

@@ -1,0 +1,100 @@
+# Models of chips on a bus
+
+Firmware that reads a sensor needs a sensor that answers. A model says how a chip answers on I2C or SPI: which registers it has
+and what is in them. The bytes are real levels on the nets of the circuit, so a missing pull-up, two swapped wires or a wrong
+address shows as on the bench.
+
+```ecl
+behaviour U2 "models/tmp102.toml"
+```
+
+It runs with [firmware](simulation.md#firmware) or the design of an FPGA, live and in tests:
+
+- The **Live** view has a slider for each thing that the model measures.
+- In a test, `set U2 temperature 18C` sets it, and it stays so until the next `set`.
+
+[`examples/thermostat`](examples.md) has a model, firmware that reads it, and tests that make it warm and cold.
+
+## The file
+
+```toml
+about = "Temperature sensor, 12 bits, I2C"
+source = "TI, TMP102 data sheet"
+
+[i2c]
+address = 0x48
+
+[input.temperature]
+unit = "°C"
+range = [-40, 125]
+start = 25
+
+[register.0x00]
+bits = 16
+read = "floor(temperature / 0.0625) * 16"
+
+[register.0x01]
+bits = 16
+write = true
+start = 0x60A0
+```
+
+Take the numbers from the data sheet, and say in `source` which one it was.
+
+| In | Key | |
+|---|---|---|
+| `[i2c]` | `address` | of 7 bits, without the bit for reading |
+| | `sda`, `scl` | the pins, if they are not called `SDA` and `SCL` |
+| `[input.NAME]` | `range`, `start` | from where to where it goes, and what it is at first |
+| | `unit` | for the slider |
+| `[register.0x00]` | `bits` | 8, 16, 24 or 32; 8 if it is not there |
+| | `read` | a formula for what is in it, or else it is `start` or what was written |
+| | `write = true` | the firmware can write it |
+| | `low_first = true` | its lowest byte comes first |
+
+Registers of 8 bits follow each other: whoever reads on gets the next one. When all of a chip's registers are wider, each number is
+a whole register, and reading on gives the same one again.
+
+A formula has the inputs by their names, `register(0x01)` for what is in another register, `clamp(value, low, high)`, and
+the usual `floor`, `round`, `sqrt`, `exp`, `ln`, `if … { … } else { … }`, `&`, `|` and `<<`. Write numbers that you divide by with a point: `4.0`.
+A negative number becomes its two's complement in the width of the register. A formula reads no files and runs only for a moment.
+
+## SPI
+
+```toml
+[spi]
+select = "CS"
+clock = "SCK"
+in = "SDI"
+out = "SDO"
+mode = 0
+
+[register.0x75]
+start = 0x68
+```
+
+The pins are those of the chip, by their names in its symbol. The first byte is the number of the register, with the bit `read_bit`,
+0x80 unless you say so, set to read. `other_bits` are bits of that byte that are not of the number.
+
+A converter that only shifts out what it measures has no registers but a `reply` of so many `bits`:
+
+```toml
+[spi]
+select = "CS"
+clock = "SCK"
+out = "DO"
+reply = "floor(clamp(input, 0.0, 3.3) / 3.3 * 4095.0)"
+bits = 16
+
+[input.input]
+unit = "V"
+range = [0, 3.3]
+start = 1.0
+```
+
+## What a model does not do
+
+- It answers at once. It does not take the time that a measurement takes, and never holds the clock.
+- It knows no voltage but that of its pins being high or low: what it measures comes from its input, not from the circuit.
+- The microcontroller is the one that asks. An RP2040 or RP2350 that itself is the device on the bus is not simulated.
+- A mistake in the file, or a pin that the chip does not have, is told at the line `behaviour`.

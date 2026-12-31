@@ -76,6 +76,8 @@ pub struct Lowered {
     pub tests: Vec<ast::TestBlock>,
     /// The programs of the chips.
     pub firmware: Vec<Firmware>,
+    /// The models of chips that answer on a bus.
+    pub behaviours: Vec<Firmware>,
     /// The FPGAs that the code has a design for.
     pub fpgas: Vec<crate::Fpga>,
     /// The symbols of the parts, those the design defines included. What
@@ -102,7 +104,7 @@ pub struct Lowered {
     pub warnings: Vec<Diagnostic>,
 }
 
-/// The program that a chip runs.
+/// The program that a chip runs, or the model that it answers by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Firmware {
     /// The chip, as the schematic calls it.
@@ -294,6 +296,7 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
         routing: Routing::default(),
         tests: Vec::new(),
         firmware: Vec::new(),
+        behaviours: Vec::new(),
         fpgas: Vec::new(),
         names: BTreeMap::new(),
         netlist: netlist.clone(),
@@ -327,17 +330,23 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
         }
     }
     for item in &document.items {
-        let ast::Item::Firmware(ast::Firmware { part, file, place, .. }) = item else { continue };
+        let (part, file, place) = match item {
+            ast::Item::Firmware(ast::Firmware { part, file, place, .. }) => (part, file, place),
+            ast::Item::Behaviour(ast::Behaviour { part, file, place, .. }) => (part, file, place),
+            _ => continue,
+        };
+        let is_model = matches!(item, ast::Item::Behaviour(_));
         let Some(reference) = names.part(&part.name) else {
             lowered.warnings.push(names.unknown(&part.name, part.span));
             continue;
         };
-        if lowered.firmware.iter().any(|other| other.reference == reference) {
-            let message = format!("`{}` has a program already", part.name);
+        if lowered.firmware.iter().chain(&lowered.behaviours).any(|other| other.reference == reference) {
+            let message = format!("`{}` has a program or a model already", part.name);
             lowered.warnings.push(Diagnostic::warning(part.span, message));
             continue;
         }
-        lowered.firmware.push(Firmware { reference, file: file.clone(), span: *place });
+        let to = if is_model { &mut lowered.behaviours } else { &mut lowered.firmware };
+        to.push(Firmware { reference, file: file.clone(), span: *place });
     }
     for item in &document.items {
         let ast::Item::Fpga(fpga) = item else { continue };

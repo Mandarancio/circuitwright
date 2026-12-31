@@ -85,7 +85,7 @@ impl Highlight {
         let more = names.len().saturating_sub(MOST);
         names.truncate(MOST);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        (!names.is_empty()).then(|| names.join(", ") + &more)
+        (!names.is_empty()).then(|| names.join(", ") + more.as_str())
     }
 
     /// The same with the net `name`, which was clicked.

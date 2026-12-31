@@ -48,6 +48,7 @@ pub enum Item {
     Firmware(Firmware),
     /// `fpga U5 { … }`.
     Fpga(Fpga),
+    Behaviour(Behaviour),
     Assign(Assign),
     Connect(Connect),
 }
@@ -108,6 +109,19 @@ pub fn is_model_file(path: &str) -> bool {
 /// or UF2 file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Firmware {
+    pub part: Ident,
+    /// The path as the code has it, and where that is.
+    pub path: String,
+    pub place: Span,
+    /// Where the file is, once the project is resolved.
+    pub file: std::path::PathBuf,
+    pub span: Span,
+}
+
+/// `behaviour U8 "models/tmp.toml"`: how a chip answers on its bus, by a model
+/// in a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Behaviour {
     pub part: Ident,
     /// The path as the code has it, and where that is.
     pub path: String,
@@ -279,8 +293,9 @@ pub enum ActionKind {
     /// `press SW1 bounce 5ms`, or `release`: the contact is closed or not,
     /// and chatters for that long.
     Contact { part: Ident, closed: bool, bounce: Option<Value> },
-    /// `set RV1 30%`, or `set R5 2k`.
-    Set { part: Ident, value: Value },
+    /// `set RV1 30%`, or `set R5 2k`; `set U8 temperature 30C` for what a
+    /// model measures.
+    Set { part: Ident, input: Option<Ident>, value: Value },
     /// `drive in sine 1kHz 2V`.
     Drive { net: Ident, wave: Wave },
     /// `send U3 "speed 50"`: a line to its serial port.

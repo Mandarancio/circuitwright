@@ -20,7 +20,7 @@ PAGES = {
     "Begin": [
         ("installation.md", "Installation", "the AppImage, from source, and the programs it works with"),
         ("getting-started.md", "Your first board", "from the first line to the Gerbers"),
-        ("examples.md", "Examples", "six projects to open and take apart"),
+        ("examples.md", "Examples", "seven projects to open and take apart"),
         ("features.md", "Features", "all it does, in short"),
     ],
     "Design": [
@@ -35,6 +35,7 @@ PAGES = {
         ("language.md", "The ecl language", "all of the language"),
         ("cli.md", "The command line", "each command, and checks in CI"),
         ("rules.md", "Rules of the linter", "the built-in ones, and your own"),
+        ("models.md", "Models of chips", "sensors that answer firmware on I2C and SPI"),
         ("editors.md", "Other editors", "Emacs, Neovim and Helix"),
         ("assistants.md", "AI assistants", "the MCP server and the skill"),
         ("development.md", "Development", "build, test and release Circuitwright"),

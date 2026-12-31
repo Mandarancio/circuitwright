@@ -171,12 +171,123 @@ fn the_firmware_runs_live() {
     built("echo");
     until("the new program", || live.state().loads == 1);
     live.speed(None);
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    live.send("U1", "again");
-    until("its answer", || said("AGAIN"));
+    // What comes before it has set its port up is lost.
+    until("its answer", || {
+        live.send("U1", "again");
+        said("AGAIN")
+    });
     std::fs::write(folder.join("app.elf"), "broken").unwrap();
     until("the error", || live.state().error.is_some());
     assert!(live.state().error.as_ref().unwrap().contains("no ELF"));
     drop(live);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+const SENSOR: &str = "part mcu {
+    left  1 GPIO4, 2 GPIO5
+    right 3 IOVDD, 4 GND
+}
+part sensor {
+    left  1 SDA, 2 SCL
+    right 3 VDD, 4 GND
+}
+V3 = 3.3V
+U1 = mcu
+U2 = sensor
+V3 -- U1.IOVDD
+V3 -- U2.VDD
+U1.GND -- GND
+U2.GND -- GND
+R1, R2 = 4.7k
+V3 -- R1 -- sda
+V3 -- R2 -- scl
+U1.GPIO4 -- sda -- U2.SDA
+U1.GPIO5 -- scl -- U2.SCL
+firmware U1 \"app.elf\"
+behaviour U2 \"tmp.toml\"
+";
+
+const MODEL: &str = "[i2c]\naddress = 0x48\n[input.temperature]\nunit = \"C\"\nrange = [-40, 125]\nstart = 25\n\
+    [register.0]\nbits = 16\nread = \"temperature / 0.0078125\"\n";
+
+fn sensor(model: &str, code: &str) -> (std::path::PathBuf, Design) {
+    let folder = std::env::temp_dir().join(format!("cw-sensor-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let source = format!("{}/../cw-cosim/tests/firmware/rp2350/scan.elf", env!("CARGO_MANIFEST_DIR"));
+    std::fs::copy(source, folder.join("app.elf")).unwrap();
+    std::fs::write(folder.join("tmp.toml"), model).unwrap();
+    std::fs::write(folder.join("main.ecl"), format!("{SENSOR}{code}")).unwrap();
+    let design = Design::open_unrouted(&folder.join("main.ecl"));
+    (folder, design)
+}
+
+#[test]
+fn a_test_sets_what_a_sensor_measures() {
+    let code = "test \"warm\" {\n set U2 temperature 100C\n console U1 contains \"found 48\" within 100ms\n \
+        console U1 contains \"3200\" within 100ms\n level sda = high\n}\n\
+        test \"as it starts\" {\n console U1 contains \"0c80\" within 100ms\n}\n\
+        test \"too hot\" {\n set U2 temperature 200C\n running U1\n}\n\
+        test \"no such thing\" {\n set U2 pressure 1\n running U1\n}\n";
+    let (folder, design) = sensor(MODEL, code);
+    assert!(design.problems.iter().all(|problem| !problem.message.contains("model")), "{:?}", design.problems);
+    let run = run_all(design.lowered.as_ref().unwrap(), &[], &Settings::default());
+    std::fs::remove_dir_all(&folder).unwrap();
+    let said: Vec<String> = run.outcomes.iter().map(|outcome| format!("{:?}", outcome.result)).collect();
+    assert!(said[..4].iter().all(|said| said.starts_with("Pass")), "{said:?}");
+    assert!(said[4].contains("goes from -40 to 125"), "{said:?}");
+    assert!(said[5].contains("measures no `pressure`, only temperature"), "{said:?}");
+}
+
+#[test]
+fn a_wrong_model_is_told_in_the_code() {
+    let told = |model: &str| {
+        let (folder, design) = sensor(model, "");
+        std::fs::remove_dir_all(&folder).unwrap();
+        // The board has no capacitors either.
+        let of_model = design.problems.iter().filter(|problem| !problem.message.contains("no capacitor"));
+        let messages: Vec<String> = of_model.map(|problem| problem.message.clone()).collect();
+        messages.join("\n")
+    };
+    assert!(told(&MODEL.replace("0x48", "0x48\nsda = \"DATA\"")).contains("`U2` has no pin `DATA`; it has SDA, SCL"));
+    assert!(told(&MODEL.replace("temperature / ", "temp / ")).contains("temp"));
+    assert_eq!(told(MODEL), "");
+}
+
+#[test]
+fn a_sensor_is_set_while_it_runs() {
+    let (folder, design) = sensor(MODEL, "");
+    let live = cw_build::live::Live::start(design.lowered.unwrap());
+    live.feel("U2", "temperature", 50.0);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !live.state().said.get("U1").is_some_and(|said| said.contains("1900\n")) {
+        assert!(std::time::Instant::now() < until, "{:?}", *live.state());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let state = live.state().clone();
+    let sense = &state.senses[&("U2".to_string(), "temperature".to_string())];
+    assert_eq!((sense.value, sense.unit.as_str()), (50.0, "C"));
+    drop(live);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_models_in_the_guide_are_read() {
+    let guide = include_str!("../../../docs/models.md");
+    let models: Vec<&str> = guide.split("```toml\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
+    assert_eq!(models.len(), 3);
+    for model in models {
+        cw_cosim::Model::parse(model).unwrap_or_else(|why| panic!("{why}\n{model}"));
+    }
+}
+
+/// The real firmware of the example, and the model that it reads.
+#[test]
+fn the_thermostat_heats_when_it_is_cold() {
+    let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/thermostat/main.ecl");
+    let design = Design::open_unrouted(&entry);
+    let run = run_all(design.lowered.as_ref().unwrap(), &[], &Settings::default());
+    assert_eq!(run.outcomes.len(), 11);
+    for outcome in &run.outcomes {
+        assert!(matches!(outcome.result, TestResult::Pass(_)), "{outcome:?}");
+    }
 }

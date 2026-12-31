@@ -240,7 +240,7 @@ impl Bench {
         }
         told.sort_unstable();
         let told = told.iter().map(|(index, text)| format!("=== page {} ===\n{text}\n", index + 1));
-        Ok(head + &told.collect::<String>())
+        Ok(head + told.collect::<String>().as_str())
     }
 
     fn learn(&self, from: &str, part: Option<&str>, stop: &AtomicBool) -> Result<String, String> {

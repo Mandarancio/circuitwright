@@ -10,14 +10,17 @@ mod cosim;
 pub mod design;
 mod engine;
 mod image;
+pub mod model;
 mod rp;
 mod serial;
+mod wires;
 
 pub use circuit::{Circuit, Lamp, Site};
 pub use design::Design;
 pub use cosim::{Cosim, Program, Runs, Said, Trace, Trouble, TroubleKind};
 pub use engine::{Condition, Engine, Pins, SECOND, Time, engine_for, seconds, time};
 pub use image::{Family, Image};
+pub use model::Model;
 
 /// Where an input of a chip is low and where it is high, by its supply.
 pub use cosim::{HIGH, LOW};

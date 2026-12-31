@@ -195,7 +195,7 @@ pub struct Workbench {
     pub wants_setup: Option<&'static str>,
     /// How the firmware is built, where its source is beside it.
     pub recipes: Vec<cw_build::toolchain::Recipe>,
-    /// The folders with the designs of FPGAs.
+    /// The folders with the designs of FPGAs and the models of chips.
     designs: Vec<PathBuf>,
     /// The impedances that the code asks for.
     pub impedances: Vec<cw_doc::Impedance>,
@@ -461,6 +461,7 @@ impl Workbench {
                         false => self.sources.iter().map(|source| source.text.as_str()).collect(),
                     };
                     diagnostics.extend(cw_doc::lint(&lowered, &texts, &rules));
+                    diagnostics.extend(cw_build::firmware::problems(&lowered));
                     for (suggestion, would) in &mut self.suggested {
                         if let Ok(rule) = &suggestion.rule {
                             *would = rules::trial(&lowered, &texts, &rules, rule);
@@ -485,7 +486,8 @@ impl Workbench {
         self.chips = cw_build::program::chips(&lowered);
         self.recipes = lowered.firmware.iter().filter_map(|program| cw_build::toolchain::recipe(&program.file)).collect();
         let sources = lowered.fpgas.iter().flat_map(|fpga| &fpga.sources);
-        self.designs = sources.filter_map(|(file, _)| Some(file.parent()?.to_path_buf())).collect();
+        let models = lowered.behaviours.iter().map(|behaviour| &behaviour.file);
+        self.designs = sources.map(|(file, _)| file).chain(models).filter_map(|file| Some(file.parent()?.to_path_buf())).collect();
         self.kind = cw_build::program::kind(&lowered);
         self.schematic = Some(lowered.schematic);
         self.library = lowered.library;
@@ -781,9 +783,10 @@ impl Workbench {
         self.unsaved_in(self.recipes.iter().map(|recipe| recipe.source.clone()).collect())
     }
 
-    /// The unsaved files that a run of the FPGAs' designs reads from the disk.
+    /// The unsaved files that a run of the FPGAs' designs, or of the models of
+    /// chips, reads from the disk.
     pub fn unsaved_designs(&self) -> Vec<PathBuf> {
-        let is_verilog = |path: &PathBuf| ["v", "sv", "vh", "svh"].iter().any(|kind| has_extension(path, kind));
+        let is_verilog = |path: &PathBuf| ["v", "sv", "vh", "svh", "toml"].iter().any(|kind| has_extension(path, kind));
         self.unsaved_in(self.designs.clone()).into_iter().filter(is_verilog).collect()
     }
 
@@ -1913,7 +1916,7 @@ board "demo" {
             code += &format!("R{i} = 1k\nn{} -- R{i} -- n{}\n", i * 7 % 23, i * 5 % 19);
             board += &format!("place R{i} at {}, {}\n", i % 10 * 6, i / 10 * 14);
         }
-        code + &board + "route all 0.25mm\n}\n"
+        format!("{code}{board}route all 0.25mm\n}}\n")
     }
 
     fn settle(workbench: &mut Workbench) {

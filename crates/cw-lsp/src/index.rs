@@ -340,6 +340,7 @@ fn span_of(item: &Item) -> Span {
         Item::Test(item) => item.span,
         Item::Firmware(item) => item.span,
         Item::Fpga(item) => item.span,
+        Item::Behaviour(item) => item.span,
         Item::Assign(item) => item.span,
         Item::Connect(item) => item.span,
     }
@@ -732,6 +733,7 @@ impl<'a> Builder<'a> {
                 }
             }
             Item::Firmware(firmware) => self.path(firmware.part.span, scope, false),
+            Item::Behaviour(behaviour) => self.path(behaviour.part.span, scope, false),
             Item::Fpga(fpga) => {
                 self.path(fpga.part.span, scope, false);
                 for port in &fpga.ports {

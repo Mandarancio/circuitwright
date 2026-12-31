@@ -277,7 +277,7 @@ test "a press switches it on" {
     voltage out < 3.4V for 10ms     # all of that time
     count EN rising = 1             # since the last count
     delay key falling to EN rising < 15ms
-    set R4 2k                       # a potentiometer: set RV1 30%
+    set R4 2k                       # a potentiometer: set RV1 30%; a model: set U2 temperature 30C
     run 20ms
     frequency out = 1kHz +- 1%      # over the last `run`; duty, power
     temperature Q1 < 80C
@@ -316,6 +316,14 @@ looks at what came after the text that the last one found. `when` waits for a
 `console` or a `level` while the test goes on, and then does what is in its block.
 The chip sees its nets as high, low or floating, without the time that a capacitor
 takes, and its ADC has no input yet.
+
+A sensor on its I2C or SPI answers by a model, a file with its registers:
+
+```ecl
+behaviour U2 "models/tmp102.toml"
+```
+
+`set U2 temperature 18C` in a test then sets what it measures. [How to write a model](models.md).
 
 ## FPGA
 

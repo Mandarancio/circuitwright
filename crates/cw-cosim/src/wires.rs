@@ -1,0 +1,304 @@
+//! The controllers of I2C and SPI as levels on their wires. The emulators know
+//! only bytes; here each becomes the steps that the wires take, one after the
+//! other, and what is read is what the wire has at that moment.
+
+use std::collections::VecDeque;
+
+use rp2350_emu::{I2cOrder, I2cReply, SpiFrame};
+
+use crate::engine::{SECOND, Time};
+
+/// What a controller does at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    Data(bool),
+    Clock(bool),
+    /// Waits for as long as a device holds the clock low.
+    Rise,
+    /// Takes a bit.
+    Take,
+    /// Looks whether its own high is there: if not, the bus is another's.
+    Check,
+    /// Looks for the acknowledge, after an address or a byte.
+    Acknowledge { address: bool },
+    Done,
+}
+
+/// A controller of I2C.
+#[derive(Default)]
+pub(crate) struct I2c {
+    steps: VecDeque<(Time, Step)>,
+    /// When the step before was.
+    at: Time,
+    quarter: Time,
+    read: bool,
+    bits: u8,
+    refused: Option<I2cReply>,
+    /// The wires that it holds low.
+    pub data_low: bool,
+    pub clock_low: bool,
+}
+
+impl I2c {
+    pub fn begin(&mut self, order: I2cOrder, hz: u64, now: Time) {
+        let quarter = SECOND / hz.max(1) / 4;
+        (self.at, self.quarter, self.read, self.refused) = (self.at.max(now), quarter, order.read, None);
+        if let Some(address) = order.start {
+            // From the middle of a transfer it is a repeated start.
+            self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise), (1, Step::Data(false)), (1, Step::Clock(false))]);
+            self.send(address << 1 | u8::from(order.read));
+            self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise)]);
+            self.add(&[(1, Step::Acknowledge { address: true }), (1, Step::Clock(false))]);
+        }
+        if order.read {
+            self.add(&[(1, Step::Data(true))]);
+            for bit in 0..8 {
+                self.add(&[(u8::from(bit > 0), Step::Clock(true)), (0, Step::Rise), (1, Step::Take), (1, Step::Clock(false))]);
+                self.add(if bit < 7 { &[(1, Step::Data(true))] } else { &[] });
+            }
+            self.add(&[(1, Step::Data(!order.more)), (1, Step::Clock(true)), (0, Step::Rise), (2, Step::Clock(false))]);
+        } else {
+            self.send(order.byte);
+            self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise)]);
+            self.add(&[(1, Step::Acknowledge { address: false }), (1, Step::Clock(false))]);
+        }
+        if order.stop {
+            self.stop();
+        }
+        self.add(&[(0, Step::Done)]);
+    }
+
+    fn add(&mut self, steps: &[(u8, Step)]) {
+        self.steps.extend(steps.iter().map(|(quarters, step)| (self.quarter * Time::from(*quarters), *step)));
+    }
+
+    fn send(&mut self, byte: u8) {
+        for bit in (0..8).rev() {
+            let high = byte >> bit & 1 == 1;
+            self.add(&[(1, Step::Data(high)), (1, Step::Clock(true)), (0, Step::Rise)]);
+            self.add(if high { &[(1, Step::Check), (1, Step::Clock(false))] } else { &[(2, Step::Clock(false))] });
+        }
+    }
+
+    fn stop(&mut self) {
+        self.add(&[(1, Step::Data(false)), (1, Step::Clock(true)), (0, Step::Rise), (1, Step::Data(true)), (1, Step::Data(true))]);
+    }
+
+    /// When it does something next, and whether it looks at a wire then.
+    pub fn next(&self) -> Option<(Time, bool)> {
+        let (after, step) = self.steps.front()?;
+        Some((self.at + after, matches!(step, Step::Rise | Step::Take | Step::Check | Step::Acknowledge { .. })))
+    }
+
+    /// Does it. The wires have these levels now.
+    pub fn step(&mut self, data: bool, clock: bool) -> Option<I2cReply> {
+        let (after, step) = self.steps.pop_front()?;
+        self.at += after;
+        match step {
+            Step::Data(high) => self.data_low = !high,
+            Step::Clock(high) => self.clock_low = !high,
+            Step::Rise if !clock => self.steps.push_front((self.quarter.max(1), Step::Rise)),
+            Step::Rise => {}
+            Step::Take => self.bits = self.bits << 1 | u8::from(data),
+            Step::Check if !data => {
+                self.steps.clear();
+                (self.data_low, self.clock_low) = (false, false);
+                return Some(I2cReply::Lost);
+            }
+            Step::Check => {}
+            Step::Acknowledge { address } if data => {
+                self.refused = Some(if address { I2cReply::Nobody } else { I2cReply::Refused });
+                self.steps.clear();
+                self.add(&[(1, Step::Clock(false))]);
+                self.stop();
+                self.add(&[(0, Step::Done)]);
+            }
+            Step::Acknowledge { .. } => {}
+            Step::Done => {
+                let good = if self.read { I2cReply::Byte(self.bits) } else { I2cReply::Taken };
+                return Some(self.refused.take().unwrap_or(good));
+            }
+        }
+        None
+    }
+}
+
+/// A controller of SPI.
+#[derive(Default)]
+pub(crate) struct Spi {
+    /// The word that goes out, and that which comes in.
+    word: Option<(u32, u32)>,
+    frame: Option<SpiFrame>,
+    /// Which half of which bit comes next.
+    half: u32,
+    start: Time,
+    free: Time,
+    pub clock: bool,
+    pub out: bool,
+    pub selects: bool,
+}
+
+impl Spi {
+    pub fn is_busy(&self) -> bool {
+        self.word.is_some()
+    }
+
+    pub fn begin(&mut self, word: u32, frame: SpiFrame, now: Time) {
+        (self.word, self.frame) = (Some((word, 0)), Some(frame));
+        (self.half, self.start) = (0, self.free.max(now));
+        self.selects = true;
+    }
+
+    /// There is nothing to send.
+    pub fn rest(&mut self, frame: SpiFrame) {
+        (self.clock, self.selects) = (frame.rests_high, false);
+    }
+
+    fn time(&self) -> Time {
+        let hz = self.frame.map_or(1, |frame| frame.hz).max(1);
+        self.start + (u128::from(self.half / 2) * u128::from(SECOND) / u128::from(2 * hz)) as Time
+    }
+
+    /// When it does something next, and whether it looks at a wire then.
+    pub fn next(&self) -> Option<(Time, bool)> {
+        // An even step puts the bit and the clock on the wires, or takes a
+        // bit just before the edge that the odd one makes.
+        let frame = self.frame.filter(|_| self.word.is_some())?;
+        let is_end = self.half == u32::from(frame.bits) * 4;
+        Some((self.time(), !is_end && self.half % 4 == 2))
+    }
+
+    /// Does it. Gives the word that has come in at the end.
+    pub fn step(&mut self, input: bool) -> Option<u32> {
+        let (frame, (word, taken)) = (self.frame?, self.word?);
+        let bits = u32::from(frame.bits);
+        let (bit, part) = (self.half / 4, self.half % 4);
+        if self.half == bits * 4 {
+            self.free = self.time();
+            self.word = None;
+            self.clock = frame.rests_high;
+            // It lets go between words, unless they are taken at the second
+            // edge.
+            self.selects = frame.second_edge;
+            return Some(taken);
+        }
+        match part {
+            0 => {
+                self.out = word >> (bits - 1 - bit) & 1 == 1;
+                self.clock = frame.rests_high != frame.second_edge;
+            }
+            2 => self.word = Some((word, taken << 1 | u32::from(input))),
+            3 => self.clock = frame.rests_high == frame.second_edge,
+            _ => {}
+        }
+        // Between the two halves there is only the edge.
+        self.half += if part == 0 { 2 } else { 1 };
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The levels of clock and data after each step until it is done.
+    fn play(i2c: &mut I2c, data: impl Fn(usize) -> bool) -> (Vec<(Time, bool, bool)>, I2cReply) {
+        let (mut seen, mut looks) = (Vec::new(), 0);
+        loop {
+            let (at, _) = i2c.next().unwrap();
+            let is_look = matches!(i2c.steps[0].1, Step::Take | Step::Acknowledge { .. });
+            let wire = if i2c.steps[0].1 == Step::Check { true } else { data(looks) };
+            let reply = i2c.step(wire, !i2c.clock_low);
+            looks += usize::from(is_look);
+            let now = (at, !i2c.clock_low, !i2c.data_low);
+            if seen.last().is_none_or(|(_, clock, data)| (*clock, *data) != (now.1, now.2)) {
+                seen.push(now);
+            }
+            if let Some(reply) = reply {
+                return (seen, reply);
+            }
+        }
+    }
+
+    /// The bits at each rise of the clock.
+    fn bits(seen: &[(Time, bool, bool)]) -> String {
+        let rises = seen.windows(2).filter(|pair| !pair[0].1 && pair[1].1);
+        rises.map(|pair| if pair[1].2 { '1' } else { '0' }).collect()
+    }
+
+    #[test]
+    fn an_address_and_a_byte_on_the_wires() {
+        let mut i2c = I2c::default();
+        let order = I2cOrder { start: Some(0x48), read: false, byte: 0xA5, stop: true, more: false };
+        i2c.begin(order, 100_000, 0);
+        let (seen, reply) = play(&mut i2c, |_| false);
+        assert_eq!(reply, I2cReply::Taken);
+        // The ninth bit of each is the device's, the last is the stop.
+        assert_eq!(bits(&seen), "100100001101001011" .to_owned() + "0");
+        let rises: Vec<Time> = seen.windows(2).filter(|pair| !pair[0].1 && pair[1].1).map(|pair| pair[1].0).collect();
+        assert_eq!(rises[1] - rises[0], SECOND / 100_000);
+        // Nobody there: it stops after the address.
+        i2c.begin(order, 100_000, 0);
+        let (seen, reply) = play(&mut i2c, |_| true);
+        assert_eq!((bits(&seen).len(), reply), (10, I2cReply::Nobody));
+        assert!(!i2c.data_low && !i2c.clock_low);
+        i2c.begin(order, 100_000, 0);
+        assert_eq!(play(&mut i2c, |look| look == 1).1, I2cReply::Refused);
+    }
+
+    #[test]
+    fn a_line_that_stays_low_loses_the_bus() {
+        let mut i2c = I2c::default();
+        i2c.begin(I2cOrder { start: Some(0x48), read: false, byte: 0, stop: true, more: false }, 100_000, 0);
+        let reply = loop {
+            if let Some(reply) = i2c.step(false, !i2c.clock_low) {
+                break reply;
+            }
+        };
+        assert_eq!(reply, I2cReply::Lost);
+        assert!(!i2c.data_low && !i2c.clock_low && i2c.next().is_none());
+    }
+
+    #[test]
+    fn a_byte_that_is_read() {
+        let mut i2c = I2c::default();
+        i2c.begin(I2cOrder { start: Some(0x48), read: true, byte: 0, stop: false, more: true }, 400_000, 0);
+        // After the address and its acknowledge 0x35 comes.
+        let (seen, reply) = play(&mut i2c, |look| (1..=8).contains(&look) && 0x35 >> (8 - look) & 1 == 1);
+        assert_eq!(reply, I2cReply::Byte(0x35));
+        assert!(bits(&seen).ends_with('0'), "it wants more: {}", bits(&seen));
+        assert!(i2c.clock_low, "and keeps the bus");
+        i2c.begin(I2cOrder { start: None, read: true, byte: 0, stop: true, more: false }, 400_000, 0);
+        let (seen, _) = play(&mut i2c, |_| true);
+        assert_eq!(bits(&seen).chars().rev().nth(1), Some('1'), "the last is not acknowledged");
+    }
+
+    #[test]
+    fn words_go_out_and_come_in() {
+        for (rests_high, second_edge) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut spi = Spi::default();
+            let frame = SpiFrame { bits: 8, rests_high, second_edge, hz: 1_000_000 };
+            spi.rest(frame);
+            spi.begin(0xC5, frame, 0);
+            // What it reads is what it sends. The device takes a bit at one
+            // edge of the clock.
+            let (mut heard, mut end, mut clocks) = (0u32, 0, 0);
+            let word = loop {
+                let before = spi.clock;
+                (end, _) = spi.next().unwrap_or((end, false));
+                let word = spi.step(spi.out);
+                if before != spi.clock {
+                    clocks += 1;
+                    if spi.clock == (rests_high == second_edge) {
+                        heard = heard << 1 | u32::from(spi.out);
+                    }
+                }
+                if let Some(word) = word {
+                    break word;
+                }
+            };
+            assert_eq!((word, heard, clocks, end), (0xC5, 0xC5, 16, 8 * SECOND / 1_000_000), "{frame:?}");
+            assert_eq!(spi.clock, rests_high);
+        }
+    }
+}

@@ -1,10 +1,11 @@
 //! The RP2040 and the RP2350, by picoem.
 
-use rp2350_emu::PinState;
+use rp2350_emu::{PinState, SpiPins};
 
 use crate::engine::{Condition, Engine, Pins, SECOND, Time};
 use crate::image::Image;
 use crate::serial::{Hearer, Sender};
+use crate::wires::{I2c, Spi};
 
 /// The clocks between two looks at the pins while a core is awake.
 const QUANTUM: u32 = 64;
@@ -43,6 +44,12 @@ pub struct Rp {
     /// The pins with something on them.
     wired: u64,
     ports: [(Sender, Hearer); 2],
+    i2c: [I2c; 2],
+    spi: [Spi; 2],
+    /// The others have come as far as this, and it can look at a wire.
+    waited: bool,
+    /// When the pins became what they are.
+    since: Time,
 }
 
 impl Rp {
@@ -72,7 +79,20 @@ impl Rp {
 
     fn new(mut chip: Chip) -> Rp {
         both!(&mut chip, e => (0..2).for_each(|port| e.uart_listen(port)));
-        let mut new = Rp { chip, now: 0, rest: 0, pins: Pins::default(), inputs: (0, 0), wired: 0, ports: Default::default() };
+        both!(&mut chip, e => e.wire_buses());
+        let mut new = Rp {
+            chip,
+            now: 0,
+            rest: 0,
+            pins: Pins::default(),
+            inputs: (0, 0),
+            wired: 0,
+            ports: Default::default(),
+            i2c: Default::default(),
+            spi: Default::default(),
+            waited: false,
+            since: 0,
+        };
         new.reset();
         new
     }
@@ -83,32 +103,144 @@ impl Rp {
     }
 
     /// The pins as they are seen from outside: the emulators have only the
-    /// level at rest of a serial port.
+    /// level at rest of a serial port, and nothing of the other buses.
     fn look(&self) -> Pins {
         let mut pins = both!(&self.chip, e => seen(e.pins()));
-        for (port, _) in self.ports.iter().enumerate().filter(|(_, (sender, _))| sender.low) {
-            pins.high &= !both!(&self.chip, e => e.uart_pins(port)).0;
+        let mut drive = |of: u64, high: bool| {
+            pins.driven |= of;
+            pins.high = if high { pins.high | of } else { pins.high & !of };
+            pins.up &= !of;
+            pins.down &= !of;
+        };
+        for n in 0..2 {
+            if self.ports[n].0.low {
+                drive(both!(&self.chip, e => e.uart_pins(n)).0, false);
+            }
+            let (data, clock) = both!(&self.chip, e => e.i2c_pins(n));
+            if self.i2c[n].data_low {
+                drive(data, false);
+            }
+            if self.i2c[n].clock_low {
+                drive(clock, false);
+            }
+            let (spi, is) = (both!(&self.chip, e => e.spi_pins(n)), &self.spi[n]);
+            if spi != SpiPins::default() {
+                drive(spi.clock, is.clock);
+                drive(spi.tx, is.out);
+                drive(spi.select, !is.selects);
+            }
         }
         pins
     }
 
-    /// What the serial ports do until now.
-    fn talk(&mut self) {
-        for port in 0..2 {
-            let begun = both!(&mut self.chip, e => e.uart_take_begun(port));
-            if !begun.is_empty() && both!(&self.chip, e => e.uart_pins(port)).0 & self.wired != 0 {
-                let frame = both!(&mut self.chip, e => e.uart_frame(port));
-                if let Some(bit) = self.bit(port) {
-                    begun.iter().for_each(|byte| self.ports[port].0.send(*byte, frame, bit, self.now));
+    /// Whether all of these pins are high.
+    fn is_high(&self, of: u64) -> bool {
+        let (mask, level) = self.inputs;
+        let pulls = both!(&self.chip, e => e.pins()).pull_up;
+        (mask & level | !mask & pulls) & of == of
+    }
+
+    /// Takes what the program has for its buses, from this time on.
+    fn take(&mut self, now: Time) {
+        for n in 0..2 {
+            let begun = both!(&mut self.chip, e => e.uart_take_begun(n));
+            if !begun.is_empty() && both!(&self.chip, e => e.uart_pins(n)).0 & self.wired != 0 {
+                let frame = both!(&mut self.chip, e => e.uart_frame(n));
+                if let Some(bit) = self.bit(n) {
+                    begun.iter().for_each(|byte| self.ports[n].0.send(*byte, frame, bit, now));
                 }
             }
-            let (sender, hearer) = &mut self.ports[port];
-            sender.pass(self.now);
-            while let Some(byte) = hearer.pass(self.now) {
-                both!(&mut self.chip, e => e.uart_receive(port, byte));
+            if let Some(order) = both!(&mut self.chip, e => e.i2c_order(n)) {
+                let hz = both!(&mut self.chip, e => e.i2c_hz(n));
+                self.i2c[n].begin(order, hz, now);
+            }
+            if !self.spi[n].is_busy() && both!(&self.chip, e => e.spi_pins(n)) != SpiPins::default() {
+                let frame = both!(&mut self.chip, e => e.spi_frame(n));
+                match both!(&mut self.chip, e => e.spi_order(n)) {
+                    Some(word) => self.spi[n].begin(word, frame, now),
+                    None => self.spi[n].rest(frame),
+                }
             }
         }
     }
+
+    /// What happens next on the buses: when, whether it looks at a wire, and
+    /// where.
+    fn next(&self) -> Option<(Time, bool, Bus)> {
+        let of = |n: usize| {
+            let (sender, hearer) = &self.ports[n];
+            [
+                sender.next().map(|at| (at, false, Bus::Sends(n))),
+                hearer.next().map(|at| (at, true, Bus::Hears(n))),
+                self.i2c[n].next().map(|(at, looks)| (at, looks, Bus::I2c(n))),
+                self.spi[n].next().map(|(at, looks)| (at, looks, Bus::Spi(n))),
+            ]
+        };
+        of(0).into_iter().chain(of(1)).flatten().min_by_key(|(at, _, _)| *at)
+    }
+
+    /// Does what is due on the buses. Says whether the others are to hear of
+    /// it, or to come this far, before it goes on.
+    fn talk(&mut self, until: Time) -> bool {
+        self.take(self.now);
+        if self.has_changed(self.now) {
+            return true;
+        }
+        loop {
+            let due = self.next().filter(|(at, _, _)| *at <= self.now.min(until));
+            let Some((at, looks, bus)) = due else { return false };
+            if looks && !std::mem::replace(&mut self.waited, true) {
+                return true;
+            }
+            self.waited = false;
+            match bus {
+                Bus::Sends(n) => self.ports[n].0.pass(at),
+                Bus::Hears(n) => {
+                    if let Some(byte) = self.ports[n].1.pass(at) {
+                        both!(&mut self.chip, e => e.uart_receive(n, byte));
+                    }
+                }
+                Bus::I2c(n) => {
+                    let (data, clock) = both!(&self.chip, e => e.i2c_pins(n));
+                    let (data, clock) = (self.is_high(data), self.is_high(clock));
+                    if let Some(reply) = self.i2c[n].step(data, clock) {
+                        both!(&mut self.chip, e => e.i2c_done(n, reply));
+                        self.take(at);
+                    }
+                }
+                Bus::Spi(n) => {
+                    let input = both!(&self.chip, e => e.spi_pins(n)).rx;
+                    let input = input != 0 && self.is_high(input);
+                    if let Some(word) = self.spi[n].step(input) {
+                        both!(&mut self.chip, e => e.spi_done(n, word));
+                        self.take(at);
+                    }
+                }
+            }
+            if self.has_changed(at) {
+                return true;
+            }
+        }
+    }
+
+    fn has_changed(&mut self, at: Time) -> bool {
+        let pins = self.look();
+        let changed = pins != self.pins;
+        if changed {
+            (self.pins, self.since) = (pins, at);
+        }
+        changed
+    }
+}
+
+/// Something on a bus: sending or hearing at a serial port, or a step of a
+/// controller.
+#[derive(Clone, Copy)]
+enum Bus {
+    Sends(usize),
+    Hears(usize),
+    I2c(usize),
+    Spi(usize),
 }
 
 /// As much flash as the program needs, and at least that of a Pico 2: the
@@ -141,8 +273,9 @@ impl Engine for Rp {
         }
         let (mask, level) = self.inputs;
         both!(&mut self.chip, e => e.gpio_wire(mask, level));
-        self.ports = Default::default();
-        self.pins = self.look();
+        (self.ports, self.i2c, self.spi) = Default::default();
+        self.waited = false;
+        (self.pins, self.since) = (self.look(), self.now);
     }
 
     fn skip(&mut self, until: Time) {
@@ -150,15 +283,14 @@ impl Engine for Rp {
     }
 
     fn run(&mut self, until: Time) -> Result<(), String> {
-        while self.now < until {
-            self.talk();
-            let pins = self.look();
-            if pins != self.pins {
-                self.pins = pins;
-                break;
+        loop {
+            if self.talk(until) {
+                return Ok(());
             }
-            let events = self.ports.iter().flat_map(|(sender, hearer)| [sender.next(), hearer.next()]).flatten();
-            let until = events.fold(until, Time::min);
+            if self.now >= until {
+                return Ok(());
+            }
+            let until = self.next().map_or(until, |(at, _, _)| at.min(until));
             let (before, rate) = both!(&self.chip, e => (e.cycles(), u64::from(e.sys_clk_hz().max(1))));
             let clocks = (u128::from(until - self.now) * u128::from(rate)).div_ceil(u128::from(SECOND)) as u64;
             let after = match &mut self.chip {
@@ -171,9 +303,14 @@ impl Engine for Rp {
             self.now += (time / u128::from(rate)) as u64;
             self.rest = (time % u128::from(rate)) as u64;
         }
-        self.talk();
-        self.pins = self.look();
-        Ok(())
+    }
+
+    fn reached(&self) -> Time {
+        self.next().map_or(self.now, |(at, _, _)| at.min(self.now))
+    }
+
+    fn since(&self) -> Time {
+        self.since
     }
 
     fn pins(&self) -> Pins {
@@ -197,14 +334,6 @@ impl Engine for Rp {
 
     fn wire(&mut self, pins: u64) {
         self.wired = pins;
-    }
-
-    fn patience(&mut self) -> Time {
-        let bits = (0..2).filter_map(|port| {
-            let (sends, hears) = both!(&self.chip, e => e.uart_pins(port));
-            if (sends | hears) & self.wired == 0 { None } else { self.bit(port) }
-        });
-        bits.min().map_or(Time::MAX, |bit| bit / 4)
     }
 
     fn said(&mut self) -> Vec<(u8, Vec<u8>)> {

@@ -484,7 +484,23 @@ impl<'a> Circuit<'a> {
                         None => steps.push((now, closed)),
                     }
                 }
-                ActionKind::Set { part, value } => {
+                ActionKind::Set { part, input: Some(input), value } => {
+                    let reference = self.name(&part.name)?;
+                    let to = value.scaled();
+                    let boards = self.boards.as_ref().and_then(|boards| boards.as_ref().ok());
+                    let model = boards.and_then(|boards| boards.model(&reference));
+                    let model = model.ok_or_else(|| format!("`{}` has no model that runs with firmware, so there is nothing to set", part.name))?;
+                    let known = model.inputs.get(&input.name).ok_or_else(|| {
+                        let names: Vec<&str> = model.inputs.keys().map(String::as_str).collect();
+                        format!("the model of `{}` measures no `{}`, only {}", part.name, input.name, names.join(", "))
+                    })?;
+                    let [low, high] = known.range;
+                    if !(low..=high).contains(&to) {
+                        return Err(format!("`{}` of `{}` goes from {low} to {high}, not to {}", input.name, part.name, value.text));
+                    }
+                    stimulus.senses.entry((reference, input.name.clone())).or_default().push((now, to));
+                }
+                ActionKind::Set { part, input: None, value } => {
                     let reference = self.name(&part.name)?;
                     let symbol = self.part(&reference)?;
                     let given = |name: &str| property(symbol, name).and_then(prefixed_value_or_percent);

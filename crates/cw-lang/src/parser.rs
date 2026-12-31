@@ -277,6 +277,7 @@ impl Parser {
             "sheet" if self.begins_sheet() => self.parse_sheet().map(Item::Sheet),
             "test" => self.parse_test().map(Item::Test),
             "firmware" => self.parse_firmware().map(Item::Firmware),
+            "behaviour" if self.begins_fpga() => self.parse_behaviour().map(Item::Behaviour),
             "fpga" if self.begins_fpga() => self.parse_fpga().map(Item::Fpga),
             "param" => self.parse_param().map(Item::Param),
             "simulate" => self.parse_sim().map(Item::Simulate),
@@ -355,7 +356,16 @@ impl Parser {
         Some(Firmware { part, file: path.clone().into(), path, place, span: self.since(start) })
     }
 
-    /// Whether `fpga` is the word, and not a part or a net of that name.
+    /// `behaviour U8 "models/tmp.toml"`.
+    fn parse_behaviour(&mut self) -> Option<Behaviour> {
+        let start = self.peek().span()?;
+        self.advance(); // 'behaviour'
+        let part = self.expect_path()?;
+        let (path, place) = self.expect_str("the file of the model, in quotes")?;
+        Some(Behaviour { part, file: path.clone().into(), path, place, span: self.since(start) })
+    }
+
+    /// Whether `fpga` or `behaviour` is the word, and not a part or a net of that name.
     fn begins_fpga(&self) -> bool {
         matches!(self.tokens.get(self.pos + 1), Some(Token::Ident { .. }))
     }
@@ -487,8 +497,12 @@ impl Parser {
             }
             "set" => {
                 let part = self.expect_path()?;
+                let input = match self.peek() {
+                    Token::Ident { .. } => Some(self.expect_ident()?),
+                    _ => None,
+                };
                 self.eat(&Token::Eq);
-                ActionKind::Set { part, value: self.expect_number("a value, as `30%` or `2k`")? }
+                ActionKind::Set { part, input, value: self.expect_number("a value, as `30%` or `2k`")? }
             }
             "drive" => {
                 let net = self.expect_path()?;

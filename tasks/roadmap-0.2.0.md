@@ -102,12 +102,13 @@ Done when an example with a light and a button runs from the window, and passes 
 
 ### R16: models of other chips
 
-- [ ] `behaviour U8 "models/tmp.toml"`: registers, inputs with a slider, I2C and SPI
-- [ ] SPI on the RP2040 too
+- [x] `behaviour U8 "models/tmp.toml"`: registers, inputs with a slider, I2C and SPI
+- [x] SPI on the RP2040 too
 - [ ] `bus` checks, and a trace of the bytes
-- [ ] Scripts in Rhai for what a table cannot say; limits on time and memory
+- [x] Formulas in Rhai for what is in a register, with limits on work and memory
+- [ ] Scripts for what registers cannot say, such as commands or a measurement that takes time
 - [ ] Drafts from a data sheet, in `models/proposed`, for the user alone to approve, as with rules
-- [ ] The test programs I2C read and SPI read
+- [x] The test programs I2C read and SPI read
 
 Done when firmware reads a modelled sensor while the user moves its slider.
 

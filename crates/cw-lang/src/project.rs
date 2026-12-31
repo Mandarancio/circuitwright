@@ -193,6 +193,10 @@ impl State<'_> {
                     firmware.file = resolve_path(&firmware.path, path, self.root);
                     sheet.push(Item::Firmware(firmware));
                 }
+                Item::Behaviour(mut behaviour) => {
+                    behaviour.file = resolve_path(&behaviour.path, path, self.root);
+                    sheet.push(Item::Behaviour(behaviour));
+                }
                 Item::Fpga(mut fpga) => {
                     for source in &mut fpga.sources {
                         source.file = resolve_path(&source.path, path, self.root);

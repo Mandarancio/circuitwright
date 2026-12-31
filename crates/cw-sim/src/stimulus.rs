@@ -17,6 +17,8 @@ pub struct Stimulus {
     pub contacts: BTreeMap<String, Steps>,
     /// The ohms of a resistor, or where a potentiometer stands, 0 to 1.
     pub settings: BTreeMap<String, Steps>,
+    /// What a chip measures by its model, by the chip and the name of it.
+    pub senses: BTreeMap<(String, String), Steps>,
     /// The signals on a net, by when each takes over from the one before.
     pub drives: BTreeMap<String, Vec<(f64, Signal)>>,
     /// Since when no current goes through a part.

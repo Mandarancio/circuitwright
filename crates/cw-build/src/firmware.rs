@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use cw_cosim::design::Port;
-use cw_cosim::{Circuit, Cosim, Design, Family, Image, Program, Runs, SECOND, Site, TroubleKind, seconds, time};
+use cw_cosim::{Circuit, Cosim, Design, Family, Image, Model, Program, Runs, SECOND, Site, TroubleKind, seconds, time};
+use cw_lang::Diagnostic;
 use cw_lang::ast::Pull;
 use cw_doc::Lowered;
 use cw_netlist::Netlist;
@@ -19,6 +20,37 @@ const POINTS: f64 = 50.0;
 pub struct Boards {
     circuit: Circuit,
     programs: Vec<Program>,
+}
+
+/// The model of a chip, and its pins by the numbers of its symbol.
+fn model(lowered: &Lowered, netlist: &Netlist, behaviour: &cw_doc::Firmware) -> Result<(Model, Vec<Port>), String> {
+    let model = Model::read(&behaviour.file)?;
+    let symbol = netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == behaviour.reference);
+    let drawn = symbol.and_then(|symbol| lowered.library.iter().find(|known| known.lib_id == symbol.lib_id));
+    let drawn = drawn.ok_or_else(|| format!("the pins of `{}` are not known", behaviour.reference))?;
+    let plain = |name: &str| name.replace("~{", "").replace('}', "").to_uppercase();
+    let port = |name: &str| {
+        let pin = drawn.pins.iter().find(|pin| plain(&pin.name) == plain(name) || pin.number == name);
+        match pin {
+            _ if name.is_empty() => Ok(Port::default()),
+            Some(pin) => Ok(Port { name: name.into(), pin: pin.number.clone(), ..Port::default() }),
+            None => {
+                let names: Vec<&str> = drawn.pins.iter().map(|pin| pin.name.as_str()).collect();
+                Err(format!("`{}` has no pin `{name}`; it has {}", behaviour.reference, names.join(", ")))
+            }
+        }
+    };
+    let ports = model.pins().into_iter().map(port).collect::<Result<_, _>>()?;
+    Ok((model, ports))
+}
+
+/// What is wrong with the models of a design.
+pub fn problems(lowered: &Lowered) -> Vec<Diagnostic> {
+    let wrong = |behaviour: &cw_doc::Firmware| {
+        let why = model(lowered, &lowered.netlist, behaviour).err()?;
+        Some(Diagnostic::warning(behaviour.span, why))
+    };
+    lowered.behaviours.iter().filter_map(wrong).collect()
 }
 
 /// The chips that run something: those with firmware, and FPGAs with a design
@@ -72,7 +104,12 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
         let design = Design::build(&sources, fpga.top.as_deref(), ports.clone(), &cache()?);
         let design = design.map_err(|why| format!("the design of {}: {why}", fpga.reference))?;
         programs.push(Program { reference: fpga.reference.clone(), runs: Runs::Design(design) });
-        chips.push(Site { reference: fpga.reference.clone(), ports: Some(ports) });
+        chips.push(Site { reference: fpga.reference.clone(), ports: Some(ports), is_model: false });
+    }
+    for behaviour in &lowered.behaviours {
+        let (model, ports) = model(lowered, netlist, behaviour)?;
+        programs.push(Program { reference: behaviour.reference.clone(), runs: Runs::Model(Box::new(model)) });
+        chips.push(Site { reference: behaviour.reference.clone(), ports: Some(ports), is_model: true });
     }
     let circuit = Circuit::new(netlist, &lowered.library, &chips)?;
     Ok(Boards { circuit, programs })
@@ -82,6 +119,18 @@ impl Boards {
     /// Starts all chips. With `trace` all that their pins do is kept.
     pub fn start(&self, trace: bool) -> Result<Cosim, String> {
         Cosim::new(self.circuit.clone(), &self.programs, trace)
+    }
+
+    /// The models of chips, by the chip.
+    pub fn models(&self) -> impl Iterator<Item = (&str, &Model)> {
+        self.programs.iter().filter_map(|program| match &program.runs {
+            Runs::Model(model) => Some((program.reference.as_str(), model.as_ref())),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn model(&self, chip: &str) -> Option<&Model> {
+        self.models().find(|(reference, _)| *reference == chip).map(|(_, model)| model)
     }
 
     /// The volts of a high level on a net that a chip with firmware is on.
@@ -106,6 +155,7 @@ impl Boards {
 enum Deed {
     Contact(String, bool),
     Set(String, f64),
+    Feel(String, String, f64),
     Drive(String, f64),
     Hurt { reference: String, short: bool },
     Send(String, String),
@@ -199,6 +249,11 @@ impl Player {
                 self.put(*at, Deed::Set(reference.clone(), *value));
             }
         }
+        for ((chip, input), steps) in &stimulus.senses {
+            for (at, value) in steps.iter().filter(|(at, _)| *at >= from) {
+                self.put(*at, Deed::Feel(chip.clone(), input.clone(), *value));
+            }
+        }
         let stop = seconds(self.stop);
         for (net, drives) in &stimulus.drives {
             for (index, (at, signal)) in drives.iter().enumerate() {
@@ -222,6 +277,9 @@ impl Player {
             match self.deeds.pop().map(|deed| deed.1) {
                 Some(Deed::Contact(reference, closed)) => self.cosim.contact(&reference, closed),
                 Some(Deed::Set(reference, value)) => self.cosim.set(&reference, value),
+                Some(Deed::Feel(chip, input, value)) => {
+                    self.cosim.feel(&chip, &input, value);
+                }
                 Some(Deed::Drive(net, volts)) => self.cosim.drive(&net, volts),
                 Some(Deed::Hurt { reference, short }) => self.cosim.hurt(&reference, short),
                 Some(Deed::Send(chip, text)) => self.cosim.send(&chip, format!("{text}\n").as_bytes()),
@@ -314,6 +372,9 @@ pub(crate) fn merge(into: &mut Stimulus, done: Stimulus, now: f64) {
     for (reference, done) in done.settings {
         let first = done[0];
         steps(into.settings.entry(reference).or_insert_with(|| vec![first]), done);
+    }
+    for (input, done) in done.senses {
+        steps(into.senses.entry(input).or_default(), done);
     }
     for (net, done) in done.drives {
         let known = into.drives.entry(net).or_default();
