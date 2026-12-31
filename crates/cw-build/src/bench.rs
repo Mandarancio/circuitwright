@@ -1146,6 +1146,22 @@ impl Traces<'_> {
     }
 }
 
+/// When a curve came to be so, on the line between its last two points. How far
+/// apart these are is up to the simulator, and is not to show in the result.
+fn crossing(points: &[(f64, f64)], is_so: &dyn Fn(f64) -> bool) -> f64 {
+    let [.., before, after] = points else { return points.first().map_or(0.0, |point| point.0) };
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..40 {
+        let middle = (low + high) / 2.0;
+        if is_so(before.1 + middle * (after.1 - before.1)) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    before.0 + high * (after.0 - before.0)
+}
+
 /// The value that decides a check `within` or `for` a time, and when it was:
 /// `None` for one about this moment.
 fn first_or_last(
@@ -1159,10 +1175,11 @@ fn first_or_last(
         When::Within(time) => (window(time.scaled()), true),
         When::For(time) => (window(time.scaled()), false),
     };
-    let decides = points.iter().find(|(_, value)| right(*value) == wanted);
+    let decides = points.iter().position(|(_, value)| right(*value) == wanted);
+    let decides = decides.map(|index| (crossing(&points[..=index], &|value| right(value) == wanted), points[index].1));
     let after = |time: f64| format!("after {}", quantity(time - now, "s"));
     Some(match decides {
-        Some((time, value)) => (*value, Some(after(*time))),
+        Some((time, value)) => (value, Some(after(time))),
         None => (points.last()?.1, None),
     })
 }
@@ -1186,6 +1203,13 @@ mod tests {
         let found = edges(&noisy, 1.0, 2.0);
         assert_eq!(found.iter().map(|edge| edge.1).collect::<Vec<_>>(), [Edge::Rising, Edge::Falling]);
         assert!((found[0].0 - 2.75).abs() < 1e-9, "{found:?}");
+    }
+
+    #[test]
+    fn a_crossing_lies_between_the_points() {
+        let at = crossing(&[(0.0, 0.0), (1.0, 1.0), (3.0, 2.0)], &|value| value > 1.5);
+        assert!((at - 2.0).abs() < 1e-9, "{at}");
+        assert_eq!(crossing(&[(4.0, 9.0)], &|value| value > 1.5), 4.0);
     }
 
     #[test]
