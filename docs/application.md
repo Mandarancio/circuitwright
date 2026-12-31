@@ -71,6 +71,8 @@ These are the usual ones. Change them in **File > Settings…**, under **Keys**.
 | `Ctrl+K` | find any command by its name |
 | `F5` | run the simulation and the tests |
 | `Shift+F5` | run the firmware live, or stop it |
+| `Ctrl+F5` | build the firmware and run it live |
+| `Ctrl+Shift+B` | build the firmware |
 | `Ctrl+O`, `Ctrl+N` | open or create a project; make a new file |
 | `Ctrl+E`, `Ctrl+Shift+E` | open a file of the project; switch to a recent one |
 | `Ctrl+S`, `Ctrl+Shift+S` | save; save all |

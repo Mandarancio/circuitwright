@@ -75,6 +75,9 @@ pub struct Settings {
     /// Whether connections without a track count as errors in the window.
     /// The command line has `check --strict` for that.
     pub strict: bool,
+    /// Whether unsaved files are saved without asking before they are built
+    /// or run.
+    pub save_before_build: bool,
     /// How much larger than usual everything in the window is.
     pub scale: f32,
     /// The keys of the window's commands that are not the usual ones:
@@ -98,6 +101,7 @@ impl Default for Settings {
             follow: true,
             follow_zoom: true,
             strict: false,
+            save_before_build: false,
             tools: BTreeMap::new(),
             scale: 1.0,
             keys: BTreeMap::new(),

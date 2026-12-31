@@ -20,6 +20,10 @@ pub enum Command {
     Simulate,
     /// Runs the firmware on the circuit, or stops it.
     RunLive,
+    /// Builds the firmware from its source.
+    BuildFirmware,
+    /// The same, and runs it then.
+    BuildAndRun,
     /// The files other tools read, as `circuitwright-cli build` writes them.
     Build,
     ExportKicad,
@@ -63,7 +67,7 @@ impl Command {
     /// The commands of the palette, in its order.
     pub fn all() -> Vec<Command> {
         use Command::*;
-        let mut all = vec![Simulate, RunLive, Build, Projects, ImportKicad, OpenFile, SwitchFile, Save, SaveAll, NewFile];
+        let mut all = vec![Simulate, RunLive, BuildFirmware, BuildAndRun, Build, Projects, ImportKicad, OpenFile, SwitchFile, Save, SaveAll, NewFile];
         all.extend([ExportKicad, ExportGerbers, ExportGlb, CheckKicad, CheckSettings]);
         all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
         all.extend([NewPart, ImportParts, SuggestRules]);
@@ -126,6 +130,8 @@ impl Command {
             Command::Quit => "Quit".into(),
             Command::Simulate => "Run simulation and tests".into(),
             Command::RunLive => "Run the firmware live, or stop it".into(),
+            Command::BuildFirmware => "Build the firmware".into(),
+            Command::BuildAndRun => "Build the firmware and run it live".into(),
             Command::Build => "Build KiCad files, netlist and parts list".into(),
             Command::ExportKicad => "Export as KiCad project".into(),
             Command::ExportGerbers => "Export Gerbers".into(),
@@ -172,6 +178,8 @@ impl Command {
             Command::Quit => (CTRL, Key::Q),
             Command::Simulate => (Modifiers::NONE, Key::F5),
             Command::RunLive => (Modifiers::SHIFT, Key::F5),
+            Command::BuildAndRun => (CTRL, Key::F5),
+            Command::BuildFirmware => (CTRL_SHIFT, Key::B),
             Command::Complete => (CTRL, Key::Period),
             Command::GoToDefinition => (Modifiers::NONE, Key::F12),
             Command::FindUses => (Modifiers::SHIFT, Key::F12),
@@ -201,6 +209,7 @@ impl Command {
             self,
             Command::Simulate
                 | Command::RunLive
+                | Command::BuildAndRun
                 | Command::Maximize
                 | Command::NextWorkspace
                 | Command::PreviousWorkspace

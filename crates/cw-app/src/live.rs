@@ -46,6 +46,8 @@ pub struct LiveState {
     /// The build of the firmware, while it goes on, and how the last went.
     building: Option<Receiver<Result<String, String>>>,
     built: Option<Result<String, String>>,
+    /// Whether to run what is being built.
+    then_run: bool,
 }
 
 impl Default for LiveState {
@@ -61,6 +63,7 @@ impl Default for LiveState {
             held: None,
             building: None,
             built: None,
+            then_run: false,
         }
     }
 }
@@ -82,9 +85,9 @@ impl LiveState {
     }
 
     /// Builds firmware on a thread. The run takes up the new program itself.
-    pub fn build(&mut self, ctx: &egui::Context, recipes: Vec<Recipe>) {
+    pub fn build(&mut self, ctx: &egui::Context, recipes: Vec<Recipe>, then_run: bool) {
         let (sender, receiver) = channel();
-        (self.building, self.built) = (Some(receiver), None);
+        (self.building, self.built, self.then_run) = (Some(receiver), None, then_run);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let done: Result<Vec<String>, String> = recipes.iter().map(cw_build::toolchain::build).collect();
@@ -94,16 +97,21 @@ impl LiveState {
         });
     }
 
-    /// Whether it builds; takes in the end of that.
-    pub fn is_building(&mut self) -> bool {
+    pub fn is_building(&self) -> bool {
+        self.building.is_some()
+    }
+
+    /// Takes in the end of a build. Returns whether to run what it made; what
+    /// runs already takes that up by itself.
+    pub fn poll(&mut self) -> bool {
         match self.building.as_ref().map(Receiver::try_recv) {
-            Some(Err(TryRecvError::Empty)) => return true,
+            Some(Err(TryRecvError::Empty)) => return false,
             Some(Ok(done)) => self.built = Some(done),
             Some(Err(TryRecvError::Disconnected)) => self.built = Some(Err("The build broke off".into())),
             None => return false,
         }
         self.building = None;
-        false
+        std::mem::take(&mut self.then_run) && !self.is_on() && matches!(self.built, Some(Ok(_)))
     }
 
     /// Why there is no program, and the guide that helps with it.

@@ -22,10 +22,16 @@ struct Window {
     desk: Desk,
     dir: PathBuf,
     time: f64,
+    /// Whose turn it is with the libraries. Goes after all else.
+    turn: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 impl std::ops::Drop for Window {
     fn drop(&mut self) {
+        // Only then, for all others read the catalogue anew after it.
+        if self.turn.is_some() {
+            cw_kicad::installed::leave_project(&self.dir);
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -44,7 +50,7 @@ impl Window {
         let desk = Desk::new(Workbench::open(dir.clone()), None, files);
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        let mut window = Self { ctx, desk, dir, time: 0.0 };
+        let mut window = Self { ctx, desk, dir, time: 0.0, turn: None };
         window.frame(vec![]);
         window.frame(vec![]);
         window
@@ -372,6 +378,56 @@ fn strictness_and_kicads_rules_are_set_in_the_settings() {
     window.click("Open kicad.kicad_dru");
     assert!(window.desk.preferences.is_none());
     assert!(window.desk.workbench.buffer.contains("hole_size"));
+}
+
+/// A build reads the disk, so what is unsaved is asked about, until the user
+/// says that it is always to be saved.
+#[test]
+fn a_build_asks_about_unsaved_sources() {
+    let dir = std::env::temp_dir().join(format!("desk-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("fw/build")).unwrap();
+    std::fs::write(dir.join("fw/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.13)\n").unwrap();
+    std::fs::write(dir.join("fw/main.c"), "old").unwrap();
+    std::fs::write(dir.join("fw/build/app.elf"), "").unwrap();
+    std::fs::write(dir.join("main.ecl"), format!("{CODE}\npart mcu {{\n    left 1 GPIO0\n}}\nU9 = mcu\nfirmware U9 \"fw/build/app.elf\"\n")).unwrap();
+    let mut window = Window::on(dir.clone());
+    let ctx = window.ctx.clone();
+    window.desk.workbench.open_path(dir.join("main.ecl"));
+    assert_eq!(window.desk.workbench.recipes.len(), 1, "{:?}", window.desk.workbench.diagnostics);
+    window.desk.workbench.open_path(dir.join("fw/main.c"));
+    let edit = |window: &mut Window, text: &str| {
+        window.desk.workbench.buffer = text.into();
+        window.frame(vec![]);
+    };
+    let on_disk = || std::fs::read_to_string(dir.join("fw/main.c")).unwrap();
+
+    edit(&mut window, "new");
+    window.desk.perform(Command::BuildFirmware, &ctx);
+    assert!(!window.desk.workbench.live.is_building());
+    window.frame(vec![]);
+    assert!(find(&window.frame(vec![]), "It reads these files from the disk, where your changes are not yet:").is_some());
+    window.click("Cancel");
+    assert!(window.desk.waiting.is_none() && on_disk() == "old" && !window.desk.workbench.live.is_building());
+
+    window.desk.perform(Command::BuildFirmware, &ctx);
+    window.click("Always save before building");
+    window.click("Save and build");
+    assert_eq!(on_disk(), "new");
+    assert!(window.desk.waiting.is_none() && window.desk.settings.save_before_build);
+
+    // From now on without a question. The tests do not read this file.
+    edit(&mut window, "newer");
+    window.desk.perform(Command::Simulate, &ctx);
+    assert_eq!(on_disk(), "new");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while window.desk.workbench.live.is_building() {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        window.frame(vec![]);
+    }
+    window.desk.perform(Command::BuildAndRun, &ctx);
+    assert_eq!(on_disk(), "newer");
+    assert!(window.desk.waiting.is_none());
 }
 
 /// Each tool is listed with its guide, which goes through what is missing.
@@ -1373,11 +1429,17 @@ fn without_modes_letters_are_letters() {
 
 // ---------------------------------------------------------------- the parts
 
+/// All windows share the libraries: a test that finds parts must not find those
+/// that another imports. They take turns.
+static LIBRARIES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A window on the catalogue beside the schematic, with the libraries read;
 /// `None` where KiCad's are not installed.
 fn catalogue() -> Option<Window> {
     cw_kicad::installed::symbol("Timer:NE555P").ok()?;
+    let turn = LIBRARIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut window = Window::open();
+    window.turn = Some(turn);
     window.desk.perform(Command::Show(View::Parts), &window.ctx.clone());
     window.settle();
     Some(window)

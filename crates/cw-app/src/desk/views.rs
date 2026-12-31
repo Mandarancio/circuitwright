@@ -303,9 +303,8 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             } else if !workbench.recipes.is_empty() {
                 let folders: Vec<String> = workbench.recipes.iter().map(|recipe| recipe.source.display().to_string()).collect();
                 let hint = format!("Builds the firmware with CMake, by the CMakeLists.txt in {}. What runs takes up the new program", folders.join(" and "));
-                if ui.button("Build").on_hover_text(hint).clicked() {
-                    let recipes = workbench.recipes.clone();
-                    workbench.live.build(ui.ctx(), recipes);
+                if ui.button("Build").on_hover_text(context.keys.hint(ui.ctx(), &hint, Command::BuildFirmware)).clicked() {
+                    context.commands.push(Command::BuildFirmware);
                 }
             }
             if !workbench.chips.is_empty() && workbench.kind == Kind::Mixed {

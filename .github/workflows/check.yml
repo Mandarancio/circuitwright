@@ -41,16 +41,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Install KiCad 10, ngspice and poppler
+      - name: Install KiCad 10, ngspice, poppler and Verilator
         run: |
           sudo add-apt-repository --yes ppa:kicad/kicad-10.0-releases
           sudo apt-get update
-          sudo apt-get install --yes --install-recommends kicad ngspice poppler-utils
+          sudo apt-get install --yes --install-recommends kicad ngspice poppler-utils verilator
       - name: Make sure that they are there
         run: |
           kicad-cli version | tee /dev/stderr | grep -q '^10\.'
           test -d /usr/share/kicad/footprints/Resistor_SMD.pretty
-          command -v ngspice pdftotext pdftoppm
+          command -v ngspice pdftotext pdftoppm verilator
       # Which KiCad's window does when it first starts.
       - name: Tell KiCad of its libraries
         run: |

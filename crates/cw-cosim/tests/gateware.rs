@@ -48,14 +48,27 @@ fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateware/top.v")
 }
 
+/// Whether Verilator can run ports that go both ways: that of Ubuntu 24.04
+/// cannot.
+fn is_new() -> bool {
+    let known = cw_core::tools::command(cw_core::tools::VERILATOR).args(["--pins-inout-enables", "--version"]).output();
+    known.is_ok_and(|done| done.status.success())
+}
+
 fn board() -> Option<Cosim> {
     if !is_there() {
         return None;
     }
+    let mut ports = ports();
+    if !is_new() {
+        let error = Design::build(&[source()], Some("top"), ports.clone(), &cache()).unwrap_err();
+        assert!(error.contains("`sda` goes both ways"), "{error}");
+        ports.retain(|port| port.name != "sda");
+    }
     let lowered = cw_doc::lower(&cw_lang::parse(BOARD).0).unwrap();
-    let site = Site { reference: "U1".into(), ports: Some(ports()) };
+    let site = Site { reference: "U1".into(), ports: Some(ports.clone()) };
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
-    let design = Design::build(&[source()], Some("top"), ports(), &cache()).unwrap();
+    let design = Design::build(&[source()], Some("top"), ports, &cache()).unwrap();
     Some(Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Design(design) }], true).unwrap())
 }
 
@@ -84,9 +97,11 @@ fn a_design_runs_by_its_own_clock() {
     // The first edge of the clock counts, half a period in; the light is on after 8.
     assert!((led[1].0 - 7.5 / 12e6).abs() < 2e-12, "{:?}", led[1]);
     // The wire is pulled down, and up again by the resistor.
-    let sda = edges(&cosim, "sda");
-    assert!(sda[0].1 && !sda[1].1 && sda[2].1, "{sda:?}");
-    assert!((sda[1].0 - 127.5 / 12e6).abs() < 2e-12, "{:?}", sda[1]);
+    if is_new() {
+        let sda = edges(&cosim, "sda");
+        assert!(sda[0].1 && !sda[1].1 && sda[2].1, "{sda:?}");
+        assert!((sda[1].0 - 127.5 / 12e6).abs() < 2e-12, "{:?}", sda[1]);
+    }
     // One bit of four.
     assert!((edges(&cosim, "bit")[1].0 - 31.5 / 12e6).abs() < 2e-12);
     let said: Vec<u8> = cosim.said().into_iter().flat_map(|said| said.bytes).collect();

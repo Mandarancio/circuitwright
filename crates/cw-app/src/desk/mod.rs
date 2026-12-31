@@ -162,6 +162,8 @@ pub struct Desk {
     new_file: Option<String>,
     /// What the user is being asked about unsaved changes for.
     asking: Option<Leaving>,
+    /// What waits for an answer about the unsaved files that it would not see.
+    waiting: Option<Command>,
     /// Whether another project may take this one's place. For the host.
     pub may_leave: bool,
     /// Whether the user asked for the dialog of projects. For the host.
@@ -247,6 +249,7 @@ impl Desk {
             wants_projects: false,
             wants_import: false,
             covered: false,
+            waiting: None,
             may_close: false,
             export: None,
             reading: None,
@@ -284,6 +287,10 @@ impl Desk {
             self.preferences = Some(preferences);
         }
         self.question(ctx);
+        self.question_before_build(ctx);
+        if self.workbench.live.poll() {
+            commands.push(Command::RunLive);
+        }
         for command in commands {
             self.perform(command, ctx);
         }
@@ -445,6 +452,7 @@ impl Desk {
         let dialog = self.palette.is_some()
             || self.preferences.is_some()
             || self.setup.is_some()
+            || self.waiting.is_some()
             || self.helper.is_open()
             || self.workbench.sim.shown.is_some()
             || shelf;
@@ -477,6 +485,12 @@ impl Desk {
 
     /// Does what a menu, a key or the palette asked for.
     pub fn perform(&mut self, command: Command, ctx: &egui::Context) {
+        if !self.waits(command) {
+            self.go(command, ctx);
+        }
+    }
+
+    fn go(&mut self, command: Command, ctx: &egui::Context) {
         let area = self.active();
         let split = |layout: &mut Layout, axis| area.and_then(|id| layout.split(id, axis, 0.5));
         if matches!(command, Command::Palette | Command::OpenFile | Command::SwitchFile) {
@@ -511,6 +525,24 @@ impl Desk {
             Command::RunLive => {
                 self.workbench.run_live();
                 if self.workbench.live.is_on() && !self.shows(View::Live) {
+                    self.layout.reveal(View::Live);
+                }
+            }
+            Command::BuildFirmware | Command::BuildAndRun if self.workbench.live.is_building() => {}
+            // An FPGA's design is built by the run itself.
+            Command::BuildAndRun if self.workbench.recipes.is_empty() => {
+                if !self.workbench.live.is_on() {
+                    self.go(Command::RunLive, ctx);
+                }
+            }
+            Command::BuildFirmware if self.workbench.recipes.is_empty() => {
+                self.workbench.message =
+                    Some("No firmware to build: the code names none that has a CMakeLists.txt beside it".into());
+            }
+            Command::BuildFirmware | Command::BuildAndRun => {
+                let recipes = self.workbench.recipes.clone();
+                self.workbench.live.build(ctx, recipes, command == Command::BuildAndRun);
+                if !self.shows(View::Live) {
                     self.layout.reveal(View::Live);
                 }
             }
@@ -1496,6 +1528,94 @@ impl Desk {
     }
 
     /// The question before unsaved changes are dropped.
+    /// The unsaved files that a command would not see, for it takes them from
+    /// the disk.
+    fn unseen(&self, command: Command) -> Vec<PathBuf> {
+        let workbench = &self.workbench;
+        match command {
+            Command::RunLive if workbench.live.is_on() => Vec::new(),
+            Command::Simulate | Command::RunLive => workbench.unsaved_designs(),
+            Command::BuildFirmware => workbench.unsaved_sources(),
+            Command::BuildAndRun => {
+                let mut all = workbench.unsaved_sources();
+                let designs = workbench.unsaved_designs();
+                all.extend(designs.into_iter().filter(|path| !workbench.recipes.iter().any(|recipe| path.starts_with(&recipe.source))));
+                all
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether a command has to wait for an answer about unsaved files. Saves
+    /// them when the user has said so for good.
+    fn waits(&mut self, command: Command) -> bool {
+        let unseen = self.unseen(command);
+        if unseen.is_empty() {
+            return false;
+        }
+        if self.settings.save_before_build {
+            return !self.saved(&unseen);
+        }
+        self.waiting = Some(command);
+        true
+    }
+
+    fn saved(&mut self, files: &[PathBuf]) -> bool {
+        let saved = self.workbench.save_files(files);
+        if let Err(error) = &saved {
+            self.workbench.message = Some(format!("cannot save: {error}"));
+        }
+        saved.is_ok()
+    }
+
+    /// Asks about the unsaved files that a build or a run would not see.
+    fn question_before_build(&mut self, ctx: &egui::Context) {
+        let Some(command) = self.waiting else { return };
+        let files = self.unseen(command);
+        let (save, old) = match command {
+            Command::Simulate => ("Save and test", "Test the saved version"),
+            Command::RunLive => ("Save and run", "Run the saved version"),
+            _ => ("Save and build", "Build the saved version"),
+        };
+        let mut go = files.is_empty();
+        let modal = egui::Modal::new(Id::new("unsaved sources")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.heading("Save before this?");
+            ui.add_space(4.0);
+            ui.label("It reads these files from the disk, where your changes are not yet:");
+            ui.add_space(4.0);
+            for path in &files {
+                ui.strong(file_name(path)).on_hover_text(path.display().to_string());
+            }
+            ui.add_space(8.0);
+            ui.checkbox(&mut self.settings.save_before_build, "Always save before building")
+                .on_hover_text("Also before a run or the tests. Settings, General has it too");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let enter = ui.input(|input| input.key_pressed(EguiKey::Enter));
+                let button = egui::Button::new(RichText::new(save).color(Color32::WHITE)).fill(theme::ACCENT.gamma_multiply(0.8));
+                if ui.add(button).clicked() || enter {
+                    go = self.saved(&files);
+                    self.waiting = None;
+                }
+                if ui.button(old).clicked() {
+                    go = true;
+                    self.waiting = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.waiting = None;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.waiting = None;
+        }
+        if go {
+            self.waiting = None;
+            self.go(command, ctx);
+        }
+    }
+
     fn question(&mut self, ctx: &egui::Context) {
         let Some(leaving) = self.asking else { return };
         let (save, discard) = match leaving {

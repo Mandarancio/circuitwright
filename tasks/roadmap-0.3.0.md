@@ -3,6 +3,20 @@
 Goes on from `roadmap-0.2.0.md`, with what was left out there so that 0.2.0 gets out. R16 and R17 of that are still open and
 come first in a release.
 
+## First: fixes
+
+- [x] FPGA simulation with Verilator 5.020, which Ubuntu 24.04 has: it does without `--pins-inout-enables`, and only a design with an
+  `inout` port on the board needs a newer one, which is told
+- [x] Verilator in the tests on GitHub, so that those of FPGAs no longer skip
+- [x] When a curve crosses a threshold is worked out between the samples: with ngspice 42 a test read 4.008 ms, not 3.9 ms (`69671ce`)
+- [x] Build uses the old file when there are unsaved edits, without a warning (the dialog for it is in R28)
+
+## Kept in the roadmap of 0.2.0
+
+- Models of sensors and chips over I2C and SPI: R16
+- ADC inputs, with ngspice and firmware running together: R17
+- The rule `fpga-bank`: R18; the USB console of the RP2350: R15
+
 ## R19: FPGA designs run
 
 - [x] Verilog and SystemVerilog by Verilator, in a process of their own
@@ -19,7 +33,7 @@ come first in a release.
 
 - [ ] nextpnr for the iCE40 and the ECP5, from the block `fpga` and our file of pins
 - [ ] The rule `fpga-timing`: the clock reached against the clock asked for; "no timing check for this FPGA" for others
-- [ ] The rules `fpga-clock` and `fpga-bank`
+- [ ] The rule `fpga-clock`
 
 ## R21: tools
 
@@ -28,6 +42,14 @@ come first in a release.
 - [x] Firmware is built from the Live view and by `program build`
 - [x] `tools` on the command line and for assistants
 - [ ] A guide to the assistant's model, like the others
+- [ ] The guides as a full wizard: they install after one confirmation, set the paths, then check each tool
+- [ ] The wizard fetches the Pico SDK, for which no package manager has an entry
+- [ ] It ends with a real trial: build and run the lamp's firmware, and a small FPGA design
+- [ ] It is offered on the first start, and wherever a missing tool stops something. The Live view does so already
+- [ ] The language servers of R27 in it
+- [ ] The steps for Verilator, the Arm toolchain and the Pico SDK on the installation page, which only lists them now
+- [ ] Tutorial: firmware on the board, from an empty project to a passing test (also the guide that the release of 0.2.0 asks for)
+- [ ] Tutorial: an FPGA design on the board
 
 ## R22: AVR
 
@@ -43,3 +65,44 @@ come first in a release.
 
 - [ ] Lights glow there while the design runs live
 - [ ] A click presses a button
+
+## R25: debugging firmware
+
+GDB on the simulated board.
+
+- [ ] Breakpoints, step, registers, memory and variables, by a local GDB port
+- [ ] The whole board pauses when the firmware stops
+- [ ] Both cores as GDB threads
+- [ ] A ready launch file for VS Code, and a guide
+- [ ] Later: stop on an event of the circuit, such as a net going high
+
+## R26: several chips on one board
+
+- [x] Two microcontrollers, or a microcontroller and an FPGA, run together and act on each other's pins
+- [ ] Serial (UART) between chips: the bytes do not reach the wire yet, so the other chip hears nothing
+- [ ] SPI and I2C between chips, a microcontroller that talks to an FPGA included
+- [ ] The Live view and the console clearly apart by chip, with start, stop and reset for each
+- [ ] Tests of the talk between chips, such as the bytes on a bus (with the `bus` checks of R16)
+- [ ] Each chip on a processor core of its own, if two busy chips prove too slow
+- [ ] An example with a microcontroller and an FPGA, with both sources and a test of both
+
+## R27: languages in the editor
+
+- [ ] Tree-sitter colours for C, C++, Rust, Verilog, VHDL, CMake and TOML, in place of today's Rust colours for all
+- [ ] A Tree-sitter grammar for `.ecl`, which other editors can use too
+- [ ] Language servers for completion, live errors, go to definition and rename
+  - [ ] The usual ones: clangd for C and C++, rust-analyzer for Rust, and one each for Verilog and VHDL
+  - [ ] clangd gets the `compile_commands.json` of the build
+- [ ] A page of the settings for languages: server, arguments, file types and formatter, with usual ones that work and a way to add a language
+
+## R28: building programs
+
+- [x] Unsaved edits before a build
+  - [x] A dialog that names the unsaved files: "Save and build" (the usual one), "Build the saved version" or "Cancel"
+  - [x] A checkbox "Always save before building", which can be changed later in the settings
+  - [x] The same before a live run or the tests, where they use the saved files
+  - [x] A key for "build and run"
+- [ ] Errors of the compiler in the Problems view, with a click to the line
+- [ ] Settings for the environment of a build: compiler, path of the SDK and command, for each project or chip
+- [ ] Firmware in Rust, built with Cargo
+- [ ] Ask before running a build or a server's command that comes with someone else's project

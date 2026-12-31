@@ -12,6 +12,9 @@ use cw_core::tools;
 use crate::engine::{Condition, Engine, Pins, Time};
 
 const HARNESS: &str = include_str!("design.cpp");
+/// Has Verilator say of a port that goes both ways whether the design drives
+/// it. That of Ubuntu 24.04, 5.020, does not know it.
+const INOUTS: &str = "--pins-inout-enables";
 /// The most ports, for they are the bits of one number.
 pub const PORTS: usize = 64;
 
@@ -42,6 +45,8 @@ enum Way {
     In,
     Out,
     Both,
+    /// Both, by a Verilator that does not tell which: before `INOUTS`.
+    Unknown,
 }
 
 /// What a design may not have: it runs as a program on this computer, and
@@ -89,7 +94,7 @@ fn call(command: &mut Command) -> Result<String, String> {
 fn ports_of(header: &str) -> Vec<(String, Way, u32)> {
     let mut ports: Vec<(String, Way, u32)> = Vec::new();
     for line in header.lines().map(str::trim) {
-        let way = if line.starts_with("VL_IN") { Way::In } else if line.starts_with("VL_OUT") { Way::Out } else { continue };
+        let way = if line.starts_with("VL_INOUT") { Way::Unknown } else if line.starts_with("VL_IN") { Way::In } else if line.starts_with("VL_OUT") { Way::Out } else { continue };
         let Some(inner) = line.split_once('(').and_then(|(_, rest)| rest.split_once(')')) else { continue };
         let mut words = inner.0.split(',').map(str::trim);
         let (Some(name), Some(high), Some(low)) = (words.next(), words.next(), words.next()) else { continue };
@@ -117,6 +122,9 @@ fn harness(ports: &[Port], known: &[(String, Way, u32)]) -> Result<String, Strin
             let names: Vec<&str> = known.iter().map(|known| known.0.as_str()).collect();
             return Err(format!("the design has no port `{name}`; it has {}", names.join(", ")));
         };
+        if *way == Way::Unknown {
+            return Err(format!("`{name}` goes both ways, which this version of Verilator cannot run: a newer one can, see Settings, Tools"));
+        }
         let bit = match bit {
             Some(bit) if bit < *width => bit,
             Some(bit) => return Err(format!("`{name}` has no bit {bit}, only {width}")),
@@ -128,7 +136,7 @@ fn harness(ports: &[Port], known: &[(String, Way, u32)]) -> Result<String, Strin
             _ = writeln!(set, "        case {index}: put(top->{name}, {bit}, to); break;");
         }
         _ = match way {
-            Way::In => Ok(()),
+            Way::In | Way::Unknown => Ok(()),
             Way::Out => writeln!(look, "    driven |= 1ULL << {index}; high |= bit(top->{name}, {bit}) << {index};"),
             Way::Both => writeln!(
                 look,
@@ -184,11 +192,15 @@ impl Design {
             return Err(format!("the design has `{word}`, which could change this computer: that does not run here"));
         }
         std::fs::write(scratch.0.join("design.sv"), read).map_err(made)?;
-        let mut options = vec!["--cc", "--exe", "--no-timing", "--pins-inout-enables", "-Wno-fatal", "--prefix", "Vdesign", "-Mdir", "made", "design.sv", "harness.cpp"];
+        let mut options = vec!["--cc", "--exe", "--no-timing", "-Wno-fatal", "--prefix", "Vdesign", "-Mdir", "made", "design.sv", "harness.cpp"];
         if let Some(top) = top {
             options.extend(["--top-module", top]);
         }
-        call(verilator().args(&options))?;
+        // An older one runs all designs but those with ports that go both ways.
+        match call(verilator().arg(INOUTS).args(&options)) {
+            Err(why) if why.contains(INOUTS) => call(verilator().args(&options))?,
+            done => done?,
+        };
         let made_in = scratch.0.join("made");
         let header = std::fs::read_to_string(made_in.join("Vdesign.h")).map_err(made)?;
         let harness = harness(&ports, &ports_of(&header))?;
@@ -354,6 +366,9 @@ mod tests {
         let ports = ports_of(header);
         assert_eq!(ports, [("clk".into(), Way::In, 1), ("wide".into(), Way::Out, 96), ("sda".into(), Way::Both, 1)]);
         let port = |name: &str| [Port { name: name.into(), ..Port::default() }];
+        let older = ports_of("    VL_INOUT8(&sda,0,0);\n    VL_IN8(&clk,0,0);\n");
+        assert!(harness(&port("clk"), &older).is_ok(), "one that is not on the board does no harm");
+        assert!(harness(&port("sda"), &older).unwrap_err().contains("both ways"));
         assert!(harness(&port("wide"), &ports).unwrap_err().contains("has 96 bits"));
         assert!(harness(&port("wide[96]"), &ports).unwrap_err().contains("no bit 96"));
         assert!(harness(&port("key"), &ports).unwrap_err().contains("no port `key`; it has clk, wide, sda"));

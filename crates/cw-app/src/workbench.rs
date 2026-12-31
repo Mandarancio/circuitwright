@@ -195,6 +195,8 @@ pub struct Workbench {
     pub wants_setup: Option<&'static str>,
     /// How the firmware is built, where its source is beside it.
     pub recipes: Vec<cw_build::toolchain::Recipe>,
+    /// The folders with the designs of FPGAs.
+    designs: Vec<PathBuf>,
     /// The impedances that the code asks for.
     pub impedances: Vec<cw_doc::Impedance>,
     /// The circuits in use, to put on the board as a whole.
@@ -261,6 +263,7 @@ impl Workbench {
             wants_program: None,
             wants_setup: None,
             recipes: Vec::new(),
+            designs: Vec::new(),
             paths: BTreeMap::new(),
             blocks: Vec::new(),
             impedances: Vec::new(),
@@ -481,6 +484,8 @@ impl Workbench {
         self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &lowered.library)));
         self.chips = cw_build::program::chips(&lowered);
         self.recipes = lowered.firmware.iter().filter_map(|program| cw_build::toolchain::recipe(&program.file)).collect();
+        let sources = lowered.fpgas.iter().flat_map(|fpga| &fpga.sources);
+        self.designs = sources.filter_map(|(file, _)| Some(file.parent()?.to_path_buf())).collect();
         self.kind = cw_build::program::kind(&lowered);
         self.schematic = Some(lowered.schematic);
         self.library = lowered.library;
@@ -766,6 +771,39 @@ impl Workbench {
             write_file(&path, &self.buffer)?;
             self.saved = self.buffer.clone();
             self.rewatch(&path);
+        }
+        Ok(())
+    }
+
+    /// The unsaved files that a build of the firmware reads from the disk:
+    /// those in its folders. The circuit is taken as it is in the editor.
+    pub fn unsaved_sources(&self) -> Vec<PathBuf> {
+        self.unsaved_in(self.recipes.iter().map(|recipe| recipe.source.clone()).collect())
+    }
+
+    /// The unsaved files that a run of the FPGAs' designs reads from the disk.
+    pub fn unsaved_designs(&self) -> Vec<PathBuf> {
+        let is_verilog = |path: &PathBuf| ["v", "sv", "vh", "svh"].iter().any(|kind| has_extension(path, kind));
+        self.unsaved_in(self.designs.clone()).into_iter().filter(is_verilog).collect()
+    }
+
+    fn unsaved_in(&self, folders: Vec<PathBuf>) -> Vec<PathBuf> {
+        let whole = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let folders: Vec<PathBuf> = folders.iter().map(|folder| whole(folder)).collect();
+        let mut unsaved = self.unsaved();
+        unsaved.retain(|path| !has_extension(path, "ecl") && folders.iter().any(|folder| whole(path).starts_with(folder)));
+        unsaved
+    }
+
+    /// Saves these files, and leaves others unsaved.
+    pub fn save_files(&mut self, files: &[PathBuf]) -> std::io::Result<()> {
+        for path in files {
+            if self.open_file.as_ref() == Some(path) {
+                self.save()?;
+            } else if let Some(draft) = self.drafts.get(path) {
+                write_file(path, &draft.buffer)?;
+                self.drafts.remove(path);
+            }
         }
         Ok(())
     }

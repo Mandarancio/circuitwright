@@ -432,6 +432,9 @@ fn general(ui: &mut Ui, settings: &mut Settings) -> bool {
         ui.checkbox(&mut settings.follow, "Move to the part picked");
         ui.add_enabled(settings.follow, egui::Checkbox::new(&mut settings.follow_zoom, "Zoom as well"));
     });
+    row(ui, "Unsaved files", "Firmware and designs of FPGAs are built from the disk. If not, you are asked each time", &mut |ui| {
+        ui.checkbox(&mut settings.save_before_build, "Always save before building");
+    });
     row(ui, "Temperature around the board", "Where the thermal estimate starts from", &mut |ui| {
         let range = -55.0..=150.0;
         ui.add(egui::DragValue::new(&mut settings.ambient_c).range(range).suffix(" °C").speed(0.5));
