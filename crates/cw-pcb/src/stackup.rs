@@ -200,7 +200,7 @@ impl Sheet {
         let thickness: f64 = sheets.iter().map(|sheet| sheet.thickness).sum();
         let slowed: f64 = sheets.iter().map(|sheet| sheet.thickness / sheet.er).sum();
         let core = !sheets.is_empty() && sheets.iter().all(|sheet| sheet.core);
-        (thickness > 0.0).then(|| Self { core, thickness, er: thickness / slowed })
+        (thickness > 0.0).then_some(Self { core, thickness, er: thickness / slowed })
     }
 }
 

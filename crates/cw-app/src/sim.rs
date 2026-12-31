@@ -173,7 +173,7 @@ fn chart(
         let part = step as f32 / 4.0;
         let y = egui::lerp(rect.bottom()..=rect.top(), part);
         let x = egui::lerp(rect.left()..=rect.right(), part);
-        let line = egui::Stroke::new(1.0, theme::GRID);
+        let line = egui::Stroke::new(1.0_f32, theme::GRID);
         painter.hline(rect.x_range(), y, line);
         painter.vline(x, rect.y_range(), line);
         let value = low + (high - low) * f64::from(part);
@@ -195,7 +195,7 @@ fn chart(
             egui::lerp(rect.bottom()..=rect.top(), ((y - low) / (high - low)) as f32),
         )
     });
-    let line = egui::Shape::line(points.collect(), egui::Stroke::new(1.6, colour));
+    let line = egui::Shape::line(points.collect(), egui::Stroke::new(1.6_f32, colour));
     painter.with_clip_rect(rect).add(line);
 
     let under_pointer = response
@@ -209,7 +209,7 @@ fn chart(
     }
     if let Some(part) = under_pointer.or(*pinned) {
         let x = egui::lerp(rect.left()..=rect.right(), part as f32);
-        painter.vline(x, rect.y_range(), egui::Stroke::new(1.0, theme::TEXT));
+        painter.vline(x, rect.y_range(), egui::Stroke::new(1.0_f32, theme::TEXT));
         let at = scale.value(part);
         let value = interp(&series.x, &series.y, at);
         let y = egui::lerp(rect.bottom()..=rect.top(), ((value - low) / (high - low)) as f32);

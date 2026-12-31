@@ -51,7 +51,12 @@ jobs:
           kicad-cli version | tee /dev/stderr | grep -q '^10\.'
           test -d /usr/share/kicad/footprints/Resistor_SMD.pretty
           command -v ngspice pdftotext pdftoppm
-      - run: cargo test ${{ matrix.packages }}
+      # Which KiCad's window does when it first starts.
+      - name: Tell KiCad of its libraries
+        run: |
+          mkdir -p ~/.config/kicad/10.0
+          cp /usr/share/kicad/template/{sym,fp}-lib-table ~/.config/kicad/10.0/
+      - run: cargo test --no-fail-fast ${{ matrix.packages }}
 
   # What someone meets who has only the program.
   without-kicad:

@@ -132,14 +132,14 @@ pub fn draw(
         if picked {
             let mark = body.expand(5.0);
             painter.rect_filled(mark, 4.0, theme::PICKED.gamma_multiply(0.12));
-            let edge = egui::Stroke::new(1.5, theme::PICKED);
+            let edge = egui::Stroke::new(1.5_f32, theme::PICKED);
             painter.rect_stroke(mark, 4.0, edge, egui::StrokeKind::Middle);
         }
     }
 
     // Between the pieces of the net clicked, which only its name joins.
     for (from, to) in scene.lit.ties(scene.schematic) {
-        let line = egui::Stroke::new(1.5, theme::PICKED.gamma_multiply(0.8));
+        let line = egui::Stroke::new(1.5_f32, theme::PICKED.gamma_multiply(0.8));
         if let Some(ends) = within(rect, at_point(from), at_point(to)) {
             painter.extend(egui::Shape::dashed_line(&ends, line, 7.0, 5.0));
         }

@@ -587,7 +587,7 @@ impl Drawn {
 fn points(text: &str) -> Vec<[f64; 2]> {
     let numbers: Vec<f64> =
         text.split([' ', ',']).filter(|v| !v.is_empty()).filter_map(|v| v.parse().ok()).collect();
-    numbers.chunks_exact(2).map(|pair| [pair[0], pair[1]]).collect()
+    numbers.as_chunks::<2>().0.to_vec()
 }
 
 /// The commands and the numbers of a path: `M10-5h.5` too.

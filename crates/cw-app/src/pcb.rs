@@ -142,7 +142,7 @@ pub fn draw(
         }
         painter.add(mesh);
         let rim = edge.iter().map(|corner| at(*corner)).collect();
-        painter.add(PathShape::closed_line(rim, egui::Stroke::new(1.0, SILK.gamma_multiply(0.5))));
+        painter.add(PathShape::closed_line(rim, egui::Stroke::new(1.0_f32, SILK.gamma_multiply(0.5))));
     }
 
     let part_at = |pointer: egui::Pos2| {
@@ -188,7 +188,7 @@ pub fn draw(
                 mesh.add_triangle(first, first + 2, first + 3);
             }
             painter.add(mesh);
-            let stroke = egui::Stroke::new(1.0, order(side).gamma_multiply(0.6));
+            let stroke = egui::Stroke::new(1.0_f32, order(side).gamma_multiply(0.6));
             if zone.fill.is_empty() {
                 // There is no copper yet, but this is where it goes.
                 let points = zone.polygon.iter().map(|corner| at(*corner)).collect();
@@ -216,10 +216,10 @@ pub fn draw(
 
     for area in &board.keepouts {
         let ink = theme::WARN.gamma_multiply(if area.on(layer) { 0.7 } else { 0.25 });
-        let stroke = egui::Stroke::new(1.0, ink);
+        let stroke = egui::Stroke::new(1.0_f32, ink);
         let step = f64::from(9.0 / mm(1.0).max(1e-3)).max(0.8);
         for [a, b] in hatch(&area.polygon, step) {
-            painter.line_segment([at(a), at(b)], egui::Stroke::new(1.0, ink.gamma_multiply(0.5)));
+            painter.line_segment([at(a), at(b)], egui::Stroke::new(1.0_f32, ink.gamma_multiply(0.5)));
         }
         painter.add(PathShape::closed_line(area.polygon.iter().map(|corner| at(*corner)).collect(), stroke));
     }
@@ -229,7 +229,7 @@ pub fn draw(
         let ink = theme::ACCENT.gamma_multiply(if area.on(layer) { 0.8 } else { 0.3 });
         let corners: Vec<egui::Pos2> = area.polygon.iter().map(|corner| at(*corner)).collect();
         let closed: Vec<egui::Pos2> = corners.iter().chain(corners.first()).copied().collect();
-        painter.extend(egui::Shape::dashed_line(&closed, egui::Stroke::new(1.0, ink), 6.0, 4.0));
+        painter.extend(egui::Shape::dashed_line(&closed, egui::Stroke::new(1.0_f32, ink), 6.0, 4.0));
         if let Some(first) = corners.iter().min_by(|a, b| (a.y + a.x).total_cmp(&(b.y + b.x))) {
             let font = egui::FontId::proportional(11.0);
             painter.text(*first + egui::vec2(3.0, 2.0), egui::Align2::LEFT_TOP, &area.name, font, ink);
@@ -254,9 +254,9 @@ pub fn draw(
         }
         let picked = scene.lit.parts.contains(&footprint.reference);
         let edge = if picked {
-            egui::Stroke::new(2.0, theme::PICKED)
+            egui::Stroke::new(2.0_f32, theme::PICKED)
         } else {
-            egui::Stroke::new(1.0, SILK.gamma_multiply(if near { 0.6 } else { 0.25 }))
+            egui::Stroke::new(1.0_f32, SILK.gamma_multiply(if near { 0.6 } else { 0.25 }))
         };
         let outline = body.expand(mm(0.3).max(2.0));
         painter.rect_stroke(outline, 1.0, edge, egui::StrokeKind::Outside);
@@ -297,7 +297,7 @@ pub fn draw(
         letter(&painter, at(text.at), mm(text.size), text, ink);
     }
     for rat in scene.rats {
-        painter.line_segment([at(rat.a), at(rat.b)], egui::Stroke::new(1.0, RATS));
+        painter.line_segment([at(rat.a), at(rat.b)], egui::Stroke::new(1.0_f32, RATS));
     }
     // Where the mouse is, as `place` and `track` have it.
     if let Some(pointer) = response.hover_pos() {
@@ -350,7 +350,7 @@ fn hatch(polygon: &[[f64; 2]], step: f64) -> Vec<[[f64; 2]; 2]> {
             }
         }
         met.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        lines.extend(met.chunks_exact(2).map(|two| [two[0], two[1]]));
+        lines.extend(met.as_chunks::<2>().0);
     }
     lines
 }

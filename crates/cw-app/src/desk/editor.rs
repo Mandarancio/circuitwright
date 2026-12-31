@@ -184,7 +184,7 @@ pub fn show(
             let wide = if next.top() == here.top() { next.left() - here.left() } else { 0.0 };
             let wide = if wide > 1.0 { wide } else { here.height() * 0.45 };
             let rect = Rect::from_min_size(here.min, vec2(wide, here.height()));
-            let edge = Stroke::new(1.0, theme::ACCENT);
+            let edge = Stroke::new(1.0_f32, theme::ACCENT);
             marks.push(match output.response.has_focus() {
                 true => Shape::rect_filled(rect, 1.0, theme::ACCENT.gamma_multiply(0.75)),
                 false => Shape::rect_stroke(rect, 1.0, edge, egui::StrokeKind::Inside),
@@ -307,7 +307,7 @@ fn wave(painter: &egui::Painter, over: Rect, colour: Color32) {
         let drop = if i % 2 == 0 { 0.0 } else { 2.0 };
         over.left_bottom() + vec2(i as f32 * 3.0, drop - 1.0)
     });
-    painter.add(Shape::line(points.collect(), Stroke::new(1.2, colour)));
+    painter.add(Shape::line(points.collect(), Stroke::new(1.2_f32, colour)));
 }
 
 /// The character a byte offset is at; the end for one past it.

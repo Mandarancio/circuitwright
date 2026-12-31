@@ -92,7 +92,7 @@ fn a_scene_renders_to_a_png() {
         image.pixels.len(),
         (image.width * image.height * 4) as usize
     );
-    let colors: HashSet<&[u8]> = image.pixels.chunks_exact(4).collect();
+    let colors: HashSet<&[u8; 4]> = image.pixels.as_chunks::<4>().0.iter().collect();
     assert!(colors.len() > 2, "a blank image: {colors:?}");
 }
 

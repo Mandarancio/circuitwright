@@ -1121,7 +1121,7 @@ impl Desk {
             views::body(&mut inner, view, state, &mut context);
         }
         if active {
-            let edge = Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.7));
+            let edge = Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.7));
             ui.painter().rect_stroke(rect, 5.0, edge, StrokeKind::Inside);
         }
         self.corners(ui, id, rect);
@@ -1146,7 +1146,7 @@ impl Desk {
         ui.painter().galley(at, name, colour);
         let tip = pos2(rect.right() - 8.0, middle);
         let arrow = [vec2(-3.0, -1.5), vec2(0.0, 1.5), vec2(3.0, -1.5)].map(|by| tip + by);
-        let stroke = Stroke::new(1.2, theme::FAINT);
+        let stroke = Stroke::new(1.2_f32, theme::FAINT);
         ui.painter().add(egui::Shape::line(arrow.to_vec(), stroke));
         let response = response.on_hover_text("Choose what this area shows");
         Popup::menu(&response).show(|ui| {
@@ -1282,7 +1282,7 @@ impl Desk {
                 Id::new("drop"),
             ));
             painter.rect_filled(zone, 5.0, theme::ACCENT.gamma_multiply(0.28));
-            painter.rect_stroke(zone, 5.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+            painter.rect_stroke(zone, 5.0, Stroke::new(2.0_f32, theme::ACCENT), StrokeKind::Inside);
             let font = FontId::proportional(16.0);
             painter.text(zone.center(), Align2::CENTER_CENTER, what, font, Color32::WHITE);
         }

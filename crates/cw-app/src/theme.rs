@@ -129,11 +129,11 @@ pub fn apply(ctx: &egui::Context) {
     visuals.window_fill = HEADER;
     visuals.extreme_bg_color = CANVAS;
     visuals.faint_bg_color = Color32::from_rgb(39, 41, 46);
-    visuals.window_stroke = Stroke::new(1.0, Color32::from_rgb(66, 70, 78));
+    visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(66, 70, 78));
     visuals.window_corner_radius = CornerRadius::same(6);
     visuals.menu_corner_radius = CornerRadius::same(6);
     visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
-    visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.hyperlink_color = ACCENT;
     visuals.warn_fg_color = WARN;
     visuals.error_fg_color = BAD;
@@ -147,12 +147,12 @@ pub fn apply(ctx: &egui::Context) {
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.fg_stroke = Stroke::new(1.0, text);
+        state.fg_stroke = Stroke::new(1.0_f32, text);
         state.bg_stroke = Stroke::NONE;
         state.corner_radius = CornerRadius::same(4);
         state.expansion = 0.0;
     }
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(54, 57, 64));
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(54, 57, 64));
 
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {

@@ -1507,7 +1507,7 @@ impl BoardEdit {
         let painter = ui.painter().with_clip_rect(rect);
         let at = |point: Point| nav.to_screen(rect, point);
         let mm = |v: f64| (v * f64::from(nav.scale())) as f32;
-        let mark = Stroke::new(1.5, theme::PICKED);
+        let mark = Stroke::new(1.5_f32, theme::PICKED);
         let line = |points: &[Point], stroke: Stroke| {
             painter.add(egui::Shape::line(points.iter().map(|point| at(*point)).collect(), stroke));
         };

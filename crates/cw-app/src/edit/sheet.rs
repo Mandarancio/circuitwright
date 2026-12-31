@@ -398,7 +398,7 @@ impl SheetEdit {
     fn paint(&self, ui: &Ui, rect: Rect, nav: &Nav, workbench: &Workbench, shown: Shown, pointer: Point, margin: f64) {
         let painter = ui.painter().with_clip_rect(rect);
         let at = |point: Point| nav.to_screen(rect, [point.x.0, point.y.0]);
-        let mark = Stroke::new(1.5, theme::PICKED);
+        let mark = Stroke::new(1.5_f32, theme::PICKED);
         if let Some((part, by)) = &self.drag
             && let Some((schematic, drawing)) = shown.drawn(workbench)
             && let Some(symbol) = symbol(schematic, part)

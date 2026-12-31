@@ -306,7 +306,7 @@ fn draw(ui: &mut Ui, block: &Block, quote: bool, highlighter: &Highlighter) {
         Block::Code(language, text) => code(ui, text, language, highlighter),
         Block::Rule => {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), egui::Sense::hover());
-            ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, theme::GRID));
+            ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, theme::GRID));
         }
         Block::Table(rows) => {
             egui::ScrollArea::horizontal().show(ui, |ui| {
@@ -353,7 +353,7 @@ fn line(ui: &mut Ui, spans: &[Span], size: f32, colour: Color32) {
                 false => FontId::proportional(size),
             };
             let filled = span.code && !only_bold;
-            let struck = Stroke::new(if span.struck { 1.0 } else { 0.0 }, colour);
+            let struck = Stroke::new(if span.struck { 1.0 } else { 0.0_f32 }, colour);
             let format = TextFormat {
                 font_id,
                 color: colour,

@@ -260,7 +260,7 @@ pub fn object(text: &Text, at: usize, name: char, all: bool) -> Option<(usize, u
             let (start, end) = (line_start(text, at), line_end(text, at));
             let marks: Vec<usize> = (start..end).filter(|i| text[*i] == name).collect();
             // The quotes around, or else the next ones.
-            let pair = marks.chunks_exact(2).find(|pair| at <= pair[1])?;
+            let pair = marks.as_chunks::<2>().0.iter().find(|pair| at <= pair[1])?;
             Some(if all { (pair[0], pair[1] + 1) } else { (pair[0] + 1, pair[1]) })
         }
         'p' => {

@@ -252,7 +252,7 @@ impl Catalogue {
             "Basic parts" => 2,
             _ => 3,
         };
-        groups.sort_by(|a, b| (first(a), a.name.to_lowercase()).cmp(&(first(b), b.name.to_lowercase())));
+        groups.sort_by_key(|group| (first(group), group.name.to_lowercase()));
         groups
     }
 

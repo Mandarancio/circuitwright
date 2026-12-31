@@ -480,5 +480,5 @@ pub fn byte_at(galley: &egui::Galley, origin: Pos2, text: &str, at: Pos2) -> Opt
 
 /// Underlines a name that a click leads from.
 pub fn underline(painter: &egui::Painter, rect: Rect) {
-    painter.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, theme::ACCENT));
+    painter.hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0_f32, theme::ACCENT));
 }

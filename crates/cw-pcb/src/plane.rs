@@ -431,8 +431,7 @@ pub fn strips(polygon: &[[f64; 2]]) -> Vec<[[f64; 2]; 4]> {
             side.0[0] + (side.1[0] - side.0[0]) * (y - side.0[1]) / (side.1[1] - side.0[1])
         };
         here.sort_by(|a, b| at(a, middle).total_cmp(&at(b, middle)));
-        for pair in here.chunks_exact(2) {
-            let (left, right) = (&pair[0], &pair[1]);
+        for [left, right] in here.as_chunks::<2>().0 {
             if at(right, middle) - at(left, middle) > 1e-6 {
                 strips.push([
                     [at(left, top), top],

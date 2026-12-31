@@ -393,7 +393,7 @@ impl Unfold<'_, '_> {
                     span,
                 }),
                 BoardItem::Holes(holes) if holes.at.is_some() => {
-                    BoardItem::Holes(ast::Holes { at: holes.at.as_ref().map(&point), span, ..holes.clone() })
+                    BoardItem::Holes(ast::Holes { at: holes.at.as_ref().map(point), span, ..holes.clone() })
                 }
                 BoardItem::Route(_) | BoardItem::Pair(_) | BoardItem::Match(_) => continue,
                 BoardItem::Shape(ast::Shape { span, .. })

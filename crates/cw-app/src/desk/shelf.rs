@@ -1112,7 +1112,7 @@ pub fn dropping(ui: &Ui, areas: &[(crate::layout::AreaId, View, Rect)]) -> Optio
     let painter = ui.ctx().layer_painter(egui::LayerId::new(Order::Foreground, Id::new("dragged part")));
     if let Some(area) = over {
         painter.rect_filled(area.2, 5.0, theme::ACCENT.gamma_multiply(0.18));
-        let edge = egui::Stroke::new(2.0, theme::ACCENT);
+        let edge = egui::Stroke::new(2.0_f32, theme::ACCENT);
         painter.rect_stroke(area.2, 5.0, edge, egui::StrokeKind::Inside);
     }
     ui.ctx().set_cursor_icon(if over.is_some() { CursorIcon::Copy } else { CursorIcon::Grabbing });

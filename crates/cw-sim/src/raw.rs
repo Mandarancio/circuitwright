@@ -81,11 +81,12 @@ fn parse_bytes(bytes: &[u8]) -> Result<Vec<Series>, String> {
 
 /// The values of a binary file, with their imaginary parts.
 fn doubles(data: &[u8], complex: bool) -> Vec<(f64, f64)> {
-    let double = |bytes: &[u8]| f64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+    let values = data.as_chunks::<8>().0.iter().map(|bytes| f64::from_le_bytes(*bytes));
     if complex {
-        data.chunks_exact(16).map(|b| (double(&b[..8]), double(&b[8..]))).collect()
+        let values: Vec<f64> = values.collect();
+        values.as_chunks::<2>().0.iter().map(|[real, imaginary]| (*real, *imaginary)).collect()
     } else {
-        data.chunks_exact(8).map(|b| (double(b), 0.0)).collect()
+        values.map(|value| (value, 0.0)).collect()
     }
 }
 

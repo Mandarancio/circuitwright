@@ -133,7 +133,7 @@ impl Image {
     fn draw(&mut self, mesh: &egui::epaint::Mesh, clip: Rect, atlas: &egui::ColorImage) {
         let scale = PIXELS_PER_POINT;
         let clip = clip * scale;
-        for triangle in mesh.indices.chunks_exact(3) {
+        for triangle in mesh.indices.as_chunks::<3>().0 {
             let corner = |index: u32| {
                 let vertex = mesh.vertices[index as usize];
                 let [r, g, b, a] = vertex.color.to_array();
@@ -310,7 +310,7 @@ mod tests {
         assert_eq!((image.width, image.height), (1200, 800));
         let rgba = image.rgba8();
         assert_eq!(rgba.len(), 1200 * 800 * 4);
-        assert!(rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
+        assert!(rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
         assert!(
             png::Decoder::new(&encode(&image).unwrap()[..])
                 .read_info()
@@ -334,7 +334,7 @@ mod tests {
         // Bright pixels: text, wherever it is drawn.
         let bright = |ys: std::ops::Range<usize>, xs: std::ops::Range<usize>| {
             rows(ys, xs)
-                .chunks_exact(3)
+                .as_chunks::<3>().0.iter()
                 .any(|pixel| pixel.iter().all(|c| *c > 100))
         };
         // The status line at the bottom, its text and its key hints.
@@ -345,8 +345,8 @@ mod tests {
         let sheet: [u8; 3] = crate::view::SHEET.to_array()[..3].try_into().unwrap();
         assert!(
             rows(0..770, 0..1200)
-                .chunks_exact(3)
-                .all(|pixel| pixel == sheet),
+                .as_chunks::<3>().0.iter()
+                .all(|pixel| *pixel == sheet),
             "something drawn on the empty sheet"
         );
         // The status line is at the bottom, so the very first pixel of the

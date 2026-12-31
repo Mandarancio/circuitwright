@@ -173,17 +173,26 @@ fn simulate(
     let vague = result.error.is_none() || !result.ok;
     if nothing && vague {
         let said = result.stderr.lines().chain(result.stdout.lines());
-        let is_error = |line: &str| line.to_lowercase().contains("error");
         let lines: Vec<&str> = said.map(str::trim).filter(|line| !line.is_empty()).collect();
-        let reason = lines.iter().position(|line| is_error(line));
-        result.error = Some(match (reason, result.error.take()) {
-            // What it is about may be in the lines after it.
-            (Some(at), _) => format!("ngspice: {}", lines[at..lines.len().min(at + 4)].join("\n")),
+        result.error = Some(match (reason(&lines), result.error.take()) {
+            (Some(reason), _) => format!("ngspice: {}", reason.join("\n")),
             (None, Some(error)) => error,
             (None, None) => "none of the analyses gave a result".into(),
         });
     }
     (emitted, result, curves)
+}
+
+/// The lines of what ngspice said that tell what is wrong.
+fn reason<'a>(lines: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    let at = lines.iter().position(|line| line.to_lowercase().contains("error"))?;
+    // Up to version 42 or so the first such line may be that it gives up,
+    // and what it is about comes before.
+    if at > 0 && lines[at].contains("fatal error in ngspice") {
+        return Some(&lines[at.saturating_sub(4)..at]);
+    }
+    // Else what it is about may be in the lines after it.
+    Some(&lines[at..lines.len().min(at + 4)])
 }
 
 /// How a net is called to the user: by its name, or, having none, by a pin
@@ -290,6 +299,15 @@ pub fn quantity(value: f64, unit: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reason_is_told_before_or_after_the_error() {
+        let old = ["Original line no.: 4", "Undefined parameter [nothing]", "ERROR: fatal error in ngspice, exit(1)", "Circuit: * t"];
+        assert_eq!(reason(&old).unwrap(), &old[..2]);
+        let new = ["Note: x", "Error in netlist line no. 4", "Undefined parameter [nothing]"];
+        assert_eq!(reason(&new).unwrap(), &new[1..]);
+        assert_eq!(reason(&["Note: x"]), None);
+    }
 
     /// A minimal document with one op analysis.
     fn doc_with_op() -> cw_lang::Document {

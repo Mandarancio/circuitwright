@@ -114,7 +114,7 @@ impl Model {
                 LoadError::Parse(format!("index {index} is past the mesh's vertices"))
             })
         };
-        for triangle in indices.chunks_exact(3) {
+        for triangle in indices.as_chunks::<3>().0 {
             self.triangles.push(Triangle {
                 corners: [
                     corner(triangle[0])?,
