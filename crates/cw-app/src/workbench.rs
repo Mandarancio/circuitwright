@@ -185,6 +185,12 @@ pub struct Workbench {
     names: Option<cw_lsp::Project>,
     /// What the code calls each part, by its reference.
     pub paths: BTreeMap<String, String>,
+    /// The chips that take a program, and whether each has one.
+    pub chips: Vec<cw_build::program::Chip>,
+    /// Whether the project is electronics only.
+    pub kind: cw_build::program::Kind,
+    /// The chip that the user has a program for, until it is chosen.
+    pub wants_program: Option<cw_build::program::Chip>,
     /// The impedances that the code asks for.
     pub impedances: Vec<cw_doc::Impedance>,
     /// The circuits in use, to put on the board as a whole.
@@ -246,6 +252,9 @@ impl Workbench {
             visited: Vec::new(),
             diagnostics: Vec::new(),
             suggested: Vec::new(),
+            chips: Vec::new(),
+            kind: Default::default(),
+            wants_program: None,
             paths: BTreeMap::new(),
             blocks: Vec::new(),
             impedances: Vec::new(),
@@ -464,6 +473,8 @@ impl Workbench {
     /// about its board, if that is routed by then.
     fn show(&mut self, lowered: cw_doc::Lowered) -> Vec<Diagnostic> {
         self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &lowered.library)));
+        self.chips = cw_build::program::chips(&lowered);
+        self.kind = cw_build::program::kind(&lowered);
         self.schematic = Some(lowered.schematic);
         self.library = lowered.library;
         self.sections = lowered.sections;
@@ -1588,6 +1599,51 @@ impl Workbench {
     pub fn has_firmware(&self) -> bool {
         let items = self.document.iter().flat_map(|document| &document.items);
         items.into_iter().any(|item| matches!(item, lang::ast::Item::Firmware(_)))
+    }
+
+    /// Gives a chip a program: the file `have`, or files to start from. The
+    /// project then has both, electronics and firmware.
+    pub fn add_program(&mut self, chip: &cw_build::program::Chip, have: Option<&Path>) {
+        let lowered = match &self.document {
+            Some(document) if !self.outdated() => cw_doc::lower_unrouted(document).ok(),
+            _ => None,
+        };
+        let root = self.first_file().and_then(Path::parent).map(Path::to_path_buf);
+        let (Some(lowered), Some(root)) = (lowered, root) else {
+            self.message = Some("Fix the problems in the code first".into());
+            return;
+        };
+        let added = match cw_build::program::add(&lowered, chip, &root, have) {
+            Ok(added) => added,
+            Err(why) => {
+                self.message = Some(why);
+                return;
+            }
+        };
+        if !self.edit_code(|editor| editor.append(added.code)) {
+            return;
+        }
+        self.message = match cw_build::program::write(&root, &added.files) {
+            Ok(_) => Some(added.told),
+            Err(why) => Some(why),
+        };
+        self.rescan();
+        // Its files are there now.
+        self.refresh();
+    }
+
+    /// Takes the program of a chip out of the code. Its files stay.
+    pub fn remove_program(&mut self, chip: &cw_build::program::Chip) {
+        let Some(document) = self.document.clone() else { return };
+        let mut tests = 0;
+        if self.edit_code(|editor| tests = cw_build::program::remove(editor, &document, chip)) {
+            let left = match tests {
+                0 => String::new(),
+                1 => "; one test still needs it".into(),
+                tests => format!("; {tests} tests still need it"),
+            };
+            self.message = Some(format!("{} has no program in the code now. Its files stay{left}", chip.name));
+        }
     }
 
     /// Runs the firmware of the design on show, from its beginning.

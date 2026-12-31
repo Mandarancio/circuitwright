@@ -49,6 +49,13 @@ pub fn build(
         write(&path, text.as_bytes())?;
         files.push(path);
     }
+    for fpga in &lowered.fpgas {
+        if let Some((format, text)) = cw_doc::fpga::constraints(lowered, fpga) {
+            let path = dir.join(format!("{}.{}", fpga.reference, format.extension()));
+            write(&path, text.as_bytes())?;
+            files.push(path);
+        }
+    }
     let Some(board) = &lowered.board else { return Ok(files) };
     if extras.gerbers {
         files.extend(gerbers(&cw_pcb::write_board(board), &dir.join("gerbers"))?);

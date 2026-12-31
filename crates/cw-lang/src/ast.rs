@@ -46,6 +46,8 @@ pub enum Item {
     Test(TestBlock),
     /// `firmware U3 "build/app.elf"`.
     Firmware(Firmware),
+    /// `fpga U5 { … }`.
+    Fpga(Fpga),
     Assign(Assign),
     Connect(Connect),
 }
@@ -113,6 +115,45 @@ pub struct Firmware {
     /// Where the file is, once the project is resolved.
     pub file: std::path::PathBuf,
     pub span: Span,
+}
+
+/// `fpga U5 { … }`: the design that an FPGA has, and its ports by the nets
+/// of the board.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fpga {
+    pub part: Ident,
+    pub top: Option<Ident>,
+    pub sources: Vec<Source>,
+    pub ports: Vec<FpgaPort>,
+    pub span: Span,
+}
+
+/// `source "rtl/top.v"`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    pub path: String,
+    /// Where the file is, once the project is resolved.
+    pub file: std::path::PathBuf,
+    pub span: Span,
+}
+
+/// `port led = LED1 pull up drive 8mA`, or `clock clk = CLK12 12MHz`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FpgaPort {
+    /// As the design has it: `led`, or `d[3]`.
+    pub name: Ident,
+    pub net: Ident,
+    pub pull: Option<Pull>,
+    pub drive: Option<Value>,
+    /// How fast the clock is that comes in there.
+    pub clock: Option<Value>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pull {
+    Up,
+    Down,
 }
 
 /// `param pull = 10k`: a value by name. In a circuit it is the default,

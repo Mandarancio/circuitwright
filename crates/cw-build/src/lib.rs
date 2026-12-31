@@ -17,6 +17,7 @@ pub mod import;
 pub mod kicad;
 pub mod live;
 pub mod model;
+pub mod program;
 pub mod reference;
 pub mod routes;
 pub mod rules;

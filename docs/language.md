@@ -317,6 +317,28 @@ looks at what came after the text that the last one found. `when` waits for a
 The chip sees its nets as high, low or floating, without the time that a capacitor
 takes, and its ADC has no input yet.
 
+## FPGA
+
+The board decides which signal is on which pin, so the code names the ports of an
+FPGA's design by their nets, and `build` writes the file of pins from that:
+
+```ecl
+fpga U5 {
+    source "rtl/top.v"              # Verilog or VHDL, any number of files
+    top blinky
+    clock clk = CLK12 12MHz         # a port where a clock comes in
+    port led = LED1 drive 8mA
+    port sda = SDA pull up
+    port "d[0]" = D0                # one of several bits, in quotes
+}
+```
+
+It is a PCF file for Lattice's iCE40 and an LPF file for the ECP5, `build/U5.pcf`. Other
+makers' are not written yet. The design itself is not simulated. The checks tell of a
+port without a pin, of a used pin without a port, and of what the format cannot say.
+The pins `RGB0` to `RGB2` of an iCE40UP only pull down: drive them with `SB_RGBA_DRV`
+or `SB_IO_OD` in the design.
+
 ## Board
 
 ```ecl

@@ -212,8 +212,8 @@ pub fn existing(path: &Path) -> Result<Launched, String> {
 
 /// Makes a folder `name` in `parent` with a starter project. One that has
 /// something in it already is left alone.
-pub fn create(parent: &Path, name: &str) -> Result<Launched, String> {
-    Ok(Launched { root: find::create(&parent.join(name))?, project: None })
+pub fn create(parent: &Path, name: &str, kind: cw_build::program::Kind) -> Result<Launched, String> {
+    Ok(Launched { root: find::create(&parent.join(name), kind)?, project: None })
 }
 
 /// The file of the project right in `dir`, without a look into its folders.
@@ -311,10 +311,10 @@ mod tests {
     #[test]
     fn a_new_project_never_goes_over_something() {
         let dir = scratch();
-        let made = create(&dir.join("deep"), "new").unwrap();
+        let made = create(&dir.join("deep"), "new", cw_build::program::Kind::Electronics).unwrap();
         assert_eq!(made.root, dir.join("deep/new/main.ecl"));
         std::fs::write(&made.root, "mine").unwrap();
-        assert!(create(&dir.join("deep"), "new").is_err());
+        assert!(create(&dir.join("deep"), "new", cw_build::program::Kind::Electronics).is_err());
         assert_eq!(std::fs::read_to_string(&made.root).unwrap(), "mine");
         assert_eq!(project_file(&dir), None, "not right in it");
         assert_eq!(existing(&dir).unwrap().root, made.root);

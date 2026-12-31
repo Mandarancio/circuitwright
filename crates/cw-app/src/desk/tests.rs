@@ -1700,3 +1700,34 @@ fn typed_into(window: &mut Window, line: &str) {
     window.desk.workbench.set_buffer(text);
     window.frame(vec![]);
 }
+
+/// A chip that takes a program is found, and the project becomes one with
+/// both, and electronics only again.
+#[test]
+fn a_project_is_converted_in_the_window() {
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Live);
+    assert!(find(&window.frame(vec![]), "Electronics only").is_some());
+    let pico = "part pico {\n    left 1 GPIO0, 2 GPIO1, 3 GND, 4 GPIO2, 5 GPIO3\n}\nU1 = pico\nU1.GPIO2 -- out -- R1.1\nR1 = 1k\nR1.2 -- U1.GND\n";
+    window.desk.workbench.set_buffer(pico.into());
+    window.desk.workbench.save().unwrap();
+    window.settle();
+    window.find("U1 can have a program");
+    let button = window.find("Add firmware");
+    window.tap(button);
+    window.settle();
+    assert!(window.desk.workbench.buffer.contains("firmware U1 \"firmware/build/app.elf\""), "{:?}", window.desk.workbench.message);
+    let pins = std::fs::read_to_string(window.dir.join("firmware/pins.h")).unwrap();
+    assert!(pins.contains("#define PIN_OUT 2 "), "{pins}");
+    window.find("Electronics and firmware");
+    window.find("Not running");
+
+    let menu = window.find("Programs");
+    window.tap(menu);
+    let remove = window.find("Remove its program");
+    window.tap(remove);
+    window.settle();
+    assert_eq!(window.desk.workbench.buffer.trim(), pico.trim());
+    window.find("Add firmware");
+    assert!(window.dir.join("firmware/main.c").exists());
+}

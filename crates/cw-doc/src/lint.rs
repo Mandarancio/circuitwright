@@ -147,6 +147,7 @@ pub fn lint(lowered: &Lowered, texts: &[&str], rules: &Rules) -> Vec<Diagnostic>
         let message = format!("{} is not there: what needs the firmware does not run until it is", program.file.display());
         Diagnostic::warning(program.span, message)
     }));
+    unknown.extend(crate::fpga::problems(lowered));
     // Of no file of the code, so at its beginning.
     unknown.extend(rules.wrong.iter().map(|(name, why)| {
         let message = format!("{}/{name}.toml, {why}", crate::rules::FOLDER);

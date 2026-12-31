@@ -36,7 +36,14 @@ const USAGE: u8 = 2;
 const USAGE_TEXT: &str = "usage: circuitwright-cli [--project <dir|.ecl|.kicad_pro>] <command> [args]
 
 circuit code:
-  new <name>                       start a project in the folder <name>
+  new <name> [--firmware]          start a project in the folder <name>, with
+                                   --firmware one with a program in it
+  program                          whether the project is electronics only or
+                                   has programs, and which chips take one
+  program add <part> [--file <program>]
+                                   give a chip a program: one of yours, or
+                                   files to start from that know its pins
+  program remove <part>            take it out of the code; its files stay
   import <KiCad project> <folder>  make a project of code from one of KiCad:
                                    its circuit, its board and its tracks
   check [--kicad] [--strict]       look for errors, broken design rules and
@@ -206,7 +213,10 @@ enum Command {
     /// Start a project of circuit code.
     New {
         name: String,
+        kind: cw_build::program::Kind,
     },
+    /// What kind of project it is, and the programs of its chips.
+    Program(code::ProgramChange),
     /// Make a project of circuit code from a KiCad project.
     Import {
         from: PathBuf,
@@ -280,6 +290,7 @@ impl Command {
     fn name(&self) -> &'static str {
         match self {
             Self::New { .. } => "new",
+            Self::Program(_) => "program",
             Self::Import { .. } => "import",
             Self::Export { .. } => "export",
             Self::Check(_) => "check",
@@ -323,7 +334,8 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
     };
     let project = line.project.as_deref();
     let result = match &line.command {
-        Command::New { name } => code::new(cwd, name),
+        Command::New { name, kind } => code::new(cwd, name, *kind),
+        Command::Program(change) => code::program(cwd, project, change),
         Command::Import { from, folder } => code::import(cwd, from, folder),
         Command::Export { out, force } => code::export_kicad(cwd, project, out.as_deref(), *force),
         Command::Check(checks) => code::check(cwd, project, *checks),
@@ -415,12 +427,28 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
     }
     let command = match words.as_slice() {
         [] => Err("missing command".to_string()),
-        ["new", name] if !name.is_empty() && !name.starts_with('-') => {
+        ["new", name, mixed @ ..] if !name.is_empty() && !name.starts_with('-') => {
             if project.is_some() {
                 return Err("--project does not apply to new".to_string());
             }
-            Ok(Command::New { name: name.to_string() })
+            let kind = match *mixed {
+                [] => cw_build::program::Kind::Electronics,
+                ["--firmware"] => cw_build::program::Kind::Mixed,
+                _ => return Err("new takes only --firmware".to_string()),
+            };
+            Ok(Command::New { name: name.to_string(), kind })
         }
+        ["program"] => Ok(Command::Program(code::ProgramChange::None)),
+        ["program", "add", part, options @ ..] if !part.starts_with('-') => {
+            let file = match options {
+                [] => None,
+                ["--file", file] => Some(PathBuf::from(file)),
+                _ => return Err("program add takes only --file <program>".to_string()),
+            };
+            Ok(Command::Program(code::ProgramChange::Add { part: part.to_string(), file }))
+        }
+        ["program", "remove", part] => Ok(Command::Program(code::ProgramChange::Remove { part: part.to_string() })),
+        ["program", ..] => Err("program takes add <part> or remove <part>".to_string()),
         ["import", from, folder] if ![from, folder].iter().any(|word| word.starts_with('-')) => {
             if project.is_some() {
                 return Err("--project does not apply to import".to_string());

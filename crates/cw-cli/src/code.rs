@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use cw_build::export::{self, Extras};
+use cw_build::program::{self, Kind};
 use cw_build::sim::{Run, analyses_of, run_all};
 use cw_build::{Design, Settings, find};
 use cw_doc::{Lowered, Outcome, TestResult};
@@ -15,12 +16,91 @@ use serde_json::{Map, Value, json};
 use crate::error::CliError;
 
 /// `circuitwright-cli new <name>`: a folder with a project to start from.
-pub fn new(cwd: &Path, name: &str) -> Result<Value, CliError> {
+pub fn new(cwd: &Path, name: &str, kind: Kind) -> Result<Value, CliError> {
     let folder = cwd.join(name);
     let taken = std::fs::read_dir(&folder).is_ok_and(|mut files| files.next().is_some());
     let code = if taken { "exists" } else { "io_error" };
-    let entry = find::create(&folder).map_err(|error| CliError::new(code, error))?;
-    Ok(json!({ "entry": entry }))
+    let entry = find::create(&folder, kind).map_err(|error| CliError::new(code, error))?;
+    Ok(json!({ "entry": entry, "kind": kind.name() }))
+}
+
+/// The chips that take a program, for people and assistants.
+fn chips(lowered: &Lowered) -> Vec<Value> {
+    let chip = |chip: &program::Chip| {
+        json!({
+            "part": chip.name,
+            "family": chip.family(),
+            "takes": if matches!(chip.takes, program::Takes::Firmware(_)) { "firmware" } else { "fpga" },
+            "supported": chip.is_supported(),
+            "programmed": chip.programmed,
+        })
+    };
+    program::chips(lowered).iter().map(chip).collect()
+}
+
+/// `circuitwright-cli program`: what kind of project it is and which of its
+/// chips take a program; or gives one a program, or takes it away.
+pub fn program(cwd: &Path, project: Option<&Path>, change: &ProgramChange) -> Result<Value, CliError> {
+    let entry = entry(cwd, project)?;
+    let design = Design::open_unrouted(&entry);
+    let lowered = sound(&entry, &design)?;
+    let (part, have) = match change {
+        ProgramChange::None => {
+            return Ok(json!({ "entry": entry, "kind": program::kind(lowered).name(), "chips": chips(lowered) }));
+        }
+        ProgramChange::Add { part, file } => (part, file.as_deref()),
+        ProgramChange::Remove { part } => (part, None),
+    };
+    let failed = |message: String| CliError::new("program_failed", message);
+    let all = program::chips(lowered);
+    let chip = all.iter().find(|chip| chip.name == *part || chip.reference == *part).ok_or_else(|| {
+        let names: Vec<&str> = all.iter().map(|chip| chip.name.as_str()).collect();
+        let known = if names.is_empty() { "no part does".to_string() } else { format!("those that do: {}", names.join(", ")) };
+        failed(format!("`{part}` is no chip that takes a program; {known}"))
+    })?;
+    let texts: Vec<&str> = design.files.texts.iter().map(String::as_str).collect();
+    let mut editor = cw_build::edit::Editor::new(&design.files.document, &texts);
+    let root = std::path::absolute(entry.parent().unwrap_or(cwd)).map_err(|error| failed(error.to_string()))?;
+    let (files, told) = if matches!(change, ProgramChange::Add { .. }) {
+        let have = have.map(|file| cwd.join(file));
+        let added = program::add(lowered, chip, &root, have.as_deref()).map_err(failed)?;
+        editor.append(added.code);
+        (added.files, added.told)
+    } else {
+        if !chip.programmed {
+            return Err(failed(format!("`{part}` has no program in the code")));
+        }
+        let told = match program::remove(&mut editor, &design.files.document, chip) {
+            0 => "Its files stay".to_string(),
+            tests => format!("Its files stay. Tests that need the program, and fail now: {tests}"),
+        };
+        (Vec::new(), told)
+    };
+    let changed = editor.finish();
+    let mut written = program::write(&root, &files).map_err(failed)?;
+    for (file, text) in changed {
+        let path = &design.files.files[file];
+        std::fs::write(path, text).map_err(|error| failed(format!("Cannot write {}: {error}", path.display())))?;
+        written.push(path.clone());
+    }
+    let design = Design::open_unrouted(&entry);
+    let lowered = sound(&entry, &design)?;
+    Ok(json!({
+        "entry": entry,
+        "kind": program::kind(lowered).name(),
+        "chips": chips(lowered),
+        "files": written,
+        "next": told,
+        "problems": problems(&design),
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProgramChange {
+    /// Only tell.
+    None,
+    Add { part: String, file: Option<std::path::PathBuf> },
+    Remove { part: String },
 }
 
 /// `circuitwright-cli import <KiCad project> <folder>`: a project of code
@@ -159,6 +239,11 @@ pub fn check(cwd: &Path, project: Option<&Path>, checks: Checks) -> Result<Value
     let (entry, design) = open(cwd, project)?;
     let lowered = sound(&entry, &design)?;
     let mut document = json!({ "entry": entry, "problems": problems(&design), "board": null });
+    document["kind"] = json!(program::kind(lowered).name());
+    let chips = chips(lowered);
+    if !chips.is_empty() {
+        document["chips"] = json!(chips);
+    }
     let mut wrong: Vec<(&str, String)> = Vec::new();
     if let Some(board) = &lowered.board {
         let violations = cw_build::violations(board);

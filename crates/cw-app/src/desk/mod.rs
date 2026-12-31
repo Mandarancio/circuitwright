@@ -148,6 +148,8 @@ pub struct Desk {
     helper: Helper,
     modes: modes::Modes,
     states: HashMap<AreaId, AreaState>,
+    /// The chip that a program is being chosen for.
+    program: Option<(cw_build::program::Chip, Receiver<Option<PathBuf>>)>,
     /// The area last clicked: what keys and commands are about.
     active: Option<AreaId>,
     drag: Option<Drag>,
@@ -228,6 +230,7 @@ impl Desk {
             helper: Helper::default(),
             modes: modes::Modes::default(),
             states: HashMap::new(),
+            program: None,
             active,
             drag: None,
             placed: Placed::default(),
@@ -305,6 +308,37 @@ impl Desk {
         }
         if self.workbench.sim.poll() {
             next = Some(Duration::from_millis(30));
+        }
+        if let Some(chip) = self.workbench.wants_program.take().filter(|_| self.program.is_none()) {
+            let (sender, chosen) = channel();
+            let gateware = matches!(chip.takes, cw_build::program::Takes::Gateware { .. });
+            let (name, kinds): (_, &[&str]) = match gateware {
+                true => ("Verilog and VHDL", &["v", "sv", "vhd", "vhdl"]),
+                false => ("Programs", &["elf", "hex", "uf2"]),
+            };
+            let dialog = rfd::FileDialog::new()
+                .set_title(format!("The program of {}", chip.name))
+                .set_directory(&self.workbench.root)
+                .add_filter(name, kinds);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                // The window may be gone by then.
+                let _ = sender.send(dialog.pick_file());
+                ctx.request_repaint();
+            });
+            self.program = Some((chip, chosen));
+        }
+        if let Some((chip, chosen)) = &self.program {
+            match chosen.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                chosen => {
+                    if let Ok(Some(file)) = chosen {
+                        let chip = chip.clone();
+                        self.workbench.add_program(&chip, Some(&file));
+                    }
+                    self.program = None;
+                }
+            }
         }
         if self.workbench.live.is_on() {
             next = Some(Duration::from_millis(16));
@@ -940,6 +974,20 @@ impl Desk {
                 let label = RichText::new(text).color(colour);
                 if ui.add(egui::Label::new(label).sense(Sense::click())).clicked() {
                     commands.push(Command::Show(View::Problems));
+                }
+                if self.workbench.document.is_some() {
+                    use cw_build::program::Kind;
+                    ui.separator();
+                    let open = self.workbench.chips.iter().find(|chip| !chip.programmed && chip.is_supported());
+                    let (text, hint) = match (self.workbench.kind, open) {
+                        (Kind::Mixed, _) => ("Electronics and firmware".to_string(), "Show the programs of its chips"),
+                        (_, Some(chip)) => (format!("Electronics only; {} can have a program", chip.name), "Add one"),
+                        _ => ("Electronics only".to_string(), "No chip here takes a program that is known"),
+                    };
+                    let label = egui::Label::new(RichText::new(text).color(theme::FAINT)).sense(Sense::click());
+                    if ui.add(label).on_hover_text(hint).clicked() {
+                        commands.push(Command::Show(View::Live));
+                    }
                 }
                 let suggested = self.workbench.suggested.len();
                 if suggested > 0 {

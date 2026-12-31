@@ -277,6 +277,7 @@ impl Parser {
             "sheet" if self.begins_sheet() => self.parse_sheet().map(Item::Sheet),
             "test" => self.parse_test().map(Item::Test),
             "firmware" => self.parse_firmware().map(Item::Firmware),
+            "fpga" if self.begins_fpga() => self.parse_fpga().map(Item::Fpga),
             "param" => self.parse_param().map(Item::Param),
             "simulate" => self.parse_sim().map(Item::Simulate),
             _ => return self.parse_assign_or_connect(items).is_some(),
@@ -352,6 +353,85 @@ impl Parser {
         let part = self.expect_path()?;
         let (path, place) = self.expect_str("the file of the program, in quotes")?;
         Some(Firmware { part, file: path.clone().into(), path, place, span: self.since(start) })
+    }
+
+    /// Whether `fpga` is the word, and not a part or a net of that name.
+    fn begins_fpga(&self) -> bool {
+        matches!(self.tokens.get(self.pos + 1), Some(Token::Ident { .. }))
+    }
+
+    /// `fpga U5 { … }`, with one source, port or clock a line.
+    fn parse_fpga(&mut self) -> Option<Fpga> {
+        let start = self.peek().span()?;
+        self.advance(); // 'fpga'
+        let part = self.expect_path()?;
+        let (mut top, mut sources, mut ports) = (None, Vec::new(), Vec::new());
+        let done = self.block("fpga", |parser| {
+            let Some(start) = parser.peek().span() else { return false };
+            match parser.peek_word().as_deref() {
+                Some("source") => {
+                    parser.advance();
+                    let file = parser.expect_str("a file of the design, in quotes");
+                    let Some((path, span)) = file else { return false };
+                    sources.push(Source { file: path.clone().into(), path, span });
+                    true
+                }
+                Some("top") => {
+                    parser.advance();
+                    top = parser.expect_ident();
+                    top.is_some()
+                }
+                Some(word @ ("port" | "clock")) => {
+                    parser.advance();
+                    let port = parser.parse_fpga_port(start, word == "clock");
+                    let parsed = port.is_some();
+                    ports.extend(port);
+                    parsed
+                }
+                _ => {
+                    parser.expected("`source`, `top`, `port`, `clock` or `}` in fpga");
+                    false
+                }
+            }
+        });
+        done.then(|| Fpga { part, top, sources, ports, span: self.since(start) })
+    }
+
+    fn parse_fpga_port(&mut self, start: Span, is_clock: bool) -> Option<FpgaPort> {
+        let name = match self.peek() {
+            Token::Str { value, span } => {
+                self.advance();
+                Ident { name: value, span }
+            }
+            _ => self.expect_ident()?,
+        };
+        // It goes as it is into a file for other tools.
+        if name.name.is_empty() || !name.name.chars().all(|c| c.is_ascii_alphanumeric() || "_[].$".contains(c)) {
+            self.error(name.span, format!("`{}` is no name of a port", name.name));
+        }
+        if !self.expect(&Token::Eq) {
+            return None;
+        }
+        let net = self.expect_path()?;
+        let clock = if is_clock { Some(self.expect_of(units::BaseUnit::Hertz, "the frequency, such as `12MHz`")?) } else { None };
+        let (mut pull, mut drive) = (None, None);
+        loop {
+            if self.eat_word("pull") {
+                pull = Some(match () {
+                    () if self.eat_word("up") => Pull::Up,
+                    () if self.eat_word("down") => Pull::Down,
+                    () => {
+                        self.expected("`up` or `down`");
+                        return None;
+                    }
+                });
+            } else if self.eat_word("drive") {
+                drive = Some(self.expect_of(units::BaseUnit::Ampere, "a current, such as `8mA`")?);
+            } else {
+                break;
+            }
+        }
+        Some(FpgaPort { name, net, pull, drive, clock, span: self.since(start) })
     }
 
     // ---------------------------------------------------------- test

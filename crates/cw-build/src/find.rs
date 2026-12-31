@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::program::Kind;
+
 /// How deep in a folder a project is looked for, so that a folder with half
 /// the disk in it does not take forever.
 const DEPTH: usize = 4;
@@ -34,6 +36,15 @@ board {
     route all 0.3mm
 }
 ";
+
+/// The starter project with firmware: the example `lamp`, with its program
+/// built, so that it runs at once.
+const LAMP: [(&str, &[u8]); 4] = [
+    ("main.ecl", include_bytes!("../../../examples/lamp/main.ecl")),
+    ("firmware/main.c", include_bytes!("../../../examples/lamp/firmware/main.c")),
+    ("firmware/CMakeLists.txt", include_bytes!("../../../examples/lamp/firmware/CMakeLists.txt")),
+    ("firmware/lamp.elf", include_bytes!("../../../examples/lamp/firmware/lamp.elf")),
+];
 
 /// The `.ecl` file a project in `dir` begins with: its `main.ecl`, or else
 /// the first by name, those outside of folders before those in them.
@@ -68,17 +79,25 @@ pub fn entry_within(dir: &Path, depth: usize) -> Option<PathBuf> {
     None
 }
 
-/// Makes the folder `folder` with a starter project. One that has something
-/// in it already is left alone. Returns the file the project begins with.
-pub fn create(folder: &Path) -> Result<PathBuf, String> {
+/// Makes the folder `folder` with a starter project of a kind. One that has
+/// something in it already is left alone. Returns the file the project begins
+/// with.
+pub fn create(folder: &Path, kind: Kind) -> Result<PathBuf, String> {
     let failed = |error: std::io::Error| format!("Cannot create {}: {error}", folder.display());
     std::fs::create_dir_all(folder).map_err(failed)?;
     if std::fs::read_dir(folder).map_err(failed)?.next().is_some() {
         return Err(format!("There is something in {} already", folder.display()));
     }
-    let entry = folder.join("main.ecl");
-    std::fs::write(&entry, STARTER_ECL).map_err(failed)?;
-    Ok(entry)
+    let files = match kind {
+        Kind::Electronics => &[("main.ecl", STARTER_ECL.as_bytes())][..],
+        Kind::Mixed => &LAMP,
+    };
+    for (name, bytes) in files {
+        let file = folder.join(name);
+        std::fs::create_dir_all(file.parent().unwrap_or(folder)).map_err(failed)?;
+        std::fs::write(file, bytes).map_err(failed)?;
+    }
+    Ok(folder.join("main.ecl"))
 }
 
 /// What a project is called: by its file, or by its folder when the file is

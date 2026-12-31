@@ -33,6 +33,7 @@ not find the program, give its whole path, from `which circuitwright-cli`:
 | `language_guide`, `board_formats`, `stackups` | the language, the standard boards, and what boards are made of |
 | `new_project`, `read_code`, `write_code`, `format_code` | the code |
 | `check`, `test`, `simulate`, `nets`, `components` | what is right and wrong with it |
+| `programs`, `add_program`, `remove_program` | [firmware and FPGA designs](simulation.md#firmware): which chips take one, and making the project mixed or electronics only |
 | `rules`, `rule_guide`, `propose_rule` | the linter's rules, and new ones to suggest |
 | `read_datasheet`, `learn_rules` | what to suggest, from a PDF or a reference design |
 | `build` | the files for KiCad and for the board maker |

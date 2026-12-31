@@ -21,6 +21,10 @@ folder of code begins with its `main.ecl`.
 
 ```sh
 circuitwright-cli new blinker                      # a folder with a circuit to start from
+circuitwright-cli new lamp --firmware              # the same with a program: a lamp on a Raspberry Pi Pico
+circuitwright-cli --project lamp program           # electronics only or mixed, and which chips take a program
+circuitwright-cli --project lamp program add U1    # give a chip one; `--file app.elf` for one you have
+circuitwright-cli --project lamp program remove U1 # take it out of the code
 circuitwright-cli --project blinker check          # errors, design rules, missing tracks
 circuitwright-cli --project blinker check --strict --kicad   # and KiCad's own checks
 circuitwright-cli --project blinker sim            # operating point, curves, heat, tests
@@ -35,6 +39,9 @@ circuitwright-cli formats                          # standard boards and cases, 
 circuitwright-cli stackups                         # the makers' stackups, the project's and your own
 ```
 
+- `kind` is `electronics` or `mixed`, and `chips` has those that take a program: `programmed` tells whether the code has one,
+  `supported` whether we can do something with it. `program add` writes [files to start from](simulation.md#firmware), over none that
+  is there; `next` says what to do then. `build` writes the pins of an FPGA beside the other files.
 - `check` fails with `problems` when the code has errors, and with
   `design_rules` when the board breaks its rules. Connections that have no track
   yet are counted in `board.unrouted`, and are no failure without `--strict`, which

@@ -1117,6 +1117,23 @@ fn a_kicad_project_is_written_and_read() {
 }
 
 #[test]
+fn a_project_with_firmware_can_be_made_and_unmade() {
+    let scratch = Scratch::new();
+    let made = scratch.run(&["new", "lamp", "--firmware"]).success();
+    assert_eq!(made["kind"], "mixed");
+    let program = |words: &[&str]| scratch.run(&[&["--project", "lamp", "program"], words].concat());
+    let told = program(&[]).success();
+    assert_eq!((&told["kind"], &told["chips"][0]["family"], &told["chips"][0]["programmed"]), (&json!("mixed"), &json!("RP2040"), &json!(true)));
+    let told = program(&["remove", "U1"]).success();
+    assert_eq!(told["kind"], "electronics");
+    assert!(told["next"].as_str().unwrap().contains("Tests that need the program"), "{told}");
+    let told = program(&["add", "U1", "--file", "lamp/firmware/lamp.elf"]).success();
+    assert_eq!((&told["kind"], &told["problems"]), (&json!("mixed"), &json!([])));
+    assert_eq!(program(&["add", "U1"]).failure()["code"], "program_failed");
+    assert!(program(&["add", "R1"]).failure()["message"].as_str().unwrap().contains("those that do: U1"));
+}
+
+#[test]
 fn new_starts_a_project_that_checks_and_never_goes_over_one() {
     let scratch = Scratch::new();
     let made = scratch.run(&["new", "blink"]).success();

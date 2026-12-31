@@ -60,6 +60,7 @@ const TOOLS: &[Tool] = &[
         arguments: &[
             ("directory", "string", true, "Absolute path of the folder to make it in"),
             ("name", "string", true, "Name of the project and its folder"),
+            ("firmware", "boolean", false, "Start with a Raspberry Pi Pico, its firmware and tests of both instead"),
         ],
     },
     Tool {
@@ -111,6 +112,28 @@ const TOOLS: &[Tool] = &[
         description: "The parts of the circuit, with their values and footprints.",
         effect: Effect::Reads,
         arguments: &[PROJECT],
+    },
+    Tool {
+        name: "programs",
+        description: "Whether the project is electronics only or mixed, with firmware or an FPGA's design, and which of its chips take a program.",
+        effect: Effect::Reads,
+        arguments: &[PROJECT],
+    },
+    Tool {
+        name: "add_program",
+        description: "Makes the project a mixed one: gives a chip that `programs` lists a program. Adds the line `firmware` or the block `fpga` to the code and files to start from, with the pins by the nets of the board. Replaces no file.",
+        effect: Effect::Writes,
+        arguments: &[
+            PROJECT,
+            ("part", "string", true, "The chip, such as U1"),
+            ("file", "string", false, "A program that is there already: ELF, HEX or UF2, or a Verilog or VHDL file"),
+        ],
+    },
+    Tool {
+        name: "remove_program",
+        description: "Takes the program of a chip out of the code; the files stay. Without any the project is electronics only.",
+        effect: Effect::Writes,
+        arguments: &[PROJECT, ("part", "string", true, "The chip, such as U1")],
     },
     Tool {
         name: "build",
@@ -287,6 +310,10 @@ impl Tool {
             "language_guide" => vec!["guide"],
             "new_project" => vec!["new", text("name")],
             "check" => vec!["check"],
+            "programs" => vec!["program"],
+            "add_program" if text("file").is_empty() => vec!["program", "add", text("part")],
+            "add_program" => vec!["program", "add", text("part"), "--file", text("file")],
+            "remove_program" => vec!["program", "remove", text("part")],
             "test" => vec!["test"],
             "simulate" => vec!["sim"],
             "nets" => vec!["nets"],
@@ -310,10 +337,10 @@ impl Tool {
             "fetch_part" => vec!["part", "fetch", text("lcsc")],
             _ => return None,
         };
-        let flags = [("gerbers", "--gerbers"), ("model", "--glb"), ("footprints", "--footprints"), ("kicad", "--kicad"), ("strict", "--strict")];
+        let flags = [("gerbers", "--gerbers"), ("model", "--glb"), ("footprints", "--footprints"), ("kicad", "--kicad"), ("strict", "--strict"), ("firmware", "--firmware")];
         words.extend(flags.iter().filter(|flag| set(flag.0)).map(|flag| flag.1));
         for (name, option) in [("part", "--part"), ("pages", "--pages")] {
-            if !text(name).is_empty() {
+            if !text(name).is_empty() && !self.name.ends_with("_program") {
                 words.extend([option, text(name)]);
             }
         }

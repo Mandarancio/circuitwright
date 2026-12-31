@@ -42,6 +42,15 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("sheet", "import", "another file: `import \"power.ecl\"`"),
     ("sheet", "net", "a net by its pins: `net out { R1.2 R2.1 }`"),
     ("sheet", "firmware", "the program of a chip, for the tests and to run live: `firmware U3 \"build/app.elf\"`"),
+    ("sheet", "fpga", "the design of an FPGA, with its ports by net: `fpga U5 { port led = LED1 }`"),
+    ("fpga", "source", "a file of the design: `source \"rtl/top.v\"`"),
+    ("fpga", "top", "the module that has the ports: `top blinky`"),
+    ("fpga", "port", "a port by its net, which gives the pin: `port led = LED1 drive 8mA`"),
+    ("fpga", "clock", "a port where a clock comes in: `clock clk = CLK12 12MHz`"),
+    ("in fpga", "pull", "a resistor in the chip: `port sda = SDA pull up`"),
+    ("in fpga", "drive", "how much current an output gives: `port led = LED1 drive 8mA`"),
+    ("in fpga", "up", "to the supply: `pull up`"),
+    ("in fpga", "down", "to ground: `pull down`"),
     ("sheet", "interface", "what nets are for, which the linter goes by: `interface i2c data, clock`"),
     ("sheet", "simulate", "what to simulate: `simulate { op }`"),
     ("sheet", "test", "what has to be true: `test \"x\" { voltage out = 3.3V }`"),
@@ -412,6 +421,17 @@ impl Project {
                 supplies
             }
             "test" if line.is_empty() => words("test"),
+            "fpga" if line.is_empty() => words("fpga"),
+            "fpga" => match last {
+                Some(Token::Eq) => self.things(scope),
+                Some(Token::Ident { name, .. }) if name == "pull" => {
+                    words("in fpga").into_iter().filter(|word| ["up", "down"].contains(&word.label.as_str())).collect()
+                }
+                _ if first == "port" && line.len() > 3 => {
+                    words("in fpga").into_iter().filter(|word| ["pull", "drive"].contains(&word.label.as_str())).collect()
+                }
+                _ => Vec::new(),
+            },
             "when" if line.is_empty() => {
                 const DONE: [&str; 7] = ["press", "release", "set", "drive", "open", "short", "send"];
                 words("test").into_iter().filter(|word| DONE.contains(&word.label.as_str())).collect()

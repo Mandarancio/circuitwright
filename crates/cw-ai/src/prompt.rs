@@ -106,7 +106,7 @@ const BASICS: [&str; 4] = ["Parts", "Supplies", "Connections", "Older forms"];
 
 /// The words by which the other sections are asked for, in the question or in
 /// the code. What nobody here thought of is still listed as left out.
-const TOPICS: [(&str, &[&str]); 16] = [
+const TOPICS: [(&str, &[&str]); 17] = [
     ("Parts of the libraries", &["library", "libraries", "kicad", "symbol", "chip", "regulator", "mosfet", "sensor"]),
     ("Your own parts", &["part", "footprint", "pkg", "package"]),
     ("The linter", &["linter", "lint", "allow", "interface", "warning", "mistake", "mistakes", "rule", "decoupling"]),
@@ -115,6 +115,7 @@ const TOPICS: [(&str, &[&str]); 16] = [
     ("Several files", &["import", "file", "files", "module"]),
     ("Simulation", &["simulate", "simulation", "sweep", "curve", "plot", "frequency", "tran"]),
     ("Tests", &["test", "tests", "check", "verify", "bounce", "press", "temperature", "duty"]),
+    ("FPGA", &["fpga", "ice40", "ecp5", "verilog", "vhdl", "pcf", "lpf", "bitstream", "nextpnr"]),
     ("Firmware", &["firmware", "elf", "console", "rp2040", "rp2350", "pico", "microcontroller", "serial"]),
     ("Board", &["board", "pcb", "place", "route", "track", "tracks", "clearance", "layout", "width"]),
     ("Tracks laid by hand", &["track", "tracks", "via", "vias"]),

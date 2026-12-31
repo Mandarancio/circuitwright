@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 
 use cw_build::import::Imported;
+use cw_build::program::Kind;
 
 use crate::theme;
 
@@ -24,7 +25,7 @@ pub enum Choice {
     /// The project in a folder, or that of a file.
     Open(PathBuf),
     /// A new project: a folder `name` in `parent`.
-    Create { parent: PathBuf, name: String },
+    Create { parent: PathBuf, name: String, kind: Kind },
     /// The project made of one of KiCad, and what there is to tell of it.
     Imported { entry: PathBuf, told: String },
     /// This one off the list.
@@ -49,6 +50,7 @@ struct Form {
     from: Option<PathBuf>,
     name: String,
     location: String,
+    kind: Kind,
 }
 
 /// The dialog.
@@ -170,7 +172,7 @@ impl Welcome {
         ui.horizontal(|ui| {
             if primary(ui, true, "New project").clicked() {
                 self.error = None;
-                self.form = Some(Form { from: None, name: String::new(), location: self.usual_location() });
+                self.form = Some(Form { from: None, name: String::new(), location: self.usual_location(), kind: Kind::Electronics });
             }
             if ui.add(large("Open folder…")).clicked() {
                 self.pick(ui.ctx(), Purpose::Open, None);
@@ -220,6 +222,17 @@ impl Welcome {
                 ui.add(location);
                 browse = ui.add(large("Browse…")).clicked();
             });
+            if form.from.is_none() {
+                ui.add_space(6.0);
+                ui.label("Begins with");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut form.kind, Kind::Electronics, "Electronics only")
+                        .on_hover_text("A small circuit with a simulation, a test and a board");
+                    ui.radio_value(&mut form.kind, Kind::Mixed, "Electronics and firmware")
+                        .on_hover_text("A lamp on a Raspberry Pi Pico, with its program and tests of both");
+                });
+                ui.weak("Either can become the other later");
+            }
             let name = form.name.trim().to_string();
             let parent = expand(form.location.trim(), self.home.as_deref());
             let problem = problem(&name, &parent);
@@ -240,7 +253,7 @@ impl Welcome {
                 if problem.is_none() && !working && (create || enter) {
                     match &form.from {
                         Some(from) => import = Some((from.clone(), parent.join(&name))),
-                        None => choice = Some(Choice::Create { parent, name }),
+                        None => choice = Some(Choice::Create { parent, name, kind: form.kind }),
                     }
                 }
                 back = ui.add(large("Back")).clicked();
@@ -385,7 +398,7 @@ impl Welcome {
         match purpose {
             Purpose::KiCad => {
                 let name = cw_build::import::name(&folder).unwrap_or_default();
-                self.form = Some(Form { from: Some(folder), name, location: self.usual_location() });
+                self.form = Some(Form { from: Some(folder), name, location: self.usual_location(), kind: Kind::Electronics });
             }
             Purpose::Open => return Some(Choice::Open(folder)),
             Purpose::Location => {
@@ -548,7 +561,7 @@ mod tests {
 
     #[test]
     fn a_picked_location_goes_into_the_form() {
-        let form = Form { from: None, name: "x".into(), location: "/old".into() };
+        let form = Form { from: None, name: "x".into(), location: "/old".into(), kind: Kind::Electronics };
         let mut welcome = Welcome { form: Some(form), ..Welcome::default() };
         assert_eq!(welcome.picked(Purpose::Location, "/new".into()), None);
         assert_eq!(welcome.form.as_ref().unwrap().location, "/new");

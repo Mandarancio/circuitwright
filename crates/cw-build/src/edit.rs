@@ -34,6 +34,8 @@ pub struct Editor<'a> {
     sheets: Vec<(On, String)>,
     /// New connections, each for the file with this number.
     connections: Vec<(u32, String)>,
+    /// Whole blocks for the end of the first file.
+    blocks: Vec<String>,
 }
 
 /// A number as someone would write it, to the nanometre.
@@ -172,8 +174,8 @@ pub fn put(part: &str, put: &cw_doc::Put) -> String {
 impl<'a> Editor<'a> {
     /// `texts` are those of the files that `document` was read from.
     pub fn new(document: &'a Document, texts: &'a [&'a str]) -> Self {
-        let (changes, board, sheets, connections) = Default::default();
-        Self { document, texts, changes, board, sheets, connections }
+        let (changes, board, sheets, connections, blocks) = Default::default();
+        Self { document, texts, changes, board, sheets, connections, blocks }
     }
 
     pub(crate) fn items(&self) -> impl Iterator<Item = &'a BoardItem> + use<'a> {
@@ -212,6 +214,11 @@ impl<'a> Editor<'a> {
     /// Adds a line to the board.
     pub fn add(&mut self, line: String) {
         self.board.push(line);
+    }
+
+    /// Adds a block, or a line of its own, at the end of the first file.
+    pub fn append(&mut self, block: String) {
+        self.blocks.push(block);
     }
 
     /// Adds a connection to the file with the number `file`.
@@ -571,7 +578,7 @@ impl<'a> Editor<'a> {
 
     /// The files that are another now, by their numbers, with their texts.
     pub fn finish(mut self) -> Vec<(usize, String)> {
-        let mut ends: Vec<String> = Vec::new();
+        let mut ends = std::mem::take(&mut self.blocks);
         self.finish_board(&mut ends);
         self.finish_sheets(&mut ends);
         for (file, line) in std::mem::take(&mut self.connections) {

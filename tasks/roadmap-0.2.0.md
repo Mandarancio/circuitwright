@@ -94,6 +94,12 @@ checks read the curves. No library yet.
 Done when an example with a light and a button runs from the window, and passes a test with a bouncing button there and in
 `circuitwright-cli test`.
 
+### Kinds of project (asked for on 31 December 2026)
+
+- [x] A project is electronics only or mixed, by its code alone; the bar at the bottom, `check` and `program` say which
+- [x] Chips that take a program are found, and the project is converted in the window, the command line and by MCP, and back
+- [x] A new project of either kind
+
 ### R16: models of other chips
 
 - [ ] `behaviour U8 "models/tmp.toml"`: registers, inputs with a slider, I2C and SPI
@@ -119,9 +125,10 @@ by PWM.
 
 ### R18: pin files for FPGAs
 
-- [ ] The block `fpga`, with ports by net
-- [ ] PCF and LPF; what a format cannot say is told
-- [ ] The rules `fpga-port` and `fpga-bank`, where the banks are known
+- [x] The block `fpga`, with ports by net (made with the kinds of project)
+- [x] PCF and LPF; what a format cannot say is told
+- [x] A port without a pin and a used pin without a port are told
+- [ ] The rule `fpga-bank`, where the banks are known
 
 Done when an iCE40 example's file is accepted by nextpnr.
 

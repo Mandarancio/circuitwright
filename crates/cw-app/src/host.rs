@@ -122,7 +122,7 @@ impl Host {
                 return;
             }
             Choice::Open(path) => launch::existing(&path),
-            Choice::Create { parent, name } => launch::create(&parent, &name),
+            Choice::Create { parent, name, kind } => launch::create(&parent, &name, kind),
             Choice::Imported { entry, told } => {
                 self.told = Some(told);
                 launch::existing(&entry)

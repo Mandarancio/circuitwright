@@ -72,6 +72,17 @@ an ELF, HEX or UF2:
 firmware U1 "firmware/lamp.elf"
 ```
 
+A project is electronics only until its code has such a line, or [the design of an FPGA](#fpgas); the bar at the
+bottom says which it is. When a chip that takes a program is found, an RP2040, an RP2350 or a Raspberry Pi Pico, the **Live** view
+offers to convert the project:
+
+- **Add firmware** adds the line and a folder `firmware` for the Pico SDK, with a program to start from and `pins.h`, which has the
+  pins by the names of their nets. It writes over nothing. `pins.h` is written once: change it when you move a net.
+- **Use a file…** takes a program that you have.
+- **Programs**, **Remove its program** makes it electronics only again. The files stay; tests that need the program fail.
+
+A new project can begin with both, too. On the command line this is [`program`](cli.md#circuit-code).
+
 **Live** beside Run, or `Shift+F5`, starts it and opens the Live view:
 
 - Lights glow in the schematic. A press on a button there, or on its name in the view, closes it for as long as you hold the
@@ -97,6 +108,12 @@ then simulates the circuit with what the pins did.
 
 [`examples/lamp`](examples.md) is such a project, with the source of its program. The steps and checks are in the
 [guide to the language](language.md#firmware).
+
+## FPGAs
+
+For Lattice's iCE40 and ECP5 the Live view has **Add a design**. It adds a block [`fpga`](language.md#fpga) with a port for
+each named net on the chip, and a Verilog module with these ports. **Build** then writes the file of pins, PCF or LPF, for nextpnr:
+move a net to another pin, and the file follows. Other FPGAs are found, but not supported yet, and the design is not simulated.
 
 ## Models
 

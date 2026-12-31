@@ -339,6 +339,7 @@ fn span_of(item: &Item) -> Span {
         Item::Sheet(item) => item.span,
         Item::Test(item) => item.span,
         Item::Firmware(item) => item.span,
+        Item::Fpga(item) => item.span,
         Item::Assign(item) => item.span,
         Item::Connect(item) => item.span,
     }
@@ -731,6 +732,12 @@ impl<'a> Builder<'a> {
                 }
             }
             Item::Firmware(firmware) => self.path(firmware.part.span, scope, false),
+            Item::Fpga(fpga) => {
+                self.path(fpga.part.span, scope, false);
+                for port in &fpga.ports {
+                    self.path(port.net.span, scope, false);
+                }
+            }
             Item::Test(test) => {
                 if self.marking {
                     let (name, span) = (test.name.clone(), test.span);

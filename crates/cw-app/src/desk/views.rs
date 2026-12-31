@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Ui, pos2, vec2};
 use cw_core::geometry::Point;
+use cw_build::program::{Kind, Takes};
 use cw_pcb::Layer;
 use cw_view3d::{DrawMode, Viewer};
 
@@ -295,6 +296,9 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
                     context.commands.push(Command::RunLive);
                 }
                 crate::live::controls(ui, &mut workbench.live);
+            }
+            if !workbench.chips.is_empty() && workbench.kind == Kind::Mixed {
+                ui.menu_button("Programs", |ui| programs(ui, workbench)).response.on_hover_text("Which chips have a program");
             }
         }
         View::Assistant => chat::controls(ui, context.assistant),
@@ -642,12 +646,52 @@ fn live(ui: &mut Ui, rect: Rect, context: &mut Context) {
         let net = workbench.selected_net.clone();
         let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6));
         frame.show(ui, |ui| crate::live::show(ui, &mut workbench.live, net.as_deref()));
+    } else if workbench.kind == Kind::Electronics && !workbench.chips.is_empty() {
+        egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| {
+            ui.strong("Electronics only");
+            ui.label("Give a chip a program, and the project has both: the program runs on this circuit, here and in the tests.");
+            ui.add_space(8.0);
+            programs(ui, workbench);
+        });
+    } else if workbench.kind == Kind::Mixed && !workbench.has_firmware() {
+        empty(ui, rect, "Nothing to run", "The design of an FPGA is not simulated. Build writes the file of its pins");
     } else if workbench.has_firmware() {
         let hint = "Start runs the program on this circuit: its lights glow, and its buttons can be pressed";
         empty(ui, rect, "Not running", &context.keys.hint(ui.ctx(), hint, Command::RunLive));
     } else {
         let hint = "Name the program of an RP2040 or RP2350 in the code:  firmware U1 \"build/app.elf\"";
         empty(ui, rect, "No firmware", hint);
+    }
+}
+
+/// The chips that take a program, with what can be done about it.
+fn programs(ui: &mut Ui, workbench: &mut Workbench) {
+    for chip in workbench.chips.clone() {
+        ui.horizontal(|ui| {
+            ui.monospace(&chip.name);
+            ui.weak(chip.family());
+            let gateware = matches!(chip.takes, Takes::Gateware { .. });
+            if chip.programmed {
+                let hint = "Takes it out of the code. The files stay";
+                if ui.button("Remove its program").on_hover_text(hint).clicked() {
+                    workbench.remove_program(&chip);
+                }
+            } else if chip.is_supported() {
+                let (word, hint) = match gateware {
+                    true => ("Add a design", "A Verilog module with a port for each net, and the file of its pins when you build"),
+                    false => ("Add firmware", "A program to start from, for the Pico SDK, which knows the pins by their nets"),
+                };
+                if ui.button(word).on_hover_text(hint).clicked() {
+                    workbench.add_program(&chip, None);
+                }
+                let hint = if gateware { "A Verilog or VHDL file" } else { "An ELF, HEX or UF2 file" };
+                if ui.button("Use a file…").on_hover_text(hint).clicked() {
+                    workbench.wants_program = Some(chip);
+                }
+            } else {
+                ui.weak("not supported yet");
+            }
+        });
     }
 }
 

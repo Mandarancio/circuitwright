@@ -76,6 +76,8 @@ pub struct Lowered {
     pub tests: Vec<ast::TestBlock>,
     /// The programs of the chips.
     pub firmware: Vec<Firmware>,
+    /// The FPGAs that the code has a design for.
+    pub fpgas: Vec<crate::Fpga>,
     /// The symbols of the parts, those the design defines included. What
     /// reads the schematic's nets or draws it needs them.
     pub library: Vec<LibSymbol>,
@@ -292,6 +294,7 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
         routing: Routing::default(),
         tests: Vec::new(),
         firmware: Vec::new(),
+        fpgas: Vec::new(),
         names: BTreeMap::new(),
         netlist: netlist.clone(),
         meanings,
@@ -335,6 +338,45 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
             continue;
         }
         lowered.firmware.push(Firmware { reference, file: file.clone(), span: *place });
+    }
+    for item in &document.items {
+        let ast::Item::Fpga(fpga) = item else { continue };
+        let Some(reference) = names.part(&fpga.part.name) else {
+            lowered.warnings.push(names.unknown(&fpga.part.name, fpga.part.span));
+            continue;
+        };
+        if lowered.fpgas.iter().any(|other| other.reference == reference) {
+            let message = format!("`{}` has a design already", fpga.part.name);
+            lowered.warnings.push(Diagnostic::warning(fpga.part.span, message));
+            continue;
+        }
+        let mut ports: Vec<crate::fpga::Port> = Vec::new();
+        for port in &fpga.ports {
+            let Some(net) = names.net(&port.net.name) else {
+                lowered.warnings.push(names.unknown(&port.net.name, port.net.span));
+                continue;
+            };
+            if ports.iter().any(|other| other.name == port.name.name) {
+                let message = format!("there is a port `{}` already", port.name.name);
+                lowered.warnings.push(Diagnostic::warning(port.span, message));
+                continue;
+            }
+            ports.push(crate::fpga::Port {
+                name: port.name.name.clone(),
+                net,
+                pull: port.pull,
+                drive: port.drive.as_ref().map(|value| value.scaled()),
+                clock: port.clock.as_ref().map(|value| value.scaled()),
+                span: port.span,
+            });
+        }
+        lowered.fpgas.push(crate::Fpga {
+            reference,
+            top: fpga.top.as_ref().map(|top| top.name.clone()),
+            sources: fpga.sources.iter().map(|source| (source.file.clone(), source.span)).collect(),
+            ports,
+            span: fpga.part.span,
+        });
     }
     if stated {
         let items = names.board(board_items, &mut lowered.warnings);
