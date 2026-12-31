@@ -1,6 +1,8 @@
 //! What a model is told: the language, the project as it is now, and the
 //! talk so far, as much as there is room for.
 
+use std::collections::HashSet;
+
 use crate::Message;
 use crate::answer::shortened;
 
@@ -55,6 +57,7 @@ before you connect a part whose pins you do not know.
 - `use simulate`: runs the simulation and the tests, with your last change if \
 the user has not decided on it yet.
 - `use read_file`: a file of the project that was left out.
+- `use guide <heading>`: a section of the guide that was left out.
 - `use rules`: the linter's rules, or the text of the one named in the block.
 - `use search`: searches the web for the words in the block.
 - `use find_datasheet`: the address of a part's data sheet, by the part's name.
@@ -94,9 +97,123 @@ fn tokens(text: &str) -> usize {
     text.len() / 3 + 4
 }
 
-fn system(context: usize) -> String {
-    let tools = if context >= TOOL_ROOM { TOOLS } else { "" };
-    format!("{RULES}\n{tools}\n---\n\n{GUIDE}")
+/// The part of a context that the guide may fill with sections that nothing
+/// asks for.
+const GUIDE_SHARE: usize = 4;
+
+/// The sections that are always told; what is before the first one is too.
+const BASICS: [&str; 4] = ["Parts", "Supplies", "Connections", "Older forms"];
+
+/// The words by which the other sections are asked for, in the question or in
+/// the code. What nobody here thought of is still listed as left out.
+const TOPICS: [(&str, &[&str]); 15] = [
+    ("Parts of the libraries", &["library", "libraries", "kicad", "symbol", "chip", "regulator", "mosfet", "sensor"]),
+    ("Your own parts", &["part", "footprint", "pkg", "package"]),
+    ("The linter", &["linter", "lint", "allow", "interface", "warning", "mistake", "mistakes", "rule", "decoupling"]),
+    ("Simulation models", &["model", "models", "spice", "subckt", "npn", "mosfet", "transistor"]),
+    ("Circuits", &["circuit", "input", "output", "param", "module", "reuse"]),
+    ("Several files", &["import", "file", "files", "module"]),
+    ("Simulation", &["simulate", "simulation", "sweep", "curve", "plot", "frequency", "tran"]),
+    ("Tests", &["test", "tests", "check", "verify", "bounce", "press", "temperature", "duty"]),
+    ("Board", &["board", "pcb", "place", "route", "track", "tracks", "clearance", "layout", "width"]),
+    ("Tracks laid by hand", &["track", "tracks", "via", "vias"]),
+    ("Texts and places", &["text", "label", "sheet", "silkscreen", "print"]),
+    ("Size and mounting", &["size", "format", "outline", "hole", "holes", "mounting", "din", "case", "enclosure"]),
+    ("Layers and planes", &["layers", "layer", "plane", "planes", "keepout", "ground"]),
+    ("Pairs and equal lengths", &["pair", "pairs", "match", "differential", "usb", "ethernet", "length"]),
+    ("Impedance", &["impedance", "ohm", "stackup", "antenna", "rf", "usb"]),
+];
+
+/// The guide by its headings, those below another too, each with its text.
+/// The first has none.
+fn sections() -> Vec<(&'static str, &'static str)> {
+    let mut starts = vec![0];
+    let mut in_code = false;
+    let mut at = 0;
+    for line in GUIDE.split_inclusive('\n') {
+        if line.starts_with("```") {
+            in_code = !in_code;
+        } else if !in_code && (line.starts_with("## ") || line.starts_with("### ")) {
+            starts.push(at);
+        }
+        at += line.len();
+    }
+    let ends = starts.iter().skip(1).copied().chain([GUIDE.len()]);
+    let sections = starts.iter().zip(ends).map(|(start, end)| {
+        let text = &GUIDE[*start..end];
+        let heading = text.lines().next().filter(|line| line.starts_with("##")).unwrap_or_default();
+        (heading.trim_start_matches('#').trim(), text)
+    });
+    sections.collect()
+}
+
+/// A section of the guide by its heading, or what headings there are.
+pub fn section(wanted: &str) -> Result<String, String> {
+    let wanted = wanted.trim().trim_matches(['`', '"', '#', '.']).trim();
+    let sections = sections();
+    let found = sections.iter().find(|(heading, _)| !wanted.is_empty() && heading.eq_ignore_ascii_case(wanted));
+    found.map(|(_, text)| text.to_string()).ok_or_else(|| {
+        let headings: Vec<&str> = sections.iter().map(|section| section.0).filter(|name| !name.is_empty()).collect();
+        format!("the guide has no section `{wanted}`; it has {}", headings.join(", "))
+    })
+}
+
+/// How much of the guide a model gets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Extent {
+    /// What is asked for, and more while it takes little of the context.
+    Roomy,
+    /// Only what is asked for.
+    Asked,
+    /// Only what no code can do without.
+    Basics,
+}
+
+/// The guide for a talk `about` something, and the headings left out.
+fn guide(about: &str, context: usize, extent: Extent) -> (String, Vec<&'static str>) {
+    let words: HashSet<String> =
+        about.split(|c: char| !c.is_alphabetic()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect();
+    let sections = sections();
+    let asked = |heading: &str| {
+        let topic = TOPICS.iter().find(|topic| topic.0 == heading);
+        topic.is_some_and(|topic| topic.1.iter().any(|word| words.contains(*word)))
+    };
+    let mut taken: Vec<bool> = sections
+        .iter()
+        .map(|(heading, _)| {
+            heading.is_empty() || BASICS.contains(heading) || extent != Extent::Basics && asked(heading)
+        })
+        .collect();
+    let size = |taken: &[bool]| -> usize {
+        sections.iter().zip(taken).filter(|(_, taken)| **taken).map(|(section, _)| tokens(section.1)).sum()
+    };
+    if extent == Extent::Roomy {
+        let mut left = (context / GUIDE_SHARE).saturating_sub(size(&taken));
+        for (section, taken) in sections.iter().zip(&mut taken).filter(|(_, taken)| !**taken) {
+            if tokens(section.1) <= left {
+                left -= tokens(section.1);
+                *taken = true;
+            }
+        }
+    }
+    let told = sections.iter().zip(&taken).filter(|(_, taken)| **taken).map(|(section, _)| section.1).collect();
+    let left_out = sections.iter().zip(&taken).filter(|(_, taken)| !**taken).map(|(section, _)| section.0).collect();
+    (told, left_out)
+}
+
+fn system(about: &str, context: usize, extent: Extent) -> String {
+    let has_tools = context >= TOOL_ROOM;
+    let tools = if has_tools { TOOLS } else { "" };
+    let (guide, left_out) = guide(about, context, extent);
+    let mut system = format!("{RULES}\n{tools}\n---\n\n{guide}");
+    if !left_out.is_empty() {
+        let what = match has_tools {
+            true => "Before you write or explain any of it, get the section with `use guide`",
+            false => "Do not guess how any of it is written: say that you were not given that section",
+        };
+        system += &format!("\n---\n\nSections of this guide that were left out: {}. {what}.\n", left_out.join(", "));
+    }
+    system
 }
 
 /// How many tokens are kept for the answer: it may be as long as the file it
@@ -109,7 +226,8 @@ fn for_answer(project: &Project, context: usize) -> usize {
 /// file still fits, and some of the rest.
 pub fn room(project: &Project, context: usize) -> usize {
     let open = project.files.first().map_or(0, |file| tokens(&file.1));
-    let taken = tokens(&system(context)) + for_answer(project, context) + open + 200;
+    // The results may ask for more of the guide than there is now.
+    let taken = tokens(RULES) + tokens(TOOLS) + tokens(GUIDE) + for_answer(project, context) + open + 200;
     (context.saturating_sub(taken) * 3 * 2 / 3).max(600)
 }
 
@@ -122,10 +240,23 @@ pub fn messages(
     question: &str,
     context: usize,
 ) -> Result<Vec<Message>, String> {
-    let system = system(context);
     let open = project.files.first();
     let answer = for_answer(project, context);
-    let fixed = answer + tokens(&system) + tokens(question) + 50;
+    // What the talk is about: the code, the question and those before it.
+    let mut about = String::from(question);
+    let code = project.files.iter().map(|file| file.1.as_str());
+    for text in code.chain(past.iter().rev().take(3).map(|exchange| exchange.question.as_str())) {
+        about = about + "\n" + text;
+    }
+    let needs = |system: &str| answer + tokens(system) + tokens(question) + 50;
+    let mut system = String::new();
+    for extent in [Extent::Roomy, Extent::Asked, Extent::Basics] {
+        system = self::system(&about, context, extent);
+        if needs(&system) + open.map_or(0, |file| tokens(&file.1) + 20) <= context {
+            break;
+        }
+    }
+    let fixed = needs(&system);
     let mut room = context.saturating_sub(fixed);
     if let Some((name, text)) = open
         && context < fixed + tokens(text) + 20
@@ -187,4 +318,37 @@ pub fn messages(
     messages.extend(talk);
     messages.push(Message::user(format!("{now}\n---\n\n{question}")));
     Ok(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_section_is_a_basic_or_a_topic() {
+        let sections = sections();
+        assert_eq!(sections.iter().map(|section| section.1).collect::<String>(), GUIDE);
+        for (heading, _) in &sections[1..] {
+            let known = BASICS.contains(heading) || TOPICS.iter().any(|topic| topic.0 == *heading);
+            assert!(known, "`{heading}` of docs/language.md needs an entry in TOPICS");
+        }
+        for name in BASICS.iter().chain(TOPICS.iter().map(|topic| &topic.0)) {
+            assert!(section(name).is_ok(), "{name}");
+        }
+        assert!(section("nonsense").unwrap_err().contains("Impedance"));
+    }
+
+    #[test]
+    fn the_guide_is_what_the_talk_is_about() {
+        let (told, left_out) = guide("R1 = 50ohm", 8_000, Extent::Asked);
+        assert!(told.contains("### Impedance") && !told.contains("### Texts and places"));
+        assert!(left_out.contains(&"Texts and places") && !left_out.contains(&"Impedance"));
+        // With much room it is whole, and with little it stays small.
+        assert_eq!(guide("", 65_536, Extent::Roomy), (GUIDE.to_string(), vec![]));
+        for context in [8_192, 16_384] {
+            let (told, left_out) = guide("", context, Extent::Roomy);
+            assert!(tokens(&told) <= context / GUIDE_SHARE + 100, "{}", tokens(&told));
+            assert!(!left_out.is_empty());
+        }
+    }
 }

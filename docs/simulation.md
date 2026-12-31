@@ -54,6 +54,10 @@ test "a press counts once" {
 - `drive` on a supply takes its place. On another net it goes through 50 mΩ, so it wins over what else is there.
 - `open` and `short` break a part with two pins, to see what the circuit does then.
 
+**Plot** beside a result in the Tests view opens the curves of that test: the nets and parts that it names, and others
+under **More nets**. The time that the check looked at is shaded, and its limit is dashed. If one of several runs failed, it is
+that one. **Around the check** shows only that time.
+
 `temperature` is an estimate: the surroundings, plus the mean power times the part's `ThetaJA`, once it has settled. Give
 the part the `ThetaJA` of its data sheet, or the result says that it is a guess. It does not know the copper around the part.
 

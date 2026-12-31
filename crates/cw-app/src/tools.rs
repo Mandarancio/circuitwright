@@ -85,6 +85,11 @@ impl Bench {
                 tell(format!("Reading {short} for rules, which takes minutes"));
                 (format!("Looked for rules in {short}"), self.learn(&first, second.as_deref(), stop))
             }
+            "guide" => {
+                let words = format!("{} {}", call.name, call.text);
+                let heading = words.split_whitespace().collect::<Vec<_>>().join(" ");
+                (format!("Read the guide: {}", cut(&heading, 80)), cw_ai::prompt::section(&heading))
+            }
             "rule_guide" => {
                 let guide = rules::GUIDE.split("## Suggested rules").next().unwrap_or_default();
                 ("Read how rules are written".into(), Ok(guide.to_string()))

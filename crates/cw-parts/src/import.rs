@@ -357,12 +357,15 @@ mod tests {
         (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")) (pad "2" smd rect (at 3 0) (size 1 1) (layers "F.Cu"))
         (model "ACME1.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0))))"#;
 
-    struct Scratch(PathBuf);
+    /// A folder that may be made the open project, of which there is one: two
+    /// tests with a part of the same name would find each other's.
+    struct Scratch(PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     impl Scratch {
         fn new() -> Self {
+            let turn = crate::OPEN_PROJECT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let dir = std::env::temp_dir().join(format!("cw-import-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+            Self(dir, turn)
         }
     }
     impl Drop for Scratch {

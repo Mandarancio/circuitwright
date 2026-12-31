@@ -707,6 +707,34 @@ fn a_click_on_a_test_goes_to_its_check_in_the_code() {
 }
 
 #[test]
+fn the_curves_of_a_test_open_in_a_dialog() {
+    use cw_build::bench::{CheckPlot, Curves};
+    use cw_sim::series::{Series, Unit};
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Tests);
+    let curve = |name: &str| Series { name: name.into(), x: vec![0.0, 1.0, 2.0], y: vec![0.0, 5.0, 1.0], unit: Unit::Volts };
+    let curves = Curves { named: vec![curve("in"), curve("clean")], others: vec![curve("hidden")] };
+    let plot = CheckPlot { curves: std::sync::Arc::new(curves), about: "clean".into(), window: (0.5, 1.0), limit: Some(9.0) };
+    let sim = &mut window.desk.workbench.sim;
+    (sim.ran, sim.outcomes, sim.test_plots) = (true, outcomes(&["at rest", "over time"]), vec![None, Some(plot)]);
+    let output = window.frame(vec![]);
+    let button = find(&output, "Plot").expect("a button for the one with curves");
+    assert!((button.y - find(&output, "over time").unwrap().y).abs() < 6.0);
+    window.tap(button);
+    window.frame(vec![]);
+    let output = window.frame(vec![]);
+    let place = |name: &str| find(&output, name);
+    assert!(place("clean").unwrap().y < place("in").unwrap().y, "what the check is about comes first");
+    assert!(place("hidden").is_none());
+    let close = window.find("Around the check");
+    window.tap(close);
+    assert!(window.desk.workbench.sim.shown.as_ref().unwrap().close);
+    window.key(EguiKey::Escape);
+    window.frame(vec![]);
+    assert!(window.desk.workbench.sim.shown.is_none());
+}
+
+#[test]
 fn a_changed_layout_is_kept_with_the_project() {
     let mut window = Window::open();
     let file = window.dir.join(".elec/layout.toml");

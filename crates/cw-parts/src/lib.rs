@@ -14,3 +14,7 @@ pub mod web;
 
 pub use catalogue::{Catalogue, Entry, Filter, Sort};
 pub use draft::Draft;
+
+/// Held by a test while its project is the open one.
+#[cfg(test)]
+static OPEN_PROJECT: std::sync::Mutex<()> = std::sync::Mutex::new(());

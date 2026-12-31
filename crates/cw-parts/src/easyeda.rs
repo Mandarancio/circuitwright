@@ -834,6 +834,7 @@ mod tests {
         assert!(notice.contains("Ours, \"all\" of it"));
         assert!(into.join("models/BODY_1.step").is_file());
 
+        let _turn = crate::OPEN_PROJECT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         installed::use_project(&scratch.0);
         let footprint = cw_pcb::library::footprint("EasyEDA:SOT-4_X").unwrap();
         let pads: Vec<_> = footprint.pads.iter().map(|p| (p.number.as_str(), p.at, p.size, p.rotation)).collect();

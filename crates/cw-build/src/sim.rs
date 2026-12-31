@@ -23,6 +23,9 @@ pub struct Run {
     pub skipped: Vec<String>,
     /// The outcomes of the document's `test` blocks.
     pub outcomes: Vec<cw_doc::Outcome>,
+    /// What there is to see of each outcome; `None` for one at the resting
+    /// point.
+    pub test_plots: Vec<Option<crate::bench::CheckPlot>>,
     /// What went wrong.
     pub error: Option<String>,
 }
@@ -64,12 +67,13 @@ pub fn run_all(
         nets.map(|(net, value)| (net_label(&netlist, &net), value)).collect()
     };
     let heat = op.as_ref().map(|op| thermal::report(schematic, library, op, settings.ambient_c));
-    let outcomes = crate::bench::run(lowered, op.as_ref(), heat.as_ref(), settings);
+    let (outcomes, test_plots) = crate::bench::run(lowered, op.as_ref(), heat.as_ref(), settings);
     Run {
         voltages: op.as_ref().map(named).unwrap_or_default(),
         thermal: heat,
         skipped: spice::not_simulated_with(&netlist, models),
         outcomes,
+        test_plots,
         plot,
         error,
     }
@@ -221,7 +225,7 @@ fn reason<'a>(lines: &'a [&'a str]) -> Option<&'a [&'a str]> {
 
 /// How a net is called to the user: by its name, or, having none, by a pin
 /// on it.
-fn net_label(netlist: &cw_netlist::Netlist, name: &str) -> String {
+pub(crate) fn net_label(netlist: &cw_netlist::Netlist, name: &str) -> String {
     let net = netlist.nets.iter().find(|net| net.name == name);
     // A net nobody named is called by a UUID.
     match net.and_then(|net| net.pins.first()) {

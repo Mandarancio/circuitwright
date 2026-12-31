@@ -259,6 +259,7 @@ impl Desk {
         egui::CentralPanel::default().frame(ground).show(ctx, |ui| self.areas(ui, &mut commands));
         self.palette(ctx, &mut commands);
         self.helper.dialogs(ctx, &mut self.workbench);
+        crate::sim::test_dialog(ctx, &mut self.workbench.sim);
         shelf::dialogs(ctx, &mut self.shelf, &mut self.look, &mut self.workbench, &mut self.settings);
         self.learn_from_catalogue();
         if let Some(mut preferences) = self.preferences.take()
@@ -394,6 +395,7 @@ impl Desk {
         let dialog = self.palette.is_some()
             || self.preferences.is_some()
             || self.helper.is_open()
+            || self.workbench.sim.shown.is_some()
             || shelf;
         if dialog || self.asking() || self.covered {
             return Vec::new();

@@ -132,6 +132,24 @@ fn a_file_that_does_not_fit_is_said_and_not_cut() {
 }
 
 #[test]
+fn a_small_context_gets_less_of_the_guide_before_it_is_refused() {
+    let mut project = project();
+    let system = |project: &Project, question: &str, context: usize| {
+        messages(project, &[], question, context).map(|messages| messages[0].content.clone())
+    };
+    let whole = system(&project, "why?", 65_536).unwrap();
+    assert!(!whole.contains("were left out"));
+    let small = system(&project, "why?", 8_192).unwrap();
+    assert!(small.len() < whole.len() * 2 / 3 && small.contains("were left out: "));
+    assert!(!small.contains("use guide"), "no tools with so little room");
+    assert!(system(&project, "why?", 16_384).unwrap().contains("get the section with `use guide`"));
+    assert!(system(&project, "How do I make a 50 ohm track?", 8_192).unwrap().contains("### Impedance"));
+    // A file that did not fit beside the whole guide.
+    project.files[0].1 = "R1 = 10k\n".repeat(700);
+    assert!(system(&project, "place it on the board", 8_192).is_ok());
+}
+
+#[test]
 fn old_versions_of_files_are_not_repeated() {
     let answer = "Here:\n```ecl main.ecl\nR1 = 22k\n```";
     let past = |n: usize| Exchange { question: format!("q{n}"), answer: answer.into() };

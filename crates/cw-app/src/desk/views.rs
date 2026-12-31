@@ -943,14 +943,20 @@ fn results(ui: &mut Ui, rect: Rect, view: View, context: &mut Context) {
             _ if workbench.sim.outcomes.is_empty() => {
                 ui.weak("The code has no test blocks.");
             }
-            _ => test = sim::tests_ui(ui, &workbench.sim.outcomes),
+            _ => test = sim::tests_ui(ui, &workbench.sim.outcomes, &workbench.sim.test_plots),
         }
     });
     if picked.is_some() {
         workbench.select(picked);
     }
-    if test.is_some_and(|test| workbench.go_to_test(test)) {
-        context.commands.push(Command::Show(View::Editor));
+    match test {
+        Some(sim::TestClick::Code(test)) if workbench.go_to_test(test) => {
+            context.commands.push(Command::Show(View::Editor));
+        }
+        Some(sim::TestClick::Plot(outcome)) => {
+            workbench.sim.shown = Some(sim::Shown { outcome, ..Default::default() });
+        }
+        _ => {}
     }
 }
 

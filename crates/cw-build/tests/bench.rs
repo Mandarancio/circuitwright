@@ -115,6 +115,35 @@ fn a_filter_hides_the_bouncing_and_the_seed_of_a_failure_is_told() {
 }
 
 #[test]
+fn the_curves_kept_are_of_the_run_that_failed() {
+    let code = format!(
+        "{BUTTON}test \"rest\" {{ voltage VCC = 5V }}\ntest \"t\" {{\nrun 100ms\npress SW1 bounce 3ms\nrun 20ms\n\
+         count key falling = 1\nlevel clean = low\nseed 1\nrepeat 12\n}}\n"
+    );
+    let (document, _, _) = cw_lang::parse(&code);
+    let lowered = cw_doc::lower(&document).unwrap();
+    let run = run_all(&lowered, &[], &Settings::default());
+    assert!(run.test_plots[0].is_none() && run.test_plots.len() == 3);
+    let (count, level) = (run.test_plots[1].as_ref().unwrap(), run.test_plots[2].as_ref().unwrap());
+    let TestResult::Fail { got, .. } = run.outcomes[1].result else { panic!("{:?}", run.outcomes) };
+    let key = count.curves.named.iter().find(|series| series.name == "key").unwrap();
+    let (mut high, mut falls) = (true, 0.0);
+    for volts in &key.y {
+        if high && *volts <= 1.5 {
+            (high, falls) = (false, falls + 1.0);
+        } else if *volts >= 3.5 {
+            high = true;
+        }
+    }
+    assert_eq!(falls, got, "what is seen is what was counted");
+    assert!(count.window.0 == 0.0 && (count.window.1 - 0.12).abs() < 1e-9);
+    assert_eq!((level.about.as_str(), level.limit), ("clean", Some(1.5)));
+    let names: Vec<&str> = level.curves.named.iter().map(|series| series.name.as_str()).collect();
+    assert_eq!(names, ["SW1 closed", "key", "clean"]);
+    assert_eq!(level.curves.others.iter().map(|series| series.name.as_str()).collect::<Vec<_>>(), ["VCC"]);
+}
+
+#[test]
 fn a_transistor_is_as_hot_as_its_load_makes_it() {
     let circuit = |theta: &str| {
         format!(

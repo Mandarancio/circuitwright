@@ -6,7 +6,7 @@
 //! the same steps mean the same to whatever simulates them.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cw_core::oppoint::OpPoint;
@@ -15,6 +15,7 @@ use cw_doc::tests::{at_rest, not_run, outcome, verdict};
 use cw_doc::{Lowered, Outcome, TestResult};
 use cw_lang::ast::{ActionKind, Check, Edge, Step, TestBlock, TestKind, Wave, When};
 use cw_netlist::Netlist;
+use cw_sim::series::{Series, Unit};
 use cw_sim::spice::{self, Emitted, SymbolInstanceKind};
 use cw_sim::stimulus::{Signal, Steps, Stimulus, course, value_at};
 use cw_thermal::{DEFAULT_THETA_JA, ThermalReport, junction_temp_c, reference_of, theta_ja_of, watts};
@@ -29,8 +30,71 @@ const STEPS_A_ROUND: f64 = 100.0;
 const LOW: f64 = 0.3;
 const HIGH: f64 = 0.7;
 
-/// The outcomes of all tests, in the order of their checks.
-pub fn run(lowered: &Lowered, op: Option<&OpPoint>, heat: Option<&ThermalReport>, settings: &Settings) -> Vec<Outcome> {
+/// The most points of a curve to look at.
+const POINTS: usize = 4000;
+
+/// The curves of one run of a test.
+#[derive(Debug, Clone, Default)]
+pub struct Curves {
+    /// What the test names, in its order.
+    pub named: Vec<Series>,
+    /// The voltages of the other nets.
+    pub others: Vec<Series>,
+}
+
+/// What there is to see of one check.
+#[derive(Debug, Clone)]
+pub struct CheckPlot {
+    /// The run that decided it: of several the one that failed.
+    pub curves: Arc<Curves>,
+    /// The curve that the check is about, by its name.
+    pub about: String,
+    /// The time that it looked at.
+    pub window: (f64, f64),
+    /// Where the curve had to be, below or above.
+    pub limit: Option<f64>,
+}
+
+/// One run of a test: the outcome of each check, and what there is to see.
+#[derive(Default)]
+struct Ran {
+    outcomes: Vec<Outcome>,
+    plots: Vec<CheckPlot>,
+}
+
+/// The runs of one test so far. Of many runs only the curves that will be
+/// shown are kept.
+#[derive(Default)]
+struct Runs {
+    outcomes: BTreeMap<u32, Vec<Outcome>>,
+    plots: BTreeMap<u32, Vec<CheckPlot>>,
+    /// The first seed with which each check failed.
+    failed: Vec<Option<u32>>,
+}
+
+impl Runs {
+    fn add(&mut self, seed: u32, first: u32, ran: Ran) {
+        self.failed.resize(ran.outcomes.len(), None);
+        for (failed, outcome) in self.failed.iter_mut().zip(&ran.outcomes) {
+            if matches!(outcome.result, TestResult::Fail { .. }) {
+                *failed = Some(failed.map_or(seed, |before| before.min(seed)));
+            }
+        }
+        self.outcomes.insert(seed, ran.outcomes);
+        self.plots.insert(seed, ran.plots);
+        let failed = &self.failed;
+        self.plots.retain(|seed, _| *seed == first || failed.contains(&Some(*seed)));
+    }
+}
+
+/// The outcomes of all tests, in the order of their checks, and for each what
+/// there is to see: nothing for one at the resting point.
+pub fn run(
+    lowered: &Lowered,
+    op: Option<&OpPoint>,
+    heat: Option<&ThermalReport>,
+    settings: &Settings,
+) -> (Vec<Outcome>, Vec<Option<CheckPlot>>) {
     let netlist = cw_netlist::resolve(&lowered.schematic, &lowered.library);
     let circuit = Circuit::new(lowered, &netlist);
     let at_op = |kind: TestKind, name: &str| {
@@ -49,29 +113,36 @@ pub fn run(lowered: &Lowered, op: Option<&OpPoint>, heat: Option<&ThermalReport>
         .flat_map(|(index, test)| seeds(test).into_iter().map(move |seed| (index, seed)))
         .collect();
     let next = AtomicUsize::new(0);
-    let done: Mutex<HashMap<(usize, u32), Vec<Outcome>>> = Mutex::default();
+    let done: Mutex<HashMap<usize, Runs>> = Mutex::default();
     let threads = std::thread::available_parallelism().map_or(2, |count| count.get() / 2).clamp(1, 8);
     std::thread::scope(|scope| {
         for _ in 0..threads.min(jobs.len()) {
             scope.spawn(|| {
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let outcomes = circuit.over_time(&tests[job.0], job.1, settings);
-                    done.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(*job, outcomes);
+                    let (index, seed) = *job;
+                    let ran = circuit.over_time(&tests[index], seed, settings);
+                    let mut done = done.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    done.entry(index).or_default().add(seed, tests[index].seed.unwrap_or(1), ran);
                 }
             });
         }
     });
     let mut done = done.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut outcomes = Vec::new();
+    let mut plots = Vec::new();
     for (index, test) in tests.iter().enumerate() {
         if !test.is_timed() {
             outcomes.extend(at_rest(lowered, op, &at_op, test));
+            plots.resize(outcomes.len(), None);
             continue;
         }
-        let runs = seeds(test).into_iter().filter_map(|seed| Some((seed, done.remove(&(index, seed))?)));
-        outcomes.extend(worst(test, runs.collect()));
+        let runs = done.remove(&index).unwrap_or_default();
+        for (check, (seed, outcome)) in worst(test, runs.outcomes.into_iter().collect()).into_iter().enumerate() {
+            outcomes.push(outcome);
+            plots.push(runs.plots.get(&seed).and_then(|plots| plots.get(check)).cloned());
+        }
     }
-    outcomes
+    (outcomes, plots)
 }
 
 /// Whether something in a test is left to chance.
@@ -86,9 +157,9 @@ fn seeds(test: &TestBlock) -> Vec<u32> {
     (first..first.saturating_add(count)).collect()
 }
 
-/// Of several runs of a test the outcome of each check: the first that
-/// failed, or else could not be run.
-fn worst(test: &TestBlock, runs: Vec<(u32, Vec<Outcome>)>) -> Vec<Outcome> {
+/// Of several runs of a test the outcome of each check, and the seed of it:
+/// the first that failed, or else could not be run.
+fn worst(test: &TestBlock, runs: Vec<(u32, Vec<Outcome>)>) -> Vec<(u32, Outcome)> {
     let count = runs.len();
     (0..test.checks().count())
         .filter_map(|check| {
@@ -104,16 +175,17 @@ fn worst(test: &TestBlock, runs: Vec<(u32, Vec<Outcome>)>) -> Vec<Outcome> {
                     let of_all = if count > 1 { format!(", {times} of {count} runs failed") } else { String::new() };
                     outcome.note = Some(joined(outcome.note, format!("seed {seed}{of_all}")));
                 }
-                return Some(outcome);
+                return Some((seed, outcome));
             }
-            if let (Some((_, outcome)), _) = skipped {
-                return Some(outcome);
+            if let (Some(skipped), _) = skipped {
+                return Some(skipped);
             }
-            let mut outcome = runs.first()?.1[check].clone();
+            let (seed, first) = runs.first()?;
+            let mut outcome = first[check].clone();
             if count > 1 {
                 outcome.note = Some(joined(outcome.note, format!("in all {count} runs")));
             }
-            Some(outcome)
+            Some((*seed, outcome))
         })
         .collect()
 }
@@ -250,28 +322,30 @@ impl<'a> Circuit<'a> {
     }
 
     /// One test, with one seed.
-    fn over_time(&self, test: &TestBlock, seed: u32, settings: &Settings) -> Vec<Outcome> {
+    fn over_time(&self, test: &TestBlock, seed: u32, settings: &Settings) -> Ran {
+        let not_run = |reason: &str| Ran { outcomes: not_run(test, reason), plots: Vec::new() };
         let plan = match self.plan(test, seed) {
             Ok(plan) => plan,
-            Err(reason) => return not_run(test, &reason),
+            Err(reason) => return not_run(&reason),
         };
         let models = &self.lowered.models;
         let emitted = spice::emit_over_time(self.netlist, models, &plan.stimulus, plan.stop, plan.step);
         let (result, curves) = first_curves(&emitted, models, &settings.ngspice_path);
         let curves = match curves {
             Ok(curves) if !curves.is_empty() => curves,
-            curves => return not_run(test, &failure(&result, curves.err())),
+            curves => return not_run(&failure(&result, curves.err())),
         };
         let time = curves[0].x.clone();
         let end = time.last().copied().unwrap_or(0.0);
         if end < plan.stop * 0.999 {
             let reason = failure(&result, None);
-            return not_run(test, &format!("ngspice got to {} of {}: {reason}", quantity(end, "s"), quantity(plan.stop, "s")));
+            return not_run(&format!("ngspice got to {} of {}: {reason}", quantity(end, "s"), quantity(plan.stop, "s")));
         }
         let curves = curves.into_iter().map(|curve| (curve.name.to_lowercase(), curve.y)).collect();
         let traces = Traces { circuit: self, emitted: &emitted, plan: &plan, time, curves };
         let judged = test.checks().zip(&plan.moments);
-        judged.map(|(check, moment)| traces.judge(test, check, *moment, settings.ambient_c)).collect()
+        let outcomes = judged.map(|(check, moment)| traces.judge(test, check, *moment, settings.ambient_c)).collect();
+        Ran { outcomes, plots: traces.plots(test) }
     }
 
     /// The steps of a test on a time line.
@@ -547,7 +621,125 @@ fn rounds(edges: &[(f64, Edge)]) -> Vec<(f64, f64, f64)> {
 
 type Found = Result<(f64, Option<String>), String>;
 
+/// The curve that a check is about, as it is called in the plots.
+fn curve_name(kind: TestKind, target: &str) -> String {
+    match kind {
+        TestKind::Current => format!("I({target})"),
+        TestKind::Power | TestKind::Temperature => format!("P({target})"),
+        _ => target.to_string(),
+    }
+}
+
+/// A curve with few enough points to draw: of each stretch the lowest and the
+/// highest, so that no spike is lost.
+fn thinned(name: String, unit: Unit, time: &[f64], values: &[f64]) -> Series {
+    let mut series = Series::new(name, unit);
+    let points = time.len().min(values.len());
+    if points <= POINTS {
+        (series.x, series.y) = (time[..points].to_vec(), values[..points].to_vec());
+        return series;
+    }
+    let (from, to) = (time[0], time[points - 1]);
+    let stretch = (to - from) / (POINTS / 2 - 1) as f64;
+    let mut at = 0;
+    series.push(from, values[0]);
+    while at < points {
+        let end = time[at] + stretch;
+        let next = at + time[at..points].partition_point(|time| *time < end).max(1);
+        let by_value = |a: &usize, b: &usize| values[*a].total_cmp(&values[*b]);
+        let low = (at..next).min_by(by_value).unwrap_or(at);
+        let high = (at..next).max_by(by_value).unwrap_or(at);
+        for point in [low.min(high), low.max(high)] {
+            if series.x.last().is_none_or(|last| *last < time[point]) {
+                series.push(time[point], values[point]);
+            }
+        }
+        at = next;
+    }
+    if series.x.last().is_some_and(|last| *last < to) {
+        series.push(to, values[points - 1]);
+    }
+    series
+}
+
 impl Traces<'_> {
+    /// What there is to see of each check.
+    fn plots(&self, test: &TestBlock) -> Vec<CheckPlot> {
+        let mut curves = Curves::default();
+        let mut drawn = Vec::new();
+        for step in &test.steps {
+            let mut draw = |name: String, unit: Unit, values: Result<Vec<f64>, String>| {
+                if let Ok(values) = values
+                    && curves.named.iter().all(|known| known.name != name)
+                {
+                    curves.named.push(thinned(name, unit, &self.time, &values));
+                }
+            };
+            let mut net = |target: &str| {
+                let name = self.circuit.name(target);
+                draw(target.to_string(), Unit::Volts, name.clone().and_then(|name| self.volts(&name)));
+                drawn.extend(name);
+            };
+            match step {
+                Step::Check(check) if check.kind.is_of_net() => {
+                    net(&check.target);
+                    if let Some((second, _)) = &check.second {
+                        net(&second.name);
+                    }
+                }
+                Step::Check(check) => {
+                    let Ok(name) = self.circuit.name(&check.target) else { continue };
+                    let title = curve_name(check.kind, &check.target);
+                    match check.kind {
+                        TestKind::Current => draw(title, Unit::Amps, self.amps(&name)),
+                        TestKind::Power | TestKind::Temperature => draw(title, Unit::Watts, self.watts(&name)),
+                        _ => {}
+                    }
+                }
+                Step::Act(action) => match &action.kind {
+                    ActionKind::Drive { net: driven, .. } => net(&driven.name),
+                    ActionKind::Contact { part, .. } => {
+                        let steps = self.circuit.name(&part.name).ok();
+                        let steps = steps.and_then(|name| self.plan.stimulus.contacts.get(&name));
+                        let closed = steps.map(|steps| self.over(steps)).ok_or_else(String::new);
+                        draw(format!("{} closed", part.name), Unit::Unitless, closed);
+                    }
+                    _ => {}
+                },
+            }
+        }
+        for net in &self.circuit.netlist.nets {
+            let lonely = net.pins.len() < 2 && !self.circuit.rails.contains_key(net.name.as_str());
+            if lonely || net.name == "GND" || drawn.contains(&net.name) {
+                continue;
+            }
+            if let Ok(volts) = self.volts(&net.name) {
+                let name = crate::sim::net_label(self.circuit.netlist, &net.name);
+                curves.others.push(thinned(name, Unit::Volts, &self.time, &volts));
+            }
+        }
+        let curves = Arc::new(curves);
+        let one = |(check, moment): (&Check, &Moment)| {
+            let window = match (&check.when, check.kind) {
+                (When::Within(time) | When::For(time), _) => (moment.now, moment.now + time.scaled()),
+                (_, TestKind::Power | TestKind::Temperature | TestKind::Frequency | TestKind::Duty) => moment.last,
+                (_, TestKind::Count) => (moment.counted, moment.now),
+                (_, TestKind::Delay) => (0.0, moment.now),
+                _ => (moment.now, moment.now),
+            };
+            let limit = match check.kind {
+                TestKind::Node | TestKind::Current | TestKind::Power => Some(check.expected.scaled()),
+                TestKind::Level => {
+                    let levels = self.circuit.name(&check.target).and_then(|name| self.levels(&name, check));
+                    levels.ok().map(|(low, high)| if check.expected.scaled() > 0.5 { high } else { low })
+                }
+                _ => check.threshold.as_ref().map(|threshold| threshold.scaled()),
+            };
+            CheckPlot { curves: curves.clone(), about: curve_name(check.kind, &check.target), window, limit }
+        };
+        test.checks().zip(&self.plan.moments).map(one).collect()
+    }
+
     /// The voltage of a net, by what the schematic calls it.
     fn volts(&self, net: &str) -> Result<Vec<f64>, String> {
         if net == "GND" {
@@ -565,10 +757,10 @@ impl Traces<'_> {
         }
     }
 
-    /// The ohms of a resistor at each time.
-    fn ohms(&self, steps: &Steps) -> Vec<f64> {
-        let (times, ohms): (Vec<f64>, Vec<f64>) = course(steps).into_iter().unzip();
-        self.time.iter().map(|time| at(&times, &ohms, *time)).collect()
+    /// What changes in steps, at each time.
+    fn over(&self, steps: &Steps) -> Vec<f64> {
+        let (times, values): (Vec<f64>, Vec<f64>) = course(steps).into_iter().unzip();
+        self.time.iter().map(|time| at(&times, &values, *time)).collect()
     }
 
     fn branch(&self, source: &str) -> Option<&Vec<f64>> {
@@ -594,7 +786,7 @@ impl Traces<'_> {
         if let (Some(part), None) = (halves.next(), halves.next())
             && let (Some(a), Some(b)) = (self.node(&part.nodes[0]), self.node(&part.nodes[1]))
         {
-            let points = self.ohms(&part.ohms).into_iter().zip(a.iter().zip(b));
+            let points = self.over(&part.ohms).into_iter().zip(a.iter().zip(b));
             return Ok(points.map(|(ohms, (a, b))| (a - b) / ohms).collect());
         }
         Err(format!("no current of `{reference}` in the simulation"))
@@ -633,7 +825,7 @@ impl Traces<'_> {
         for part in self.emitted.resistors.iter().filter(|part| part.reference == reference) {
             let (a, b) = (self.node(&part.nodes[0]).ok_or_else(missing)?, self.node(&part.nodes[1]).ok_or_else(missing)?);
             let across: Vec<f64> = a.iter().zip(b).map(|(a, b)| a - b).collect();
-            let ohms = self.ohms(&part.ohms);
+            let ohms = self.over(&part.ohms);
             let amps: Vec<f64> = across.iter().zip(ohms).map(|(volts, ohms)| volts / ohms).collect();
             add(&across, &amps);
         }
@@ -811,6 +1003,19 @@ mod tests {
         let found = edges(&noisy, 1.0, 2.0);
         assert_eq!(found.iter().map(|edge| edge.1).collect::<Vec<_>>(), [Edge::Rising, Edge::Falling]);
         assert!((found[0].0 - 2.75).abs() < 1e-9, "{found:?}");
+    }
+
+    #[test]
+    fn a_thinned_curve_keeps_its_spikes_and_its_ends() {
+        let time: Vec<f64> = (0..100_000).map(f64::from).collect();
+        let mut values = vec![0.0; time.len()];
+        values[54_321] = 7.0;
+        values[77_777] = -3.0;
+        let thin = thinned("a".into(), Unit::Volts, &time, &values);
+        assert!(thin.len() <= POINTS + 2, "{}", thin.len());
+        assert!(thin.y.contains(&7.0) && thin.y.contains(&-3.0));
+        assert_eq!((thin.x[0], *thin.x.last().unwrap()), (0.0, 99_999.0));
+        assert!(thin.x.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]
