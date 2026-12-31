@@ -13,6 +13,7 @@ Circuitwright is an open-source EDA workbench: a Rust/egui desktop app with circ
 - `docs/rules.md` is the guide to the linter's rule files.
 - `docs/editors.md` is the guide to the language server in Emacs, Neovim and Helix.
 - `docs/features.md` lists the features and `docs/development.md` tells how to build, test and release.
+- The other guides in `docs/` are for users, and so is the wiki, which `docs/wiki.py` writes from them: a new guide needs a line in its `PAGES`.
 - `tasks/retarget-opensource-eda.md` and `tasks/prd*` predate the rebuild. Their statements that Emacs or Python is the delivery target are superseded.
 
 ## Commands

@@ -40,6 +40,12 @@ makes the release. Started by hand it only builds. On your own computer
 `sh assets/appimage/build.sh` does the same, with
 [appimagetool](https://github.com/AppImage/appimagetool).
 
+## The wiki
+
+It is written from the guides in `docs/` by `docs/wiki.py`, which
+`.github/workflows/wiki.yml` runs after each change to them. Change the guides, not the wiki. A
+new guide needs a line in `PAGES` there.
+
 ## The web page
 
 It is `site/index.html`. `.github/workflows/pages.yml` puts it on GitHub Pages with the

@@ -18,6 +18,30 @@ fn every_piece_of_code_in_the_guide_is_read() {
     }
 }
 
+/// Those in the other guides too, and the board of the tutorial is sound.
+#[test]
+fn the_code_in_the_other_guides_is_right() {
+    let mut whole = 0;
+    for entry in std::fs::read_dir(root().join("docs")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "md") {
+            continue;
+        }
+        let guide = std::fs::read_to_string(&path).unwrap();
+        for piece in guide.split("```ecl\n").skip(1).map(|rest| rest.split("```").next().unwrap()) {
+            let (document, problems, _) = cw_lang::parse(piece);
+            assert!(problems.is_empty(), "{}: {problems:?}\n{piece}", path.display());
+            if path.ends_with("getting-started.md") && piece.contains("VBAT = ") && piece.contains("board {") {
+                let lowered = cw_doc::lower(&document).unwrap();
+                assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
+                assert!(cw_pcb::ratsnest(lowered.board.as_ref().unwrap()).is_empty());
+                whole += 1;
+            }
+        }
+    }
+    assert_eq!(whole, 1);
+}
+
 #[test]
 fn the_first_and_the_parts_example_lower() {
     let guide = std::fs::read_to_string(root().join("docs/language.md")).unwrap();

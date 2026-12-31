@@ -69,6 +69,7 @@ This installs `circuitwright` (the application, `cw` for short) and `circuitwrig
 Install [KiCad 10](https://www.kicad.org/download) with its libraries for the parts in
 them, the 3D view and Gerbers, and [ngspice](https://ngspice.sourceforge.io) for
 simulation. The first example does without KiCad.
+[More on the installation](docs/installation.md)
 
 ## First steps
 
@@ -91,6 +92,15 @@ To start from a KiCad project, choose **Import from KiCad…** in the welcome di
 
 ## Documentation
 
+All of it is also in the [wiki](https://github.com/Mandarancio/circuitwright/wiki).
+
+- [Your first board](docs/getting-started.md), step by step
+- [The window](docs/application.md), its views and keys
+- [Designing a board](docs/boards.md)
+- [Simulation, tests and heat](docs/simulation.md)
+- [Parts and libraries](docs/parts.md)
+- [Working with KiCad](docs/kicad.md)
+- [Problems and answers](docs/troubleshooting.md)
 - [The `.ecl` language](docs/language.md)
 - [Features](docs/features.md) and [examples](docs/examples.md)
 - [The command line](docs/cli.md), also for CI
