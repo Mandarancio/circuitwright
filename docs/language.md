@@ -313,7 +313,7 @@ test "it starts and listens" {
 Its pins are found by their names, `GPIO14` or `GPIO26/ADC0`. All other steps and
 checks work as well: what the pins do is part of the simulation. Each `console`
 looks at what came after the text that the last one found. `when` waits for a
-`console` or a `level` while the test goes on, and then does what is in its block.
+`console`, a `bus` or a `level` while the test goes on, and then does what is in its block.
 The chip sees its nets as high, low or floating, without the time that a capacitor
 takes, and its ADC has no input yet.
 
@@ -323,7 +323,9 @@ A sensor on its I2C or SPI answers by a model, a file with its registers:
 behaviour U2 "models/tmp102.toml"
 ```
 
-`set U2 temperature 18C` in a test then sets what it measures. [How to write a model](models.md).
+`set U2 temperature 18C` in a test then sets what it measures, and
+`bus U2 contains "read 48: 12 00"` looks at what went over its bus, as `console` does
+at what was said. [How to write a model](models.md).
 
 ## FPGA
 

@@ -387,26 +387,35 @@ pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>) {
     console(ui, live, &chips, &mut state.chip, &mut state.line);
 }
 
+/// What follows a chip's name for what goes over its bus.
+const BUS: &str = " bus";
+
 fn console(ui: &mut Ui, live: &Live, chips: &[(String, bool)], chip: &mut String, line: &mut String) {
-    let all = live.chips();
+    let mut all = live.chips().to_vec();
+    all.extend(live.state().passed.keys().map(|name| format!("{name}{BUS}")));
     if !all.contains(chip) {
         *chip = all.first().cloned().unwrap_or_default();
     }
     ui.horizontal(|ui| {
         ui.label("Console");
         for name in all {
-            ui.selectable_value(chip, name.clone(), name);
+            let tab = ui.selectable_value(chip, name.clone(), &name);
+            if name.ends_with(BUS) {
+                tab.on_hover_text("What goes over I2C and SPI, a line for each transfer");
+            }
         }
         if chips.iter().any(|(name, stopped)| name == chip && *stopped) {
             ui.colored_label(theme::BAD, "crashed");
         }
     });
-    let height = (ui.available_height() - 34.0).max(40.0);
+    let bus = chip.strip_suffix(BUS);
+    let height = (ui.available_height() - if bus.is_some() { 0.0 } else { 34.0 }).max(40.0);
     egui::Frame::NONE.fill(theme::CANVAS).inner_margin(6.0).show(ui, |ui| {
         let scroll = egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink(false);
         scroll.max_height(height - 12.0).show(ui, |ui| {
             let shown = live.state();
-            let said = shown.said.get(chip).map(String::as_str).unwrap_or_default();
+            let said = bus.map_or_else(|| shown.said.get(chip), |chip| shown.passed.get(chip));
+            let said = said.map(String::as_str).unwrap_or_default();
             // Only the end of it: all is laid out anew in each frame.
             let from = said.len().saturating_sub(8000);
             let from = (from..=said.len()).find(|at| said.is_char_boundary(*at)).unwrap_or(0);
@@ -414,6 +423,9 @@ fn console(ui: &mut Ui, live: &Live, chips: &[(String, bool)], chip: &mut String
             ui.add(egui::Label::new(text).wrap().selectable(true));
         });
     });
+    if bus.is_some() {
+        return;
+    }
     ui.horizontal(|ui| {
         let width = ui.available_width() - 60.0;
         let hint = format!("A line for {chip}");

@@ -530,10 +530,11 @@ impl Parser {
         let word = self.eat_ident();
         let kind = match word.as_ref().map(|word| word.name.as_str()) {
             Some("console") => TestKind::Console,
+            Some("bus") => TestKind::Bus,
             Some("level") => TestKind::Level,
             _ => {
                 let span = word.map_or(start, |word| word.span);
-                self.error(span, "`when` waits for a `console` or a `level`".into());
+                self.error(span, "`when` waits for a `console`, a `bus` or a `level`".into());
                 return None;
             }
         };
@@ -650,7 +651,7 @@ impl Parser {
 
     fn parse_check(&mut self, start: Span, kind: TestKind) -> Option<Check> {
         let target = self.expect_path()?;
-        if matches!(kind, TestKind::Console | TestKind::Running) {
+        if matches!(kind, TestKind::Console | TestKind::Bus | TestKind::Running) {
             return self.parse_check_of_firmware(start, kind, target);
         }
         let (mut edge, mut second) = (None, None);
@@ -753,7 +754,7 @@ impl Parser {
     fn parse_check_of_firmware(&mut self, start: Span, kind: TestKind, target: Ident) -> Option<Check> {
         let mut text = None;
         let mut when = When::Now;
-        if kind == TestKind::Console {
+        if kind != TestKind::Running {
             if !self.eat_word("contains") {
                 self.expected("`contains` and a text");
                 return None;

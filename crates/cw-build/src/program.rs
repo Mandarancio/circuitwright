@@ -298,7 +298,7 @@ pub fn remove(editor: &mut Editor, document: &Document, chip: &Chip) -> usize {
 
 /// Whether a test asks for something of a program.
 fn needs(test: &TestBlock, is_it: &dyn Fn(&str) -> bool) -> bool {
-    let check = |check: &cw_lang::ast::Check| matches!(check.kind, TestKind::Console | TestKind::Running) && is_it(&check.target);
+    let check = |check: &cw_lang::ast::Check| matches!(check.kind, TestKind::Console | TestKind::Bus | TestKind::Running) && is_it(&check.target);
     let action = |action: &cw_lang::ast::Action| matches!(&action.kind, ActionKind::Send { part, .. } if is_it(&part.name));
     test.steps.iter().any(|step| match step {
         Step::Check(one) => check(one),

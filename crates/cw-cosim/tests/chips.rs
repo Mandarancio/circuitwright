@@ -261,6 +261,13 @@ fn firmware_reads_a_modelled_sensor() {
         // 100 degrees are 12800 steps. Only it answers, and only at 0x48.
         assert_eq!(text(&mut cosim).replace('\r', ""), "found 48\nsent 1 read 2\n3200\n", "{chip}");
         assert_eq!(cosim.troubles(), [], "{chip}");
+        // Both ends tell of it, the sensor only of what is for it.
+        let passed = cosim.passed();
+        let theirs = "read 48: 32\nwrite 48: 00\nread 48: 32 00\n";
+        assert_eq!(passed[1], ("U2".into(), theirs.into()), "{chip}");
+        assert!(passed[0].1.starts_with("read 08: no answer\nread 09: no answer\n"), "{chip}");
+        assert!(passed[0].1.ends_with("read 77: no answer\nwrite 48: 00\nread 48: 32 00\n"), "{chip}: {}", passed[0].1);
+        assert_eq!(cosim.passed(), []);
         // 400 kHz on the wire.
         let rises: Vec<f64> = edges(&cosim, "scl").iter().filter(|(_, high)| *high).map(|(at, _)| *at).collect();
         assert!((rises[3] - rises[2] - 2.5e-6).abs() < 0.1e-6, "{chip}: {:?}", &rises[..5]);
@@ -290,6 +297,14 @@ fn firmware_reads_and_writes_registers_over_spi() {
             cosim.run(50 * MS).unwrap();
             let said = text(&mut cosim);
             assert!(said.contains(wanted), "{chip}, mode {mode}: {said}");
+            let passed = cosim.passed();
+            let theirs = match mode {
+                0 => "10 5a -> 00 00\n90 00 -> 00 5a\na0 00 00 -> 00 12 5b\n",
+                _ => "10 5d -> 00 00\n90 00 -> 00 5d\na0 00 00 -> 00 12 5e\n",
+            };
+            for (who, passed) in passed {
+                assert!(passed.contains(theirs), "{chip}, mode {mode}, {who}: {passed}");
+            }
         }
     }
 }

@@ -86,6 +86,11 @@ pub trait Engine {
         false
     }
 
+    /// The transfers on its buses since the last call, a line for each.
+    fn passed(&mut self) -> String {
+        String::new()
+    }
+
     /// What the program has said since the last call, on each of its serial
     /// ports.
     fn said(&mut self) -> Vec<(u8, Vec<u8>)>;

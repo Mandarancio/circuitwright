@@ -273,7 +273,7 @@ pub enum Step {
 /// What is done as soon as something is so, while the test goes on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    /// A `console` or a `level`.
+    /// A `console`, a `bus` or a `level`.
     pub check: Check,
     pub actions: Vec<Action>,
     pub span: Span,
@@ -406,13 +406,15 @@ pub enum TestKind {
     Delay,
     /// `console <part> contains "text"`: what its firmware has said.
     Console,
+    /// `bus <part> contains "read 48: 32 00"`: what went over its bus.
+    Bus,
     /// `running <part>`: its firmware has not crashed.
     Running,
 }
 
 impl TestKind {
     /// The words for them, the older ones last.
-    pub const WORDS: [(&'static str, TestKind); 13] = [
+    pub const WORDS: [(&'static str, TestKind); 14] = [
         ("voltage", TestKind::Node),
         ("current", TestKind::Current),
         ("value", TestKind::Value),
@@ -424,6 +426,7 @@ impl TestKind {
         ("count", TestKind::Count),
         ("delay", TestKind::Delay),
         ("console", TestKind::Console),
+        ("bus", TestKind::Bus),
         ("running", TestKind::Running),
         ("node", TestKind::Node),
     ];
@@ -440,7 +443,7 @@ impl TestKind {
 
     /// Whether it says nothing about one moment.
     pub fn needs_time(self) -> bool {
-        matches!(self, Self::Frequency | Self::Duty | Self::Count | Self::Delay | Self::Console | Self::Running)
+        matches!(self, Self::Frequency | Self::Duty | Self::Count | Self::Delay | Self::Console | Self::Bus | Self::Running)
     }
 
     /// The unit it is told in.
@@ -452,7 +455,7 @@ impl TestKind {
             Self::Temperature => "°C",
             Self::Frequency => "Hz",
             Self::Delay => "s",
-            Self::Value | Self::Duty | Self::Count | Self::Console | Self::Running => "",
+            Self::Value | Self::Duty | Self::Count | Self::Console | Self::Bus | Self::Running => "",
         }
     }
 }

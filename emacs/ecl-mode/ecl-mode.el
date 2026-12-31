@@ -43,7 +43,7 @@
                      "footprint" "model"
                      "voltage" "current" "value" "power" "temperature" "level" "frequency" "duty" "count" "delay"
                      "run" "press" "release" "set" "drive" "open" "short" "repeat" "seed"
-                     "firmware" "console" "running" "send" "when"
+                     "firmware" "console" "bus" "running" "send" "when"
                      "fpga" "source" "port" "clock" "behaviour"))
           symbol-end)
      1 font-lock-keyword-face)

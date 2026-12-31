@@ -92,6 +92,31 @@ range = [0, 3.3]
 start = 1.0
 ```
 
+## What went over the bus
+
+A test can look at the bytes, and in the **Live** view each chip on a bus has a tab beside the console, **U2 bus**, with a line for each
+transfer:
+
+```ecl
+test "it asks for the temperature" {
+    bus U2 contains "write 48: 00" within 100ms
+    bus U2 contains "read 48: 12 00"
+}
+```
+
+| Line | |
+|---|---|
+| `write 48: 00` | the microcontroller has sent the byte 00 to the address 48 |
+| `read 48: 12 00` | it has got two bytes from there |
+| `read 49: no answer` | nobody has that address |
+| `write 48: 00 7f refused` | the device did not acknowledge the last byte |
+| `write 48: the data line stays low` | there is no pull-up, or something holds the line |
+| `90 00 -> 00 5a` | on SPI: what went to the device, and what came from it meanwhile |
+
+All numbers are hexadecimal. Like `console`, each `bus` looks at what came after the text that the last one found, and `when` can wait
+for it. Name the device with a model, which has the transfers that are for it, or the microcontroller, which has all that it asks
+for. An FPGA has none: name the chip at the other end.
+
 ## What a model does not do
 
 - It answers at once. It does not take the time that a measurement takes, and never holds the clock.

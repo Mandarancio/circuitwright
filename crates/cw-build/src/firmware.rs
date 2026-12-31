@@ -161,11 +161,20 @@ enum Deed {
     Send(String, String),
 }
 
+/// Where a check looks for its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum On {
+    Console,
+    Bus,
+}
+
 /// What a run of the firmware has given.
 #[derive(Default)]
 pub(crate) struct Played {
     /// What each chip said, and when.
     said: Vec<(f64, String, Vec<u8>)>,
+    /// The transfers that each chip on a bus had, and until when.
+    passed: Vec<(f64, String, Vec<u8>)>,
     /// When a chip crashed, and how.
     pub stopped: Vec<(f64, String, String)>,
     pub pins: Vec<PinSource>,
@@ -174,12 +183,18 @@ pub(crate) struct Played {
 }
 
 impl Played {
-    /// Looks for a text in what a chip said until a time, after so many
+    /// Looks for a text in what a chip said, or on its bus, until a time, after so many
     /// bytes. Gives the bytes until its end and when that was said, or else
     /// what was said instead.
-    pub fn find(&self, chip: &str, from: usize, until: f64, wanted: &str) -> Result<(usize, f64), String> {
+    pub fn find(&self, on: On, chip: &str, from: usize, until: f64, wanted: &str) -> Result<(usize, f64), String> {
         let mut all = Vec::new();
-        let theirs = self.said.iter().filter(|(at, who, _)| who == chip && *at <= until * (1.0 + 1e-9));
+        // The numbers on a bus are written small.
+        let small = wanted.to_lowercase();
+        let (source, wanted) = match on {
+            On::Console => (&self.said, wanted),
+            On::Bus => (&self.passed, small.as_str()),
+        };
+        let theirs = source.iter().filter(|(at, who, _)| who == chip && *at <= until * (1.0 + 1e-9));
         for (at, _, bytes) in theirs {
             // The text may have begun in what came before.
             let start = from.max((all.len() + 1).saturating_sub(wanted.len())).min(all.len() + bytes.len());
@@ -194,10 +209,14 @@ impl Played {
         let rest = String::from_utf8_lossy(&all[from.min(all.len())..]).into_owned();
         let more = if from > 0 { " more" } else { "" };
         Err(match rest.trim().lines().last() {
+            None if on == On::Bus => format!("there was no{more} transfer"),
             None => format!("it said nothing{more}"),
             Some(last) => {
                 let short: String = last.chars().take(60).collect();
-                format!("the last it said was {short:?}")
+                match on {
+                    On::Console => format!("the last it said was {short:?}"),
+                    On::Bus => format!("the last transfer was {short:?}"),
+                }
             }
         })
     }
@@ -293,6 +312,7 @@ impl Player {
         self.cosim.run((now + LOOK).min(next).min(self.stop))?;
         let at = self.now();
         self.played.said.extend(self.cosim.said().into_iter().map(|said| (at, said.reference, said.bytes)));
+        self.played.passed.extend(self.cosim.passed().into_iter().map(|(chip, text)| (at, chip, text.into_bytes())));
         for trouble in self.cosim.troubles() {
             match trouble.kind {
                 TroubleKind::Stopped => self.played.stopped.push((seconds(trouble.at), trouble.reference, trouble.text)),
@@ -302,11 +322,12 @@ impl Player {
         Ok(true)
     }
 
-    /// Whether a chip has said something since a time.
-    pub fn said(&self, chip: &str, since: f64, wanted: &str) -> bool {
-        let before = self.played.said.iter().filter(|(at, who, _)| who == chip && *at < since);
+    /// Whether a chip has said something since a time, or its bus had it.
+    pub fn said(&self, on: On, chip: &str, since: f64, wanted: &str) -> bool {
+        let source = if on == On::Bus { &self.played.passed } else { &self.played.said };
+        let before = source.iter().filter(|(at, who, _)| who == chip && *at < since);
         let before = before.map(|(_, _, bytes)| bytes.len()).sum();
-        self.played.find(chip, before, f64::INFINITY, wanted).is_ok()
+        self.played.find(on, chip, before, f64::INFINITY, wanted).is_ok()
     }
 
     /// Whether a net has had such a voltage since a time.

@@ -266,6 +266,8 @@ fn a_sensor_is_set_while_it_runs() {
     let state = live.state().clone();
     let sense = &state.senses[&("U2".to_string(), "temperature".to_string())];
     assert_eq!((sense.value, sense.unit.as_str()), (50.0, "C"));
+    let passed = &state.passed;
+    assert!(passed["U2"].ends_with("read 48: 19 00\n") && passed["U1"].contains("read 49: no answer\n"), "{passed:?}");
     drop(live);
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -286,8 +288,25 @@ fn the_thermostat_heats_when_it_is_cold() {
     let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/thermostat/main.ecl");
     let design = Design::open_unrouted(&entry);
     let run = run_all(design.lowered.as_ref().unwrap(), &[], &Settings::default());
-    assert_eq!(run.outcomes.len(), 11);
+    assert_eq!(run.outcomes.len(), 13);
     for outcome in &run.outcomes {
         assert!(matches!(outcome.result, TestResult::Pass(_)), "{outcome:?}");
     }
+}
+
+#[test]
+fn a_test_looks_at_the_bus() {
+    let code = "test \"asked\" {\n set U2 temperature 100C\n bus U1 contains \"read 47: no answer\" within 50ms\n \
+        bus U2 contains \"write 48: 00\" within 100ms\n bus U2 contains \"READ 48: 32 00\"\n bus U2 contains \"read 48\"\n}\n\
+        test \"when\" {\n when bus U2 contains \"read 48\" { set U2 temperature 0C }\n console U1 contains \"0000\" within 100ms\n}\n\
+        test \"no bus\" {\n bus R1 contains \"00\" within 1ms\n}\n\
+        test \"never\" {\n when bus R1 contains \"00\" { set U2 temperature 0C }\n run 1ms\n running U1\n}\n";
+    let (folder, design) = sensor(MODEL, code);
+    let run = run_all(design.lowered.as_ref().unwrap_or_else(|| panic!("{:?}", design.problems)), &[], &Settings::default());
+    std::fs::remove_dir_all(&folder).unwrap();
+    let said: Vec<String> = run.outcomes.iter().map(|outcome| format!("{:?} {:?}", outcome.result, outcome.note)).collect();
+    assert!([0, 1, 2, 4].iter().all(|index: &usize| said[*index].starts_with("Pass")), "{said:#?}");
+    // Each looks at what came after the one before.
+    assert!(said[3].starts_with("Fail") && said[3].contains("on the bus") && said[3].contains("no more transfer"), "{said:#?}");
+    assert!(said[5..].iter().all(|said| said.contains("the bus of `R1` is not followed")), "{said:#?}");
 }

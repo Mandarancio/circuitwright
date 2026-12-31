@@ -106,6 +106,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("test", "count", "the edges of a net since the last count: `count EN rising = 1`"),
     ("test", "delay", "between two edges: `delay in rising to out rising < 1ms`"),
     ("test", "console", "what the firmware has said since the last such check: `console U3 contains \"ready\" within 1s`"),
+    ("test", "bus", "what went over I2C or SPI since the last such check: `bus U2 contains \"read 48: 32 00\"`"),
     ("test", "running", "that the firmware has not crashed: `running U3`"),
     ("test", "send", "a line to the serial port of a chip: `send U3 \"speed 50\"`"),
     ("test", "when", "does something once the firmware does: `when console U3 contains \"ready\" { press SW1 }`"),
@@ -438,7 +439,7 @@ impl Project {
                 words("test").into_iter().filter(|word| DONE.contains(&word.label.as_str())).collect()
             }
             "test" | "when" if line.len() == 1 => match first {
-                "when" => words("test").into_iter().filter(|word| ["console", "level"].contains(&word.label.as_str())).collect(),
+                "when" => words("test").into_iter().filter(|word| ["console", "bus", "level"].contains(&word.label.as_str())).collect(),
                 "voltage" | "node" | "level" | "frequency" | "duty" | "count" | "delay" | "drive" => self.things(scope),
                 "run" | "repeat" | "seed" => Vec::new(),
                 _ => self.all_parts(SHEET),
@@ -458,9 +459,9 @@ impl Project {
                 let after_number = matches!(last, Some(Token::Number { .. })) || said("high") || said("low");
                 match first {
                     "level" if line.len() == 1 => self.things(scope),
-                    "console" if line.len() == 1 => self.all_parts(SHEET),
-                    "console" if line.len() == 2 => some("in test", &["contains"]),
-                    "console" if matches!(last, Some(Token::Str { .. })) => some("on board", &["within"]),
+                    "console" | "bus" if line.len() == 1 => self.all_parts(SHEET),
+                    "console" | "bus" if line.len() == 2 => some("in test", &["contains"]),
+                    "console" | "bus" if matches!(last, Some(Token::Str { .. })) => some("on board", &["within"]),
                     "drive" if line.len() == 2 => words("signal"),
                     "press" | "release" if line.len() == 2 => some("in test", &["bounce"]),
                     "delay" if said("to") => self.things(scope),

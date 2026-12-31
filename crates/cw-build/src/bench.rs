@@ -24,7 +24,7 @@ use cw_sim::stimulus::{Signal, Steps, Stimulus, course, value_at};
 use cw_thermal::{DEFAULT_THETA_JA, ThermalReport, junction_temp_c, reference_of, theta_ja_of, watts};
 
 use crate::Settings;
-use crate::firmware::{self, Boards, Played};
+use crate::firmware::{self, Boards, On, Played};
 use crate::sim::{failure, first_curves, quantity};
 
 /// The most steps ngspice may take, and the fewest for one round of a signal.
@@ -153,6 +153,10 @@ pub fn run(
     }
     let troubles = troubles.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
     (outcomes, plots, troubles.into_iter().collect())
+}
+
+fn on(kind: TestKind) -> On {
+    if kind == TestKind::Bus { On::Bus } else { On::Console }
 }
 
 /// Whether something in a test is left to chance.
@@ -376,7 +380,7 @@ impl<'a> Circuit<'a> {
         let mut heard = HashMap::new();
         let judged = test.checks().zip(&plan.moments);
         let judge = |(check, moment): (&Check, &Moment)| match (check.kind, &played) {
-            (TestKind::Console | TestKind::Running, Some(played)) => self.judge_firmware(test, check, *moment, played, &mut heard),
+            (TestKind::Console | TestKind::Bus | TestKind::Running, Some(played)) => self.judge_firmware(test, check, *moment, played, &mut heard),
             _ => traces.judge(test, check, *moment, settings.ambient_c),
         };
         let outcomes = judged.map(judge).collect();
@@ -415,6 +419,9 @@ impl<'a> Circuit<'a> {
                     if self.boards.is_none() {
                         return Err("`when` goes by the firmware of a chip, and none has any".into());
                     }
+                    if event.check.kind == TestKind::Bus {
+                        self.on_bus(&event.check.target)?;
+                    }
                     // Whether it can be done is told now, not when it is.
                     let mut trial = Stimulus::default();
                     for action in &event.actions {
@@ -452,6 +459,16 @@ impl<'a> Circuit<'a> {
         match firmware::chips(self.lowered).contains(&reference) {
             true => Ok(reference),
             false => Err(format!("`{said}` has no firmware: name it, as in `firmware {said} \"app.elf\"`")),
+        }
+    }
+
+    /// The chip that the code calls so, whose bus is known.
+    fn on_bus(&self, said: &str) -> Result<String, String> {
+        let reference = self.name(said)?;
+        let all = self.lowered.firmware.iter().chain(&self.lowered.behaviours);
+        match all.into_iter().any(|chip| chip.reference == reference) {
+            true => Ok(reference),
+            false => Err(format!("the bus of `{said}` is not followed: name a chip with a model, or the microcontroller that asks")),
         }
     }
 
@@ -571,7 +588,7 @@ impl<'a> Circuit<'a> {
                 let name = self.name(&event.check.target)?;
                 let is_so = since <= now
                     && match event.check.kind {
-                        TestKind::Console => player.said(&name, since, event.check.text.as_deref().unwrap_or_default()),
+                        TestKind::Console | TestKind::Bus => player.said(on(event.check.kind), &name, since, event.check.text.as_deref().unwrap_or_default()),
                         _ => {
                             let (low, high) = self.levels_of(&name, &event.check, None)?;
                             let wants_high = event.check.expected.scaled() > 0.5;
@@ -621,9 +638,10 @@ impl<'a> Circuit<'a> {
         check: &Check,
         moment: Moment,
         played: &Played,
-        heard: &mut HashMap<String, usize>,
+        heard: &mut HashMap<(On, String), usize>,
     ) -> Outcome {
-        let chip = match self.chip(&check.target) {
+        let chip = if check.kind == TestKind::Bus { self.on_bus(&check.target) } else { self.chip(&check.target) };
+        let chip = match chip {
             Ok(chip) => chip,
             Err(reason) => return outcome(test, check, Err(reason)),
         };
@@ -639,13 +657,14 @@ impl<'a> Circuit<'a> {
             }
         } else {
             let wanted = check.text.as_deref().unwrap_or_default();
-            let from = heard.get(&chip).copied().unwrap_or(0);
-            match played.find(&chip, from, until, wanted) {
+            let key = (on(check.kind), chip);
+            let from = heard.get(&key).copied().unwrap_or(0);
+            match played.find(key.0, &key.1, from, until, wanted) {
                 Ok((end, at)) => {
-                    heard.insert(chip, end);
+                    heard.insert(key, end);
                     (Ok(()), format!("at {}", quantity(at, "s")))
                 }
-                Err(said) => (Err(format!("{wanted:?} on the console")), said),
+                Err(said) => (Err(format!("{wanted:?} on the {}", check.kind.word())), said),
             }
         };
         found.result = match result {
@@ -1073,7 +1092,7 @@ impl Traces<'_> {
                 }
                 Err(reason) => Err(reason),
             },
-            TestKind::Console | TestKind::Running => {
+            TestKind::Console | TestKind::Bus | TestKind::Running => {
                 Err(format!("`{0}` has no firmware: name it, as in `firmware {0} \"app.elf\"`", check.target))
             }
             TestKind::Level => unreachable!("done above"),

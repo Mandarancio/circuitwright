@@ -13,6 +13,7 @@ mod image;
 pub mod model;
 mod rp;
 mod serial;
+mod talk;
 mod wires;
 
 pub use circuit::{Circuit, Lamp, Site};

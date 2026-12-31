@@ -12,6 +12,7 @@ use rhai::{AST, Dynamic, Scope};
 use serde::Deserialize;
 
 use crate::engine::{Condition, Engine, Pins, Time};
+use crate::talk::Talk;
 
 /// The most that one formula may do.
 const WORK: u64 = 20_000;
@@ -197,6 +198,7 @@ impl Model {
 
 /// What the registers have, whatever the bus.
 struct Chip {
+    talk: Talk,
     model: Model,
     engine: rhai::Engine,
     registers: BTreeMap<u8, (Register, Option<AST>)>,
@@ -240,7 +242,7 @@ impl Chip {
         let reply = model.spi.as_ref().and_then(|spi| spi.reply.as_ref()).map(compile).transpose()?;
         let inputs = model.inputs.iter().map(|(name, input)| (name.clone(), input.start)).collect();
         let whole = !registers.is_empty() && registers.values().all(|(register, _)| register.bits > 8);
-        Ok(Chip { model, engine, registers, reply, stored, inputs, whole, at: 0, byte: 0, held: 0 })
+        Ok(Chip { talk: Talk::default(), model, engine, registers, reply, stored, inputs, whole, at: 0, byte: 0, held: 0 })
     }
 
     fn evaluate(&self, formula: &AST) -> Result<i64, String> {
@@ -366,13 +368,19 @@ impl I2cSide {
         let ((data_before, clock_before), (data, clock)) = (before, now);
         if clock && clock_before && data != data_before {
             // A start or a stop.
+            chip.talk.end();
             (self.turn, self.clocks, self.pulls) = (if data { Turn::Out } else { Turn::Address }, 0, false);
         } else if clock && !clock_before && self.turn != Turn::Out {
             self.clocks += 1;
             match self.clocks {
                 1..=8 if self.turn != Turn::Speaks => self.byte = self.byte << 1 | u8::from(data),
-                // Not acknowledged: that was the last.
-                9 if self.turn == Turn::Speaks && data => self.turn = Turn::Out,
+                9 if self.turn == Turn::Speaks => {
+                    chip.talk.byte(self.byte);
+                    // Not acknowledged: that was the last.
+                    if data {
+                        self.turn = Turn::Out;
+                    }
+                }
                 _ => {}
             }
         } else if !clock && clock_before && self.turn != Turn::Out {
@@ -402,15 +410,19 @@ impl I2cSide {
                 let is_mine = chip.model.i2c.as_ref().is_some_and(|i2c| i2c.address == self.byte >> 1);
                 if !is_mine {
                     self.turn = Turn::Out;
+                } else {
+                    chip.talk.begin(self.byte >> 1, self.byte & 1 == 1);
                 }
                 is_mine
             }
             Turn::Hears { first: true } => {
+                chip.talk.byte(self.byte);
                 chip.point(self.byte);
                 self.turn = Turn::Hears { first: false };
                 true
             }
             Turn::Hears { first: false } => {
+                chip.talk.byte(self.byte);
                 chip.take(self.byte);
                 true
             }
@@ -427,6 +439,8 @@ struct SpiSide {
     /// How many bits it has heard since it was selected.
     bits: u32,
     byte: u8,
+    /// What it has said meanwhile.
+    given: u8,
     /// The bits to come, the next one first, and how many.
     ready: u64,
     left: u32,
@@ -439,6 +453,12 @@ impl SpiSide {
         let (selected, was_selected) = (now & 1 == 0, before & 1 == 0);
         let second = self.mode & 1 == 1;
         if !selected {
+            if was_selected && !self.bits.is_multiple_of(8) {
+                let bits = self.bits % 8;
+                let some = |byte: u8| u32::from(byte) & ((1 << bits) - 1);
+                chip.talk.swap(some(self.byte), some(self.given), bits);
+            }
+            chip.talk.end();
             return;
         }
         if !was_selected {
@@ -463,7 +483,11 @@ impl SpiSide {
             return;
         }
         self.byte = self.byte << 1 | u8::from(now & 4 != 0);
+        self.given = self.given << 1 | u8::from(self.out);
         self.bits += 1;
+        if self.bits.is_multiple_of(8) {
+            chip.talk.swap(self.byte.into(), self.given.into(), 8);
+        }
         if !self.bits.is_multiple_of(8) || chip.reply.is_some() {
             return;
         }
@@ -528,6 +552,10 @@ impl Engine for Answers {
 
     fn condition(&self) -> Condition {
         Condition::Running
+    }
+
+    fn passed(&mut self) -> String {
+        self.chip.talk.take()
     }
 
     fn reacts(&self) -> bool {

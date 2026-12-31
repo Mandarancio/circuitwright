@@ -523,6 +523,14 @@ impl Cosim {
         std::mem::take(&mut self.said)
     }
 
+    /// The transfers on the buses since the last call, as each chip on them
+    /// knows them: a line for each.
+    pub fn passed(&mut self) -> Vec<(String, String)> {
+        let chips = self.circuit.chips.iter().zip(&mut self.chips);
+        let passed = chips.map(|(chip, running)| (chip.reference.clone(), running.engine.passed()));
+        passed.filter(|(_, text)| !text.is_empty()).collect()
+    }
+
     /// What has gone wrong since the last call.
     pub fn troubles(&mut self) -> Vec<Trouble> {
         std::mem::take(&mut self.troubles)

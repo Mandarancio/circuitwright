@@ -1,15 +1,18 @@
 //! The RP2040 and the RP2350, by picoem.
 
-use rp2350_emu::{PinState, SpiPins};
+use rp2350_emu::{I2cOrder, I2cReply, PinState, SpiPins};
 
 use crate::engine::{Condition, Engine, Pins, SECOND, Time};
 use crate::image::Image;
 use crate::serial::{Hearer, Sender};
+use crate::talk::Talk;
 use crate::wires::{I2c, Spi};
 
 /// The clocks between two looks at the pins while a core is awake.
 const QUANTUM: u32 = 64;
 const FLASH: u32 = 0x1000_0000;
+/// After as long without a word on SPI a transfer is over: 100 µs.
+const PAUSE: Time = 100_000_000;
 /// The largest flash that the chips take.
 const FLASH_SIZE: usize = 16 << 20;
 /// Where the SDK has the program after the RP2040's second boot stage.
@@ -48,6 +51,14 @@ pub struct Rp {
     spi: [Spi; 2],
     /// The others have come as far as this, and it can look at a wire.
     waited: bool,
+    /// What goes over I2C and SPI, and what is on its way there.
+    talks: [Talk; 4],
+    orders: [Option<I2cOrder>; 2],
+    words: [u32; 2],
+    /// When the last word on SPI was over, and what the program had on its
+    /// pins then: by one of them it selects the device.
+    swapped: Time,
+    selects: u32,
     /// When the pins became what they are.
     since: Time,
 }
@@ -91,6 +102,11 @@ impl Rp {
             i2c: Default::default(),
             spi: Default::default(),
             waited: false,
+            talks: Default::default(),
+            orders: [None; 2],
+            words: [0; 2],
+            swapped: 0,
+            selects: 0,
             since: 0,
         };
         new.reset();
@@ -153,11 +169,15 @@ impl Rp {
             if let Some(order) = both!(&mut self.chip, e => e.i2c_order(n)) {
                 let hz = both!(&mut self.chip, e => e.i2c_hz(n));
                 self.i2c[n].begin(order, hz, now);
+                self.orders[n] = Some(order);
             }
             if !self.spi[n].is_busy() && both!(&self.chip, e => e.spi_pins(n)) != SpiPins::default() {
                 let frame = both!(&mut self.chip, e => e.spi_frame(n));
                 match both!(&mut self.chip, e => e.spi_order(n)) {
-                    Some(word) => self.spi[n].begin(word, frame, now),
+                    Some(word) => {
+                        self.spi[n].begin(word, frame, now);
+                        self.words[n] = word;
+                    }
                     None => self.spi[n].rest(frame),
                 }
             }
@@ -183,6 +203,11 @@ impl Rp {
     /// it, or to come this far, before it goes on.
     fn talk(&mut self, until: Time) -> bool {
         self.take(self.now);
+        // The program selects a device on SPI by a pin of its own.
+        let selects = both!(&self.chip, e => e.bus.sio.gpio_out);
+        if std::mem::replace(&mut self.selects, selects) != selects {
+            self.talks[2..].iter_mut().for_each(Talk::end);
+        }
         if self.has_changed(self.now) {
             return true;
         }
@@ -205,6 +230,7 @@ impl Rp {
                     let (data, clock) = (self.is_high(data), self.is_high(clock));
                     if let Some(reply) = self.i2c[n].step(data, clock) {
                         both!(&mut self.chip, e => e.i2c_done(n, reply));
+                        self.tell(n, reply);
                         self.take(at);
                     }
                 }
@@ -213,6 +239,9 @@ impl Rp {
                     let input = input != 0 && self.is_high(input);
                     if let Some(word) = self.spi[n].step(input) {
                         both!(&mut self.chip, e => e.spi_done(n, word));
+                        let bits = both!(&mut self.chip, e => e.spi_frame(n)).bits;
+                        self.talks[2 + n].swap(self.words[n], word, bits.into());
+                        self.swapped = at;
                         self.take(at);
                     }
                 }
@@ -220,6 +249,27 @@ impl Rp {
             if self.has_changed(at) {
                 return true;
             }
+        }
+    }
+
+    /// Notes how an order for I2C went.
+    fn tell(&mut self, n: usize, reply: I2cReply) {
+        let (talk, Some(order)) = (&mut self.talks[n], self.orders[n].take()) else { return };
+        if let Some(address) = order.start {
+            talk.begin(address, order.read);
+        }
+        match reply {
+            I2cReply::Taken => talk.byte(order.byte),
+            I2cReply::Byte(byte) => talk.byte(byte),
+            I2cReply::Nobody => talk.add("no answer"),
+            I2cReply::Refused => {
+                talk.byte(order.byte);
+                talk.add("refused");
+            }
+            I2cReply::Lost => talk.add("the data line stays low"),
+        }
+        if order.stop || !matches!(reply, I2cReply::Taken | I2cReply::Byte(_)) {
+            talk.end();
         }
     }
 
@@ -275,6 +325,8 @@ impl Engine for Rp {
         both!(&mut self.chip, e => e.gpio_wire(mask, level));
         (self.ports, self.i2c, self.spi) = Default::default();
         self.waited = false;
+        self.talks.iter_mut().for_each(Talk::end);
+        self.orders = [None; 2];
         (self.pins, self.since) = (self.look(), self.now);
     }
 
@@ -303,6 +355,13 @@ impl Engine for Rp {
             self.now += (time / u128::from(rate)) as u64;
             self.rest = (time % u128::from(rate)) as u64;
         }
+    }
+
+    fn passed(&mut self) -> String {
+        if self.now > self.swapped + PAUSE {
+            self.talks[2..].iter_mut().for_each(Talk::end);
+        }
+        self.talks.iter_mut().map(Talk::take).collect()
     }
 
     fn reached(&self) -> Time {

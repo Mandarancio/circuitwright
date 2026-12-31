@@ -82,7 +82,7 @@ GDB on the simulated board.
 - [x] Serial (UART) between chips, a microcontroller that talks to an FPGA included: the bytes are levels on the wire
 - [x] SPI and I2C between chips, a microcontroller that talks to an FPGA included. A microcontroller that is itself the device is still open
 - [ ] The Live view and the console clearly apart by chip, with start, stop and reset for each
-- [ ] Tests of the talk between chips, such as the bytes on a bus (with the `bus` checks of R16)
+- [x] Tests of the talk between chips, such as the bytes on a bus (with the `bus` checks of R16)
 - [ ] Each chip on a processor core of its own, if two busy chips prove too slow
 - [ ] An example with a microcontroller and an FPGA, with both sources and a test of both
 

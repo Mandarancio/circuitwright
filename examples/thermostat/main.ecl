@@ -47,6 +47,7 @@ test "it heats when it is cold" {
     set U2 temperature 18C
     level heater = high within 150ms
     console U1 contains "18.0 C, heater on" within 50ms
+    bus U2 contains "read 48: 12 00"          # 18 C, as sixteenths in the upper 12 bits
     set U2 temperature 21C
     level heater = high for 200ms
     set U2 temperature -10.5C
@@ -61,6 +62,7 @@ test "a broken wire switches it off" {
     level heater = high within 500ms
     open R1
     level heater = low within 300ms
+    bus U1 contains "the data line stays low"
     running U1
 }
 

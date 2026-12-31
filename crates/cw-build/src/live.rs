@@ -46,6 +46,8 @@ pub struct State {
     pub traces: BTreeMap<String, Trace>,
     /// What each chip has said.
     pub said: BTreeMap<String, String>,
+    /// The transfers that each chip on a bus had, a line for each.
+    pub passed: BTreeMap<String, String>,
     /// What is wrong between the programs and the board.
     pub troubles: Vec<String>,
     /// The chips that have crashed.
@@ -370,11 +372,10 @@ impl Bench {
         }
         for said in said {
             let all = state.said.entry(said.reference).or_default();
-            all.push_str(&String::from_utf8_lossy(&said.bytes).replace('\r', ""));
-            if all.len() > SAID {
-                let cut = (all.len() - SAID / 2..all.len()).find(|at| all.is_char_boundary(*at));
-                all.drain(..cut.unwrap_or(0));
-            }
+            add(all, &String::from_utf8_lossy(&said.bytes).replace('\r', ""));
+        }
+        for (chip, text) in cosim.passed() {
+            add(state.passed.entry(chip).or_default(), &text);
         }
         for trouble in troubles {
             if trouble.kind == TroubleKind::Stopped {
@@ -393,5 +394,14 @@ impl Bench {
             let old = trace.partition_point(|(at, _)| *at < first).saturating_sub(1);
             trace.drain(..old.max(trace.len().saturating_sub(POINTS)));
         }
+    }
+}
+
+/// Adds to a text of which only the end is kept.
+fn add(all: &mut String, more: &str) {
+    all.push_str(more);
+    if all.len() > SAID {
+        let cut = (all.len() - SAID / 2..all.len()).find(|at| all.is_char_boundary(*at));
+        all.drain(..cut.unwrap_or(0));
     }
 }
