@@ -355,7 +355,7 @@ the user shapes freely, Blender-style:
 
 ## 10. Roadmap
 
-What comes after R13, in no fixed order but for the last part.
+What comes after R13, in no fixed order but for the last part. The plan for 0.2.0 is `roadmap-0.2.0.md`.
 
 - [ ] Circuit linter, shown as warnings in the LSP
     - [x] General rules based on pin roles, such as a decoupling cap near every power pin
