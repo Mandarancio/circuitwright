@@ -119,7 +119,7 @@ impl Cosim {
             let chip = &circuit.chips[index];
             let program = programs.iter().find(|program| program.reference == chip.reference);
             let program = program.ok_or_else(|| format!("`{}` has no program", chip.reference))?;
-            let engine = match &program.runs {
+            let mut engine: Box<dyn Engine> = match &program.runs {
                 Runs::Firmware(image) => engine_for(image)?,
                 Runs::Design(design) => {
                     // An oscillator is not simulated, so a design has its
@@ -134,6 +134,7 @@ impl Cosim {
                     engine
                 }
             };
+            engine.wire(circuit.chips[index].pins.iter().fold(0, |all, pin| all | 1 << pin.gpio));
             chips.push(Running { engine, held: false, inputs: (0, 0), stopped: false });
         }
         let groups = |chip: &crate::circuit::Chip| -> Vec<usize> {
@@ -162,7 +163,7 @@ impl Cosim {
         };
         for chip in 0..new.chips.len() {
             new.pins_changed(chip, 0);
-            new.inputs(chip, true);
+            new.inputs(chip, 0, true);
         }
         Ok(new)
     }
@@ -174,7 +175,12 @@ impl Cosim {
     /// Lets time pass for the chips and what is around them.
     pub fn run(&mut self, until: Time) -> Result<(), String> {
         while self.now < until {
-            let ahead = if self.linked { until.min(self.now + WINDOW) } else { until };
+            let ahead = if self.linked {
+                let patience = self.chips.iter_mut().map(|chip| chip.engine.patience()).min();
+                until.min(self.now + patience.unwrap_or(WINDOW).clamp(1, WINDOW))
+            } else {
+                until
+            };
             for chip in 0..self.chips.len() {
                 self.advance(chip, ahead)?;
             }
@@ -268,7 +274,7 @@ impl Cosim {
             let known = &self.circuit.chips[chip];
             let resets = known.reset.is_some_and(|net| changed.contains(&net));
             if resets || known.pins.iter().any(|pin| changed.contains(&pin.net)) {
-                self.inputs(chip, false);
+                self.inputs(chip, at, false);
             }
             if resets {
                 self.hold(chip, at);
@@ -277,8 +283,8 @@ impl Cosim {
         self.suspect(at);
     }
 
-    /// Gives a chip the levels at its pins.
-    fn inputs(&mut self, chip: usize, always: bool) {
+    /// Gives a chip the levels at its pins, which they have since `at`.
+    fn inputs(&mut self, chip: usize, at: Time, always: bool) {
         let known = &self.circuit.chips[chip];
         let (_, before) = self.chips[chip].inputs;
         let (mut mask, mut level) = (0u64, 0u64);
@@ -293,7 +299,7 @@ impl Cosim {
         }
         if always || self.chips[chip].inputs != (mask, level) {
             self.chips[chip].inputs = (mask, level);
-            self.chips[chip].engine.set_inputs(mask, level);
+            self.chips[chip].engine.set_inputs(at, mask, level);
         }
     }
 
@@ -310,7 +316,7 @@ impl Cosim {
             self.chips[chip].stopped = false;
         }
         self.pins_changed(chip, at);
-        self.inputs(chip, true);
+        self.inputs(chip, at, true);
     }
 
     /// Notes what may be wrong at the pins of the chips.
@@ -456,7 +462,7 @@ impl Cosim {
             self.chips[chip].engine.reset();
             self.chips[chip].stopped = false;
             self.pins_changed(chip, self.now);
-            self.inputs(chip, true);
+            self.inputs(chip, self.now, true);
         }
     }
 

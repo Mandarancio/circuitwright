@@ -79,7 +79,7 @@ GDB on the simulated board.
 ## R26: several chips on one board
 
 - [x] Two microcontrollers, or a microcontroller and an FPGA, run together and act on each other's pins
-- [ ] Serial (UART) between chips: the bytes do not reach the wire yet, so the other chip hears nothing
+- [x] Serial (UART) between chips, a microcontroller that talks to an FPGA included: the bytes are levels on the wire
 - [ ] SPI and I2C between chips, a microcontroller that talks to an FPGA included
 - [ ] The Live view and the console clearly apart by chip, with start, stop and reset for each
 - [ ] Tests of the talk between chips, such as the bytes on a bus (with the `bus` checks of R16)

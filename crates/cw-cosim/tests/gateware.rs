@@ -155,3 +155,45 @@ fn what_is_wrong_with_a_design_is_told() {
     // Also by a macro.
     assert!(build("`define S(x) $``x\nmodule x(input a); initial `S(system)(\"true\"); endmodule\n").contains("system"));
 }
+
+#[test]
+fn a_design_and_firmware_talk() {
+    if !is_there() {
+        return;
+    }
+    // Before the firmware sets its pin up the design would take a low line for
+    // a start bit: the resistor keeps it high.
+    let code = "part fpga {\n left 1 CLK, 2 RX, 3 TX\n right 8 VCCIO_0, 9 GND\n}\n\
+        part mcu {\n left 1 GPIO0, 2 GPIO1\n right 8 IOVDD, 9 GND\n}\nV3 = 3.3V\nU1 = fpga\nU2 = mcu\n\
+        V3 -- U1.VCCIO_0\nV3 -- U2.IOVDD\nU1.GND -- GND\nU2.GND -- GND\nU1.CLK -- clock\n\
+        U2.GPIO0 -- there -- U1.RX\nU1.TX -- back -- U2.GPIO1\nR1 = 10k\nV3 -- R1 -- there\n";
+    let port = |name: &str, pin: &str| Port { name: name.into(), pin: pin.into(), ..Port::default() };
+    let ports = vec![Port { clock: Some(12e6), ..port("clk", "1") }, port("rx", "2"), port("tx", "3")];
+    let source = source().with_file_name("uart.v");
+    let design = Design::build(&[source], Some("uart"), ports.clone(), &cache()).unwrap();
+    let lowered = cw_doc::lower(&cw_lang::parse(code).0).unwrap();
+    for chip in ["rp2040", "rp2350"] {
+        let sites = [Site { reference: "U1".into(), ports: Some(ports.clone()) }, "U2".into()];
+        let circuit = Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap();
+        let path = format!("{}/tests/firmware/{chip}/echo.elf", env!("CARGO_MANIFEST_DIR"));
+        let image = cw_cosim::Image::read(path.as_ref()).unwrap();
+        let programs = [
+            Program { reference: "U1".into(), runs: Runs::Design(design.clone()) },
+            Program { reference: "U2".into(), runs: Runs::Firmware(image) },
+        ];
+        let mut cosim = Cosim::new(circuit, &programs, true).unwrap();
+        cosim.run(SECOND / 50).unwrap();
+        cosim.said();
+        // What it said at the start goes round, and this with it: one higher
+        // in each lap.
+        cosim.send("U2", b"0");
+        cosim.run(SECOND / 50 + 4000 * US).unwrap();
+        let said: Vec<u8> = cosim.said().into_iter().flat_map(|said| said.bytes).collect();
+        let from = said.iter().position(|byte| *byte == b'0').unwrap();
+        let lap = said[from..].iter().position(|byte| *byte == b'1').unwrap();
+        assert!(said.len() - from > 2 * lap, "{chip}: {said:?}");
+        for pair in said[from..].windows(lap + 1) {
+            assert_eq!(pair[lap], (pair[0] + 1).to_ascii_uppercase(), "{chip}: {said:?}");
+        }
+    }
+}

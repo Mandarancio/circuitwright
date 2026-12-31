@@ -151,3 +151,60 @@ fn a_crash_is_told() {
         }
     }
 }
+
+/// Two chips, whose supplies and grounds are there.
+fn two(first: &str, second: &str, code: &str) -> Cosim {
+    let code = format!("{CHIP}U2 = mcu\nV3 -- U2.IOVDD\nU2.GND -- GND\n{code}");
+    let lowered = cw_doc::lower(&cw_lang::parse(&code).0).unwrap();
+    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &["U1".into(), "U2".into()]).unwrap();
+    let program = |reference: &str, chip: &str| {
+        let path = format!("{}/tests/firmware/{chip}/echo.elf", env!("CARGO_MANIFEST_DIR"));
+        Program { reference: reference.into(), runs: Runs::Firmware(Image::read(path.as_ref()).unwrap()) }
+    };
+    Cosim::new(circuit, &[program("U1", first), program("U2", second)], true).unwrap()
+}
+
+fn text_of(said: &[cw_cosim::Said], reference: &str) -> String {
+    let of = said.iter().filter(|said| said.reference == reference);
+    of.map(|said| String::from_utf8_lossy(&said.bytes).into_owned()).collect()
+}
+
+#[test]
+fn chips_talk_over_a_wire() {
+    for first in CHIPS {
+        for second in CHIPS {
+            // One way, and the other: neither runs first in both.
+            for (from, to) in [("U1", "U2"), ("U2", "U1")] {
+                let mut cosim = two(first, second, &format!("{from}.GPIO0 -- line -- {to}.GPIO1\n"));
+                cosim.run(20 * MS).unwrap();
+                cosim.said();
+                let before = edges(&cosim, "line").len();
+                cosim.send(from, b"hello, you");
+                cosim.run(30 * MS).unwrap();
+                let said = cosim.said();
+                assert_eq!(text_of(&said, from), "HELLO, YOU", "{first} {second}");
+                assert_eq!(text_of(&said, to), "HELLO, YOU", "{first} {second}");
+                // `H` is 0x48: the start and three zeros, a one, two zeros, a one.
+                let line = &edges(&cosim, "line")[before..];
+                let bit = 1.0 / 115200.0;
+                assert!(!line[0].1 && (line[1].0 - line[0].0 - 4.0 * bit).abs() < 1e-6, "{line:?}");
+                assert!((line[3].0 - line[2].0 - 2.0 * bit).abs() < 1e-6, "{line:?}");
+                assert_eq!(cosim.troubles(), [], "{first} {second}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_broken_wire_carries_nothing() {
+    let mut cosim = two("rp2350", "rp2350", "R1 = 100\nU1.GPIO0 -- out -- R1 -- line -- U2.GPIO1\n");
+    cosim.run(20 * MS).unwrap();
+    cosim.send("U1", b"a");
+    cosim.run(22 * MS).unwrap();
+    assert!(text_of(&cosim.said(), "U2").ends_with('A'));
+    cosim.hurt("R1", false);
+    cosim.send("U1", b"b");
+    cosim.run(24 * MS).unwrap();
+    let said = cosim.said();
+    assert_eq!((text_of(&said, "U1").as_str(), text_of(&said, "U2").as_str()), ("B", ""));
+}

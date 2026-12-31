@@ -4,6 +4,7 @@ use rp2350_emu::PinState;
 
 use crate::engine::{Condition, Engine, Pins, SECOND, Time};
 use crate::image::Image;
+use crate::serial::{Hearer, Sender};
 
 /// The clocks between two looks at the pins while a core is awake.
 const QUANTUM: u32 = 64;
@@ -39,6 +40,9 @@ pub struct Rp {
     rest: u64,
     pins: Pins,
     inputs: (u64, u64),
+    /// The pins with something on them.
+    wired: u64,
+    ports: [(Sender, Hearer); 2],
 }
 
 impl Rp {
@@ -68,9 +72,42 @@ impl Rp {
 
     fn new(mut chip: Chip) -> Rp {
         both!(&mut chip, e => (0..2).for_each(|port| e.uart_listen(port)));
-        let mut new = Rp { chip, now: 0, rest: 0, pins: Pins::default(), inputs: (0, 0) };
+        let mut new = Rp { chip, now: 0, rest: 0, pins: Pins::default(), inputs: (0, 0), wired: 0, ports: Default::default() };
         new.reset();
         new
+    }
+
+    /// The time of a bit on a serial port, if it is on.
+    fn bit(&mut self, port: usize) -> Option<Time> {
+        SECOND.checked_div(both!(&mut self.chip, e => e.uart_baud(port)))
+    }
+
+    /// The pins as they are seen from outside: the emulators have only the
+    /// level at rest of a serial port.
+    fn look(&self) -> Pins {
+        let mut pins = both!(&self.chip, e => seen(e.pins()));
+        for (port, _) in self.ports.iter().enumerate().filter(|(_, (sender, _))| sender.low) {
+            pins.high &= !both!(&self.chip, e => e.uart_pins(port)).0;
+        }
+        pins
+    }
+
+    /// What the serial ports do until now.
+    fn talk(&mut self) {
+        for port in 0..2 {
+            let begun = both!(&mut self.chip, e => e.uart_take_begun(port));
+            if !begun.is_empty() && both!(&self.chip, e => e.uart_pins(port)).0 & self.wired != 0 {
+                let frame = both!(&mut self.chip, e => e.uart_frame(port));
+                if let Some(bit) = self.bit(port) {
+                    begun.iter().for_each(|byte| self.ports[port].0.send(*byte, frame, bit, self.now));
+                }
+            }
+            let (sender, hearer) = &mut self.ports[port];
+            sender.pass(self.now);
+            while let Some(byte) = hearer.pass(self.now) {
+                both!(&mut self.chip, e => e.uart_receive(port, byte));
+            }
+        }
     }
 }
 
@@ -104,7 +141,8 @@ impl Engine for Rp {
         }
         let (mask, level) = self.inputs;
         both!(&mut self.chip, e => e.gpio_wire(mask, level));
-        self.pins = both!(&self.chip, e => seen(e.pins()));
+        self.ports = Default::default();
+        self.pins = self.look();
     }
 
     fn skip(&mut self, until: Time) {
@@ -113,6 +151,14 @@ impl Engine for Rp {
 
     fn run(&mut self, until: Time) -> Result<(), String> {
         while self.now < until {
+            self.talk();
+            let pins = self.look();
+            if pins != self.pins {
+                self.pins = pins;
+                break;
+            }
+            let events = self.ports.iter().flat_map(|(sender, hearer)| [sender.next(), hearer.next()]).flatten();
+            let until = events.fold(until, Time::min);
             let (before, rate) = both!(&self.chip, e => (e.cycles(), u64::from(e.sys_clk_hz().max(1))));
             let clocks = (u128::from(until - self.now) * u128::from(rate)).div_ceil(u128::from(SECOND)) as u64;
             let after = match &mut self.chip {
@@ -124,12 +170,9 @@ impl Engine for Rp {
             let time = u128::from(passed) * u128::from(SECOND) + u128::from(self.rest);
             self.now += (time / u128::from(rate)) as u64;
             self.rest = (time % u128::from(rate)) as u64;
-            let pins = both!(&self.chip, e => seen(e.pins()));
-            if pins != self.pins {
-                self.pins = pins;
-                break;
-            }
         }
+        self.talk();
+        self.pins = self.look();
         Ok(())
     }
 
@@ -137,9 +180,31 @@ impl Engine for Rp {
         self.pins
     }
 
-    fn set_inputs(&mut self, mask: u64, level: u64) {
+    fn set_inputs(&mut self, at: Time, mask: u64, level: u64) {
         self.inputs = (mask, level);
         both!(&mut self.chip, e => e.gpio_wire(mask, level));
+        for port in 0..2 {
+            // A wire that nothing holds is at rest.
+            let hears = both!(&self.chip, e => e.uart_pins(port)).1 & mask;
+            if hears == 0 {
+                continue;
+            }
+            let Some(bit) = self.bit(port) else { continue };
+            let frame = both!(&mut self.chip, e => e.uart_frame(port));
+            self.ports[port].1.level(level & hears == hears, at, frame, bit);
+        }
+    }
+
+    fn wire(&mut self, pins: u64) {
+        self.wired = pins;
+    }
+
+    fn patience(&mut self) -> Time {
+        let bits = (0..2).filter_map(|port| {
+            let (sends, hears) = both!(&self.chip, e => e.uart_pins(port));
+            if (sends | hears) & self.wired == 0 { None } else { self.bit(port) }
+        });
+        bits.min().map_or(Time::MAX, |bit| bit / 4)
     }
 
     fn said(&mut self) -> Vec<(u8, Vec<u8>)> {

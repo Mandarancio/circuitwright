@@ -53,8 +53,18 @@ pub trait Engine {
 
     fn pins(&self) -> Pins;
 
-    /// The levels from outside, of the pins in `mask`; the others float.
-    fn set_inputs(&mut self, mask: u64, level: u64);
+    /// The levels from outside since `at`, of the pins in `mask`; the others
+    /// float. That may be a little before or after its own time.
+    fn set_inputs(&mut self, at: Time, mask: u64, level: u64);
+
+    /// The pins with something on them. What serial ports do on the others
+    /// need not be made into levels.
+    fn wire(&mut self, _pins: u64) {}
+
+    /// How long it can wait for the levels that other chips make.
+    fn patience(&mut self) -> Time {
+        Time::MAX
+    }
 
 
     /// What the program has said since the last call, on each of its serial

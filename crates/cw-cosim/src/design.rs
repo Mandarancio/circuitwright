@@ -330,7 +330,7 @@ impl Engine for Fpga {
         self.pins
     }
 
-    fn set_inputs(&mut self, _: u64, level: u64) {
+    fn set_inputs(&mut self, _: Time, _: u64, level: u64) {
         // They go with the next run, which tells what comes of them.
         self.level = level;
     }

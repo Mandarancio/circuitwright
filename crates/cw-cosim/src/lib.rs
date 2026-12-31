@@ -11,6 +11,7 @@ pub mod design;
 mod engine;
 mod image;
 mod rp;
+mod serial;
 
 pub use circuit::{Circuit, Lamp, Site};
 pub use design::Design;
