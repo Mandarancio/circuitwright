@@ -79,7 +79,7 @@ fn the_rules_in_their_guide_are_read() {
 fn the_example_projects_have_no_problems() {
     let kicad = cw_pcb::library::footprint("Package_DIP:DIP-8_W7.62mm").is_ok();
     for (project, entry, has_board) in
-        [("sensor", "main.ecl", true), ("sensor", "lib/filters.ecl", false), ("blinker", "main.ecl", true)]
+        [("sensor", "main.ecl", true), ("button", "main.ecl", false), ("sensor", "lib/filters.ecl", false), ("blinker", "main.ecl", true)]
     {
         let dir = root().join("examples").join(project);
         let project = cw_lang::project::resolve(&dir.join(entry), &dir);

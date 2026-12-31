@@ -6,7 +6,7 @@ Circuitwright is an open-source EDA workbench: a Rust/egui desktop app with circ
 
 ## Which docs to trust
 
-- `tasks/roadmap-0.2.0.md` is the plan for the next release (R14–R18: tests over time, then firmware and FPGAs with the circuit), made from `tasks/spec-cosim.md`. Tick what is done there. Its syntax is proposed, not built.
+- `tasks/roadmap-0.2.0.md` is the plan for the next release (R14–R18: tests over time, then firmware and FPGAs with the circuit), made from `tasks/spec-cosim.md`. Tick what is done there. R14 is built; the syntax of the rest is proposed.
 - `tasks/rebuild-plan.md` is the plan up to 0.1.0 (milestones R1–R13; commits are prefixed with the milestone). It describes the target, not only what exists: `cw-plot` is not built, and the crate renames/merges in its reuse map were not done.
 - `docs/language.md` is the guide to the `.ecl` language, and `examples/` has projects of several files. `cw-doc/tests/guide.rs` checks both; change them with the language.
 - `docs/cli.md` is the guide to the `circuitwright-cli` command.
@@ -110,6 +110,7 @@ Emacs tests (from `emacs/circuitwright-emacs/`; same pattern for `atopile-emacs`
 - Rules that a language model suggests wait in `rules/proposed` (`cw_build::rules`), where the linter does not look. Only the user approves them, in the Problems view or with `rule approve`: never add an MCP tool for that.
 - `cw_lang::format` indents by blocks and changes nothing within a line.
 - DSL `test` blocks are evaluated by `cw-doc/src/tests.rs`. That is product code, not the crate's unit tests.
+- A test in which time passes (`TestBlock::is_timed`) is `cw_build::bench`'s: it lays the steps on a time line before anything runs, makes of them a `cw_sim::stimulus::Stimulus`, which `spice::emit_over_time` turns into sources and switches, runs ngspice once for each test and seed, and judges the curves with `cw_doc::tests::verdict`. The outcomes keep the order of all checks, by which the window finds their lines (`place`). An `Outcome::note` tells the seed, the time, or that a temperature is a guess. `cw-build/tests/bench.rs` compares with exact solutions: keep that. A new step or check also goes in `WORDS` of `complete.rs`, `ecl-mode` and `docs/language.md`.
 
 ### cw-app: state and window
 

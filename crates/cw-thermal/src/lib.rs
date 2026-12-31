@@ -73,6 +73,12 @@ pub fn resistor_power_w(spread_v: f64, ohms: f64) -> f64 {
     }
 }
 
+/// A power as a part states it: `150mW`, or only `0.15`.
+pub fn watts(text: &str) -> Option<f64> {
+    let text = text.replace(' ', "");
+    prefixed_value(text.strip_suffix('W').unwrap_or(&text))
+}
+
 /// A bare number with an SI prefix, as SPICE prints it: "10k" is 10_000,
 /// "1meg" is 1e6, "100n" is 1e-7. Used where a part's value arrives without
 /// a unit letter (the emitter writes resistor values the way SPICE wants).
@@ -97,7 +103,7 @@ pub fn prefixed_value(text: &str) -> Option<f64> {
         "k" | "K" => 1e3,
         "meg" | "M" => 1e6,
         "m" => 1e-3,
-        "u" | "\u{3bc}" => 1e-6,
+        "u" | "\u{b5}" | "\u{3bc}" => 1e-6,
         "n" => 1e-9,
         "p" => 1e-12,
         "g" | "G" => 1e9,
@@ -200,7 +206,7 @@ pub fn report(
             .properties
             .iter()
             .find(|p| p.name.eq_ignore_ascii_case("power"))
-            .and_then(|p| prefixed_value(&p.value));
+            .and_then(|p| watts(&p.value));
         let device = device_name(symbol);
         let current = op.currents.get(&device).copied().unwrap_or(0.0);
         // ngspice's `print all` prints no branch currents for resistors,
@@ -292,6 +298,8 @@ fn device_name(symbol: &cw_core::schematic::SymbolInstance) -> String {
         cw_sim::spice::SymbolInstanceKind::Inductor => "L",
         cw_sim::spice::SymbolInstanceKind::Diode => "D",
         cw_sim::spice::SymbolInstanceKind::Led => "DLED",
+        cw_sim::spice::SymbolInstanceKind::Contact => "SW",
+        cw_sim::spice::SymbolInstanceKind::Potentiometer => "RV",
     };
     // The emitter names a part `<prefix><suffix>` where the suffix is the
     // reference with the prefix stripped; the same mapping gives the device.
@@ -579,5 +587,13 @@ R2.pin2 -- GND
         assert_eq!(prefixed_value("2.2"), Some(2.2));
         assert_eq!(prefixed_value(""), None);
         assert_eq!(prefixed_value("abc"), None);
+    }
+
+    #[test]
+    fn a_stated_power_may_have_its_unit() {
+        for (text, wanted) in [("150mW", 0.15), ("0.05", 0.05), ("2W", 2.0), ("30 µW", 3e-5)] {
+            assert!((watts(text).unwrap() - wanted).abs() < 1e-12, "{text}");
+        }
+        assert_eq!(watts("much"), None);
     }
 }

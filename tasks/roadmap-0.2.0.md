@@ -66,12 +66,12 @@ So a chip on the RP2350 is not "mostly glue code": the peripherals need work, in
 
 Needs no emulator, and firmware tests use the same steps later.
 
-- [ ] A `test` as a list of steps: `run`, `press`, `release` with `bounce`, `set`, `drive`, `open`, `short`
-- [ ] Checks: `voltage`, `current`, `power`, `level`, `frequency`, `duty`, `count`, `delay`, with `within`, `for` and `settled`
-- [ ] `temperature` of a part from its mean power; a warning when its `ThetaJA` is not given, and skipped, with the reason, when its power is not known
-- [ ] The kinds `button`, `switch` and `potentiometer`, with symbol, footprint and simulation
-- [ ] A seed for each random thing, printed on failure; `repeat 20`
-- [ ] The tests of today keep their meaning. Guide, completion, `ecl-mode`, Tests view, `circuitwright-cli test`
+- [x] A `test` as a list of steps: `run`, `press`, `release` with `bounce`, `set`, `drive`, `open`, `short`
+- [x] Checks: `voltage`, `current`, `power`, `level`, `frequency`, `duty`, `count`, `delay`, with `within`, `for` and `settled`
+- [x] `temperature` of a part from its mean power; a warning when its `ThetaJA` is not given, and skipped, with the reason, when its power is not known
+- [x] The kinds `button`, `switch` and `potentiometer`, with symbol, footprint and simulation
+- [x] A seed for each random thing, printed on failure; `repeat 20`
+- [x] The tests of today keep their meaning. Guide, completion, `ecl-mode`, Tests view, `circuitwright-cli test`
 
 Done when a debounce filter of a resistor and a capacitor passes a test with a bouncing button, and a transistor's temperature is
 checked at two loads. How: ngspice runs once per test for as long as its steps last, with sources and switches that follow them, and the

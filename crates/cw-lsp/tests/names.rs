@@ -196,7 +196,12 @@ fn in_the_braces_come_the_ports_not_given_yet() {
 fn each_block_has_its_own_words() {
     let at = |code: &str| labels(&[("main.ecl", code)]);
     assert_eq!(at("simulate {\n    |\n}\n"), ["ac", "dc", "op", "tran"]);
-    assert_eq!(at("test \"t\" {\n    |\n}\n"), ["current", "value", "voltage"]);
+    let steps = at("test \"t\" {\n    |\n}\n");
+    assert!(["voltage", "temperature", "press", "run"].iter().all(|step| steps.contains(&step.to_string())), "{steps:?}");
+    assert!(at("test \"t\" {\n    drive in |\n}\n").contains(&"pwm".to_string()));
+    assert_eq!(at("test \"t\" {\n    count in |\n}\n"), ["falling", "rising"]);
+    assert_eq!(at("test \"t\" {\n    level in = |\n}\n"), ["high", "low"]);
+    assert_eq!(at("test \"t\" {\n    level in = low |\n}\n"), ["for", "within"]);
     assert_eq!(at("VCC = 5V\nR1 = 1k\nsimulate {\n    dc |\n}\n"), ["VCC"]);
     assert!(at("board {\n    |\n}\n").contains(&"place".to_string()));
     assert_eq!(at("board {\n    rules {\n        |\n    }\n}\n"), ["clearance", "track_width", "via"]);

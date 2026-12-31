@@ -36,6 +36,11 @@ pub fn footprint(symbol: &str, pins: usize, said: Option<&str>) -> Option<String
             (_, Some(chip)) => format!("{chip}_0805_2012Metric"),
             ("Q_NPN", _) => "Package_TO_SOT_THT:TO-92_Inline".into(),
             ("R_Pack04", _) => "Resistor_SMD:R_Array_Convex_4x0603".into(),
+            ("SW_Push", _) => "Button_Switch_THT:SW_PUSH_6mm".into(),
+            ("SW_SPST", _) => {
+                "Button_Switch_THT:SW_DIP_SPSTx01_Slide_6.7x4.1mm_W7.62mm_P2.54mm_LowProfile".into()
+            }
+            ("R_Potentiometer", _) => "Potentiometer_THT:Potentiometer_Bourns_3296W_Vertical".into(),
             _ if kind.starts_with("Conn_") => {
                 format!("Connector_PinHeader_2.54mm:PinHeader_1x{pins:02}_P2.54mm_Vertical")
             }

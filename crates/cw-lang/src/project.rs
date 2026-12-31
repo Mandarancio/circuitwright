@@ -20,7 +20,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::ast::{BoardItem, Document, Import, ImportNames, Item, ModelFile, Module, SheetBlock, SheetOf, is_model_file};
+use crate::ast::{
+    Action, ActionKind, BoardItem, Document, Import, ImportNames, Item, ModelFile, Module, SheetBlock, SheetOf, Step, Wave,
+    is_model_file,
+};
 use crate::diagnostic::Diagnostic;
 use crate::parser::parse_file;
 use crate::span::{Span, span_text};
@@ -169,6 +172,17 @@ impl State<'_> {
                     let body = self.sheet((number, circuit.body), path, &mut HashSet::new());
                     circuit.body = body;
                     sheet.push(Item::Circuit(circuit));
+                }
+                Item::Test(mut test) => {
+                    for step in &mut test.steps {
+                        let Step::Act(Action { kind: ActionKind::Drive { wave, .. }, .. }) = step else { continue };
+                        let Wave::File { path: file, text, span } = wave else { continue };
+                        match self.read_models(&resolve_path(file, path, self.root)) {
+                            Ok(read) => *text = Some(read),
+                            Err(message) => self.error(*span, message),
+                        }
+                    }
+                    sheet.push(Item::Test(test));
                 }
                 other => sheet.push(other),
             }

@@ -47,7 +47,7 @@ circuitwright-cli stackups                         # the makers' stackups, the p
 - The tracks of a board that takes a while are kept in `.elec/routes`, and only
   what has changed is routed again. Delete the file to route all of it anew.
 - `sim` lists the parts it left out for want of a model in `left_out`.
-- `test` also fails when a test could not be run.
+- `test` also fails when a test could not be run. A `note` tells with what seed a test failed, or that a temperature is a guess.
 - `build` writes a KiCad schematic (`.kicad_sch`) and board (`.kicad_pcb`), the
   netlist (`.net`) and the list of parts (`.csv`). `--out <dir>` names another
   folder, `--gerbers` adds what a maker needs (Gerbers of the copper, solder

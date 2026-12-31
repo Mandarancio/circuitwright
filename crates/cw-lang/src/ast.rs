@@ -111,33 +111,163 @@ pub struct Param {
 
 // ---------------------------------------------------------------- test
 
-/// A `test` block: checks over the design, by a common name.
+/// A `test` block: steps by a common name, done one after the other.
 ///
 /// ```text
 /// test "divider" {
 ///     value R1 = 10k
 ///     voltage out = 2.5V +- 5%
-///     current D1 < 20mA
+/// }
+/// test "a bouncing button counts once" {
+///     press SW1 bounce 5ms
+///     level out = high within 30ms
+///     count out rising = 1
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestBlock {
     pub name: String,
-    pub checks: Vec<Check>,
+    pub steps: Vec<Step>,
+    /// `repeat 20`: with as many seeds.
+    pub repeat: Option<u32>,
+    /// `seed 7`: what is random is as with this number.
+    pub seed: Option<u32>,
     pub span: Span,
 }
 
+impl TestBlock {
+    /// The nets and parts it names, and whether each is a net.
+    pub fn names(&self) -> Vec<(&str, Span, bool)> {
+        let mut names = Vec::new();
+        for step in &self.steps {
+            match step {
+                Step::Check(check) => {
+                    let net = check.kind.is_of_net();
+                    names.push((check.target.as_str(), check.place, net));
+                    names.extend(check.second.iter().map(|(name, _)| (name.name.as_str(), name.span, net)));
+                }
+                Step::Act(action) => match &action.kind {
+                    ActionKind::Run(_) => {}
+                    ActionKind::Drive { net, .. } => names.push((&net.name, net.span, true)),
+                    ActionKind::Contact { part, .. }
+                    | ActionKind::Set { part, .. }
+                    | ActionKind::Open(part)
+                    | ActionKind::Short(part) => names.push((&part.name, part.span, false)),
+                },
+            }
+        }
+        names
+    }
+
+    pub fn checks(&self) -> impl Iterator<Item = &Check> {
+        self.steps.iter().filter_map(|step| match step {
+            Step::Check(check) => Some(check),
+            Step::Act(_) => None,
+        })
+    }
+
+    pub fn actions(&self) -> impl Iterator<Item = &Action> {
+        self.steps.iter().filter_map(|step| match step {
+            Step::Act(action) => Some(action),
+            Step::Check(_) => None,
+        })
+    }
+
+    /// Whether time passes in it or something is done to the circuit: else
+    /// it looks at the operating point.
+    pub fn is_timed(&self) -> bool {
+        self.actions().next().is_some()
+            || self.checks().any(|check| check.when != When::Now || check.kind.needs_time() || check.kind == TestKind::Level)
+    }
+}
+
 /// One line of a `test` block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Check(Check),
+    Act(Action),
+}
+
+/// What a test does to the circuit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    pub kind: ActionKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionKind {
+    /// `run 50ms`: time passes.
+    Run(Value),
+    /// `press SW1 bounce 5ms`, or `release`: the contact is closed or not,
+    /// and chatters for that long.
+    Contact { part: Ident, closed: bool, bounce: Option<Value> },
+    /// `set RV1 30%`, or `set R5 2k`.
+    Set { part: Ident, value: Value },
+    /// `drive in sine 1kHz 2V`.
+    Drive { net: Ident, wave: Wave },
+    /// `open R4`: no current through it from now on.
+    Open(Ident),
+    /// `short C2`: its two ends are joined from now on.
+    Short(Ident),
+}
+
+/// A signal on a net.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Wave {
+    /// `4V`.
+    Level(Value),
+    /// `pwm 25kHz 40% 3.3V`; `square 1kHz 5V` is one of half the time.
+    Pwm { frequency: Value, duty: f64, high: Value },
+    /// `sine 1kHz 2V offset 1V`, by its amplitude.
+    Sine { frequency: Value, amplitude: Value, offset: Option<Value> },
+    /// `pulse 5V to 4V for 10ms`, and back.
+    Pulse { from: Value, to: Value, length: Value },
+    /// `ramp 0V to 5V for 10ms`, where it stays.
+    Ramp { from: Value, to: Value, length: Value },
+    /// `file "in.csv"`: a time in seconds and a voltage in each line. The
+    /// text is there once the project is resolved.
+    File { path: String, text: Option<std::sync::Arc<str>>, span: Span },
+}
+
+/// `voltage out = 3.3V +- 1%`, and the like.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Check {
     pub kind: TestKind,
     /// The part, net or pin, as written.
     pub target: String,
+    /// Where that is.
+    pub place: Span,
+    /// `count out rising`: the edges it is about.
+    pub edge: Option<Edge>,
+    /// `delay in rising to out falling`: what comes second.
+    pub second: Option<(Ident, Edge)>,
+    /// `at 1.5V`: the voltage between low and high.
+    pub threshold: Option<Value>,
+    /// For a `level`, 1 is high and 0 low.
     pub comparison: Comparison,
     pub expected: Value,
     /// How far off is still right; `None` when the code does not say.
     pub tolerance: Option<Tolerance>,
+    pub when: When,
     pub span: Span,
+}
+
+/// When a check counts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum When {
+    /// At this moment.
+    Now,
+    /// `within 30ms`: at some time in it.
+    Within(Value),
+    /// `for 10ms`: all of that time.
+    For(Value),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Edge {
+    Rising,
+    Falling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +294,65 @@ pub enum TestKind {
     Value,
     /// `current <part>`: the current through a part.
     Current,
+    /// `power <part>`: what it turns into heat.
+    Power,
+    /// `temperature <part>`: once it has settled, with that power.
+    Temperature,
+    /// `level <net> = high`.
+    Level,
+    /// `frequency <net>`.
+    Frequency,
+    /// `duty <net>`: the part of the time that it is high.
+    Duty,
+    /// `count <net> rising`: how many edges.
+    Count,
+    /// `delay <net> rising to <net> falling`.
+    Delay,
+}
+
+impl TestKind {
+    /// The words for them, the older ones last.
+    pub const WORDS: [(&'static str, TestKind); 11] = [
+        ("voltage", TestKind::Node),
+        ("current", TestKind::Current),
+        ("value", TestKind::Value),
+        ("power", TestKind::Power),
+        ("temperature", TestKind::Temperature),
+        ("level", TestKind::Level),
+        ("frequency", TestKind::Frequency),
+        ("duty", TestKind::Duty),
+        ("count", TestKind::Count),
+        ("delay", TestKind::Delay),
+        ("node", TestKind::Node),
+    ];
+
+    pub fn word(self) -> &'static str {
+        Self::WORDS.iter().find(|word| word.1 == self).map_or("", |word| word.0)
+    }
+
+    /// Whether it is about a net, not a part.
+    pub fn is_of_net(self) -> bool {
+        use TestKind::*;
+        matches!(self, Node | Level | Frequency | Duty | Count | Delay)
+    }
+
+    /// Whether it says nothing about one moment.
+    pub fn needs_time(self) -> bool {
+        matches!(self, Self::Frequency | Self::Duty | Self::Count | Self::Delay)
+    }
+
+    /// The unit it is told in.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Node | Self::Level => "V",
+            Self::Current => "A",
+            Self::Power => "W",
+            Self::Temperature => "°C",
+            Self::Frequency => "Hz",
+            Self::Delay => "s",
+            Self::Value | Self::Duty | Self::Count => "",
+        }
+    }
 }
 
 // ---------------------------------------------------------------- project

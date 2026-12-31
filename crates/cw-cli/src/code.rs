@@ -309,6 +309,12 @@ fn outcomes(outcomes: &[Outcome]) -> Vec<Value> {
         if let Value::Object(details) = details {
             document.extend(details);
         }
+        if !outcome.unit.is_empty() && !matches!(outcome.result, TestResult::Skipped(_)) {
+            document.insert("unit".into(), json!(outcome.unit));
+        }
+        if let Some(note) = &outcome.note {
+            document.insert("note".into(), json!(note));
+        }
         Value::Object(document)
     };
     outcomes.iter().map(outcome).collect()

@@ -346,9 +346,9 @@ pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[cw_doc::Outcome]) -> Option<usize
     grid.show(ui, |ui| {
         for (index, outcome) in outcomes.iter().enumerate() {
             let (colour, verdict, detail) = match &outcome.result {
-                TestResult::Pass(got) => (theme::GOOD, "Pass", format!("{got}")),
+                TestResult::Pass(got) => (theme::GOOD, "Pass", short(*got, outcome.unit)),
                 TestResult::Fail { wanted, got } => {
-                    (theme::BAD, "Fail", format!("should be {wanted}, is {got}"))
+                    (theme::BAD, "Fail", format!("should be {wanted}, is {}", short(*got, outcome.unit)))
                 }
                 TestResult::Skipped(reason) => (theme::FAINT, "Skipped", reason.clone()),
             };
@@ -357,11 +357,26 @@ pub fn tests_ui(ui: &mut egui::Ui, outcomes: &[cw_doc::Outcome]) -> Option<usize
             if name.on_hover_text("Show it in the code").clicked() {
                 clicked = Some(index);
             }
-            ui.weak(detail);
+            ui.weak(match &outcome.note {
+                Some(note) => format!("{detail} ({note})"),
+                None => detail,
+            });
             ui.end_row();
         }
     });
     clicked
+}
+
+/// A value to read, not to reckon with.
+fn short(value: f64, unit: &str) -> String {
+    if !value.is_finite() {
+        return "never".into();
+    }
+    match unit {
+        // A duty or a count, which are not told in thousandths.
+        "" if value.abs() < 1000.0 => format!("{}", (value * 1e4).round() / 1e4),
+        _ => quantity(value, unit),
+    }
 }
 
 #[cfg(test)]

@@ -671,7 +671,7 @@ fn a_double_click_brings_the_editor_when_it_is_not_there() {
 /// The outcomes of tests as a run leaves them.
 fn outcomes(names: &[&str]) -> Vec<cw_doc::Outcome> {
     let result = cw_doc::TestResult::Pass(1.0);
-    names.iter().map(|name| cw_doc::Outcome { name: name.to_string(), result: result.clone() }).collect()
+    names.iter().map(|name| cw_doc::Outcome { name: name.to_string(), result: result.clone(), unit: "", note: None }).collect()
 }
 
 #[test]

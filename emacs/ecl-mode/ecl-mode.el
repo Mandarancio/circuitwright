@@ -40,7 +40,9 @@
                      "project" "input" "output" "bidir" "place" "route" "track" "via" "plane" "keepout" "area" "pair"
                      "match" "text" "label" "sheet" "tag" "wire" "layers" "rules"
                      "stackup" "copper" "prepreg" "core" "left" "right" "top" "bottom" "pins"
-                     "footprint" "model"))
+                     "footprint" "model"
+                     "voltage" "current" "value" "power" "temperature" "level" "frequency" "duty" "count" "delay"
+                     "run" "press" "release" "set" "drive" "open" "short" "repeat" "seed"))
           symbol-end)
      1 font-lock-keyword-face)
     (,(rx bol (* space) (group (+ (or word ?_))) (* space) "=")

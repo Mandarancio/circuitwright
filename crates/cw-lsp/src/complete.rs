@@ -87,6 +87,34 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("test", "voltage", "of a net: `voltage out = 3.3V +- 1%`"),
     ("test", "current", "through a part: `current D1 < 20mA`"),
     ("test", "value", "of a part: `value R1 = 10k`"),
+    ("test", "power", "what a part turns into heat, the mean of the last `run`: `power Q1 < 200mW`"),
+    ("test", "temperature", "of a part at that power, by its ThetaJA: `temperature Q1 < 80C`"),
+    ("test", "level", "of a digital net: `level EN = high within 10ms`"),
+    ("test", "frequency", "of a net: `frequency out = 1kHz +- 1%`"),
+    ("test", "duty", "the part of the time that a net is high: `duty out = 40% +- 2%`"),
+    ("test", "count", "the edges of a net since the last count: `count EN rising = 1`"),
+    ("test", "delay", "between two edges: `delay in rising to out rising < 1ms`"),
+    ("test", "run", "lets time pass: `run 50ms`"),
+    ("test", "press", "closes a button or a switch: `press SW1 bounce 5ms`"),
+    ("test", "release", "opens a button or a switch: `release SW1`"),
+    ("test", "set", "turns a potentiometer or changes a resistor: `set RV1 30%`, `set R4 2k`"),
+    ("test", "drive", "puts a signal on a net: `drive in pwm 1kHz 40% 3.3V`"),
+    ("test", "open", "breaks a part with two pins: `open R4`"),
+    ("test", "short", "bridges a part with two pins: `short C2`"),
+    ("test", "repeat", "runs with as many seeds: `repeat 20`"),
+    ("test", "seed", "the first seed of what is left to chance: `seed 7`"),
+    ("in test", "rising", "an edge from low to high"),
+    ("in test", "falling", "an edge from high to low"),
+    ("in test", "high", "above 70 % of the supply"),
+    ("in test", "low", "below 30 % of the supply"),
+    ("in test", "for", "all of that time: `voltage out < 3.4V for 10ms`"),
+    ("in test", "bounce", "how long the contact chatters: `press SW1 bounce 5ms`"),
+    ("signal", "pwm", "frequency, duty and height: `pwm 1kHz 40% 3.3V`"),
+    ("signal", "square", "frequency and height: `square 1kHz 3.3V`"),
+    ("signal", "sine", "frequency and amplitude: `sine 1kHz 1V offset 2.5V`"),
+    ("signal", "pulse", "`pulse 5V to 4V for 10ms`, and back"),
+    ("signal", "ramp", "`ramp 0V to 5V for 10ms`"),
+    ("signal", "file", "a time and a voltage a line: `file \"wave.csv\"`"),
     ("part", "left", "pins on the left: `left 2 TRIG, 6 THRES`"),
     ("part", "right", "pins on the right"),
     ("part", "top", "pins at the top"),
@@ -105,7 +133,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("on board", "clearance", "what a net, or all in an area, keeps from other nets: `clearance 0.6mm`"),
     ("on board", "class", "the class of nets it is in, as KiCad's rules call it: `class HV`"),
     ("on board", "gap", "what is between the tracks of a pair"),
-    ("on board", "within", "how much lengths may differ, or the region of a plane"),
+    ("on board", "within", "how much lengths may differ, the region of a plane, or in a test how long it may take"),
     ("on board", "to", "the next corner: `0, 0 to 50, 30`"),
     ("on board", "corner", "what the corners are rounded by: `corner 3`"),
     ("on board", "length", "how long a board is that can have any length"),
@@ -379,9 +407,33 @@ impl Project {
             }
             "test" if line.is_empty() => words("test"),
             "test" if line.len() == 1 => match first {
-                "voltage" | "node" => self.things(scope),
+                "voltage" | "node" | "level" | "frequency" | "duty" | "count" | "delay" | "drive" => self.things(scope),
+                "run" | "repeat" | "seed" => Vec::new(),
                 _ => self.all_parts(SHEET),
             },
+            "test" => {
+                let said = |word: &str| matches!(last, Some(Token::Ident { name, .. }) if name == word);
+                let some = |group: &str, wanted: &[&str]| {
+                    let mut known = words(group);
+                    known.retain(|word| wanted.contains(&word.label.as_str()));
+                    known
+                };
+                let after_number = matches!(last, Some(Token::Number { .. })) || said("high") || said("low");
+                match first {
+                    "drive" if line.len() == 2 => words("signal"),
+                    "press" | "release" if line.len() == 2 => some("in test", &["bounce"]),
+                    "delay" if said("to") => self.things(scope),
+                    "count" | "delay" if line.len() == 2 || line.len() == 5 => some("in test", &["rising", "falling"]),
+                    "delay" if line.len() == 3 => some("on board", &["to"]),
+                    "level" if matches!(last, Some(Token::Eq)) => some("in test", &["high", "low"]),
+                    "voltage" | "current" | "level" | "frequency" | "duty" if after_number => {
+                        let mut known = some("on board", &["within"]);
+                        known.extend(some("in test", &["for"]));
+                        known
+                    }
+                    _ => Vec::new(),
+                }
+            }
             "part" | "rules" | "stackup" if line.is_empty() => words(word),
             _ => Vec::new(),
         }

@@ -301,16 +301,13 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
     let (board_items, blocks) = block::unfold(board_items, &mut circuit, &mut lowered.warnings);
     lowered.blocks = blocks;
     let mut names = Names { netlist, schematic: &schematic, circuit, pins: Pins::new() };
-    for check in lowered.tests.iter().flat_map(|test| &test.checks) {
-        let name = match check.kind {
-            ast::TestKind::Node => names.net(&check.target),
-            _ => names.part(&check.target),
-        };
+    for (target, span, is_net) in lowered.tests.iter().flat_map(ast::TestBlock::names) {
+        let name = if is_net { names.net(target) } else { names.part(target) };
         match name {
             Some(name) => {
-                lowered.names.insert(check.target.clone(), name);
+                lowered.names.insert(target.to_string(), name);
             }
-            None => lowered.warnings.push(names.unknown(&check.target, check.span)),
+            None => lowered.warnings.push(names.unknown(target, span)),
         }
     }
     if stated {

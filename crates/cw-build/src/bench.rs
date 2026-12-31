@@ -1,0 +1,845 @@
+//! The tests in which time passes: their steps on a time line, one run of
+//! ngspice for each, and what the curves say to the checks.
+//!
+//! The time line is known before anything runs, for a check `within` a time
+//! takes all of it, whenever it comes true. So a test takes one run, and
+//! the same steps mean the same to whatever simulates them.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use cw_core::oppoint::OpPoint;
+use cw_core::schematic::SymbolInstance;
+use cw_doc::tests::{at_rest, not_run, outcome, verdict};
+use cw_doc::{Lowered, Outcome, TestResult};
+use cw_lang::ast::{ActionKind, Check, Edge, Step, TestBlock, TestKind, Wave, When};
+use cw_netlist::Netlist;
+use cw_sim::spice::{self, Emitted, SymbolInstanceKind};
+use cw_sim::stimulus::{Signal, Steps, Stimulus, course, value_at};
+use cw_thermal::{DEFAULT_THETA_JA, ThermalReport, junction_temp_c, reference_of, theta_ja_of, watts};
+
+use crate::Settings;
+use crate::sim::{failure, first_curves, quantity};
+
+/// The most steps ngspice may take, and the fewest for one round of a signal.
+const MOST_STEPS: f64 = 400_000.0;
+const STEPS_A_ROUND: f64 = 100.0;
+/// Where a digital net is low and where it is high, by its supply.
+const LOW: f64 = 0.3;
+const HIGH: f64 = 0.7;
+
+/// The outcomes of all tests, in the order of their checks.
+pub fn run(lowered: &Lowered, op: Option<&OpPoint>, heat: Option<&ThermalReport>, settings: &Settings) -> Vec<Outcome> {
+    let netlist = cw_netlist::resolve(&lowered.schematic, &lowered.library);
+    let circuit = Circuit::new(lowered, &netlist);
+    let at_op = |kind: TestKind, name: &str| {
+        circuit.has_known_power(name)?;
+        let part = heat.and_then(|heat| heat.parts.iter().find(|part| part.reference == name));
+        let part = part.ok_or("no simulation result")?;
+        circuit.heat(kind, name, part.power_w, settings.ambient_c)
+    };
+
+    // Every test over time, with each of its seeds, is a run of its own.
+    let tests = &lowered.tests;
+    let jobs: Vec<(usize, u32)> = tests
+        .iter()
+        .enumerate()
+        .filter(|(_, test)| test.is_timed())
+        .flat_map(|(index, test)| seeds(test).into_iter().map(move |seed| (index, seed)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let done: Mutex<HashMap<(usize, u32), Vec<Outcome>>> = Mutex::default();
+    let threads = std::thread::available_parallelism().map_or(2, |count| count.get() / 2).clamp(1, 8);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(jobs.len()) {
+            scope.spawn(|| {
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let outcomes = circuit.over_time(&tests[job.0], job.1, settings);
+                    done.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(*job, outcomes);
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut outcomes = Vec::new();
+    for (index, test) in tests.iter().enumerate() {
+        if !test.is_timed() {
+            outcomes.extend(at_rest(lowered, op, &at_op, test));
+            continue;
+        }
+        let runs = seeds(test).into_iter().filter_map(|seed| Some((seed, done.remove(&(index, seed))?)));
+        outcomes.extend(worst(test, runs.collect()));
+    }
+    outcomes
+}
+
+/// Whether something in a test is left to chance.
+fn is_random(test: &TestBlock) -> bool {
+    test.actions().any(|action| matches!(action.kind, ActionKind::Contact { bounce: Some(_), .. }))
+}
+
+/// The seeds to run a test with. Without chance all runs would be the same.
+fn seeds(test: &TestBlock) -> Vec<u32> {
+    let first = test.seed.unwrap_or(1);
+    let count = if is_random(test) { test.repeat.unwrap_or(1) } else { 1 };
+    (first..first.saturating_add(count)).collect()
+}
+
+/// Of several runs of a test the outcome of each check: the first that
+/// failed, or else could not be run.
+fn worst(test: &TestBlock, runs: Vec<(u32, Vec<Outcome>)>) -> Vec<Outcome> {
+    let count = runs.len();
+    (0..test.checks().count())
+        .filter_map(|check| {
+            let of = |wanted: fn(&TestResult) -> bool| {
+                let mut found = runs.iter().filter(move |(_, run)| wanted(&run[check].result));
+                let first = found.next().map(|(seed, run)| (*seed, run[check].clone()));
+                (first, found.count() + 1)
+            };
+            let failed = of(|result| matches!(result, TestResult::Fail { .. }));
+            let skipped = of(|result| matches!(result, TestResult::Skipped(_)));
+            if let (Some((seed, mut outcome)), times) = failed {
+                if is_random(test) {
+                    let of_all = if count > 1 { format!(", {times} of {count} runs failed") } else { String::new() };
+                    outcome.note = Some(joined(outcome.note, format!("seed {seed}{of_all}")));
+                }
+                return Some(outcome);
+            }
+            if let (Some((_, outcome)), _) = skipped {
+                return Some(outcome);
+            }
+            let mut outcome = runs.first()?.1[check].clone();
+            if count > 1 {
+                outcome.note = Some(joined(outcome.note, format!("in all {count} runs")));
+            }
+            Some(outcome)
+        })
+        .collect()
+}
+
+fn joined(note: Option<String>, more: String) -> String {
+    note.map_or_else(|| more.clone(), |note| format!("{note}; {more}"))
+}
+
+/// Numbers by chance, the same ones for the same seed: SplitMix64.
+struct Chance(u64);
+
+impl Chance {
+    /// From 0 to 1.
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// How a contact chatters from `at` on for `length`, before it stays
+    /// `closed`.
+    fn bounce(&mut self, at: f64, length: f64, closed: f64) -> Steps {
+        let pairs = 2 + (self.next() * 5.0) as usize;
+        let mut times: Vec<f64> = (0..2 * pairs - 1).map(|_| at + length * self.next()).collect();
+        times.push(at + length);
+        times.sort_by(f64::total_cmp);
+        let mut steps = vec![(at, closed)];
+        steps.extend(times.iter().enumerate().map(|(i, time)| (*time, if i % 2 == 0 { 1.0 - closed } else { closed })));
+        steps
+    }
+}
+
+/// What a check has to look at.
+#[derive(Debug, Clone, Copy)]
+struct Moment {
+    /// When it is its turn.
+    now: f64,
+    /// The last stretch of time that passed before.
+    last: (f64, f64),
+    /// Since when edges are counted.
+    counted: f64,
+}
+
+/// A test as it is given to ngspice.
+struct Plan {
+    stimulus: Stimulus,
+    stop: f64,
+    step: f64,
+    /// One for each check.
+    moments: Vec<Moment>,
+}
+
+/// The circuit that is tested.
+struct Circuit<'a> {
+    lowered: &'a Lowered,
+    netlist: &'a Netlist,
+    /// The supplies and their volts.
+    rails: BTreeMap<&'a str, f64>,
+    /// The parts without a model.
+    left_out: Vec<String>,
+}
+
+fn property<'a>(symbol: &'a SymbolInstance, name: &str) -> Option<&'a str> {
+    symbol.properties.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.value.as_str())
+}
+
+impl<'a> Circuit<'a> {
+    fn new(lowered: &'a Lowered, netlist: &'a Netlist) -> Self {
+        let flags = netlist.symbols.iter().filter(|symbol| symbol.lib_id.ends_with(":PWR_FLAG"));
+        let rails = flags.filter_map(|flag| {
+            let volts = property(flag, "Voltage")?.parse::<f64>().ok()?;
+            Some((property(flag, "Value")?, volts))
+        });
+        Circuit {
+            lowered,
+            netlist,
+            rails: rails.collect(),
+            left_out: spice::not_simulated_with(netlist, &lowered.models),
+        }
+    }
+
+    /// What the schematic calls something that the code names.
+    fn name(&self, said: &str) -> Result<String, String> {
+        if said == "GND" {
+            return Ok(said.into());
+        }
+        self.lowered.names.get(said).cloned().ok_or_else(|| format!("there is no `{said}`"))
+    }
+
+    fn part(&self, reference: &str) -> Result<&'a SymbolInstance, String> {
+        let found = self.netlist.symbols.iter().find(|symbol| reference_of(symbol) == reference);
+        found.ok_or_else(|| format!("there is no part `{reference}`"))
+    }
+
+    /// The nets that the pins of a part are on.
+    fn nets_of(&self, symbol: &SymbolInstance) -> Vec<&'a str> {
+        let on = |net: &&'a cw_netlist::Net| net.pins.iter().any(|pin| pin.symbol == symbol.uuid);
+        self.netlist.nets.iter().filter(on).map(|net| net.name.as_str()).collect()
+    }
+
+    fn pins(&self, symbol: &SymbolInstance) -> usize {
+        self.netlist.nets.iter().flat_map(|net| &net.pins).filter(|pin| pin.symbol == symbol.uuid).count()
+    }
+
+    /// Whether the simulation tells how much a part takes.
+    fn has_known_power(&self, reference: &str) -> Result<(), String> {
+        let symbol = self.part(reference)?;
+        if let Some(stated) = property(symbol, "power") {
+            let known = watts(stated).map(|_| ());
+            return known.ok_or_else(|| format!("the power of `{reference}`, `{stated}`, is not one, as `150mW` is"));
+        }
+        let connector = SymbolInstanceKind::from_lib_id(&symbol.lib_id).is_none() && property(symbol, "Sim.Name").is_none();
+        if self.left_out.iter().any(|name| name == reference) || connector || symbol.dnp {
+            return Err(format!(
+                "how much `{reference}` takes is not known: it has no SPICE model. State it, as in `power=150mW`"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The `power` or the `temperature` of a part that takes `watts`.
+    fn heat(&self, kind: TestKind, reference: &str, watts: f64, ambient: f64) -> Result<(f64, Option<String>), String> {
+        if kind == TestKind::Power {
+            return Ok((watts, None));
+        }
+        let symbol = self.part(reference)?;
+        let degrees = junction_temp_c(watts, theta_ja_of(symbol), ambient);
+        let guessed = property(symbol, "ThetaJA").is_none().then(|| {
+            format!("a rough guess, with {DEFAULT_THETA_JA} °C/W: give `{reference}` the ThetaJA of its data sheet")
+        });
+        Ok((degrees, guessed))
+    }
+
+    /// One test, with one seed.
+    fn over_time(&self, test: &TestBlock, seed: u32, settings: &Settings) -> Vec<Outcome> {
+        let plan = match self.plan(test, seed) {
+            Ok(plan) => plan,
+            Err(reason) => return not_run(test, &reason),
+        };
+        let models = &self.lowered.models;
+        let emitted = spice::emit_over_time(self.netlist, models, &plan.stimulus, plan.stop, plan.step);
+        let (result, curves) = first_curves(&emitted, models, &settings.ngspice_path);
+        let curves = match curves {
+            Ok(curves) if !curves.is_empty() => curves,
+            curves => return not_run(test, &failure(&result, curves.err())),
+        };
+        let time = curves[0].x.clone();
+        let end = time.last().copied().unwrap_or(0.0);
+        if end < plan.stop * 0.999 {
+            let reason = failure(&result, None);
+            return not_run(test, &format!("ngspice got to {} of {}: {reason}", quantity(end, "s"), quantity(plan.stop, "s")));
+        }
+        let curves = curves.into_iter().map(|curve| (curve.name.to_lowercase(), curve.y)).collect();
+        let traces = Traces { circuit: self, emitted: &emitted, plan: &plan, time, curves };
+        let judged = test.checks().zip(&plan.moments);
+        judged.map(|(check, moment)| traces.judge(test, check, *moment, settings.ambient_c)).collect()
+    }
+
+    /// The steps of a test on a time line.
+    fn plan(&self, test: &TestBlock, seed: u32) -> Result<Plan, String> {
+        let mut chance = Chance(u64::from(seed));
+        let mut stimulus = Stimulus::default();
+        let (mut now, mut last) = (0.0, (0.0, 0.0));
+        let mut moments = Vec::new();
+        let mut counted: HashMap<(&str, Option<Edge>), f64> = HashMap::new();
+        // The shortest thing there is to see.
+        let mut finest = f64::INFINITY;
+        let mut fastest = f64::INFINITY;
+        let pass = |now: &mut f64, last: &mut (f64, f64), finest: &mut f64, time: f64| {
+            *finest = finest.min(time / 100.0);
+            *last = (*now, *now + time);
+            *now += time;
+        };
+        for step in &test.steps {
+            let action = match step {
+                Step::Check(check) => {
+                    let mut moment = Moment { now, last, counted: 0.0 };
+                    if check.kind == TestKind::Count {
+                        let since = counted.insert((check.target.as_str(), check.edge), now);
+                        moment.counted = since.unwrap_or(0.0);
+                    }
+                    moments.push(moment);
+                    if let When::Within(time) | When::For(time) = &check.when {
+                        pass(&mut now, &mut last, &mut finest, time.scaled());
+                    }
+                    continue;
+                }
+                Step::Act(action) => &action.kind,
+            };
+            // What is so from the start may have been looked at already.
+            if now == 0.0 && !moments.is_empty() {
+                now = 1e-6;
+            }
+            match action {
+                ActionKind::Run(time) => pass(&mut now, &mut last, &mut finest, time.scaled()),
+                ActionKind::Contact { part, closed, bounce } => {
+                    let reference = self.name(&part.name)?;
+                    let kind = SymbolInstanceKind::from_lib_id(&self.part(&reference)?.lib_id);
+                    if kind != Some(SymbolInstanceKind::Contact) {
+                        return Err(format!("`{}` is no button or switch with two pins", part.name));
+                    }
+                    let steps = stimulus.contacts.entry(reference).or_insert_with(|| vec![(0.0, 0.0)]);
+                    // What still chatters is over once the next thing is done.
+                    steps.retain(|(time, _)| *time <= now);
+                    let closed = f64::from(u8::from(*closed));
+                    if value_at(steps, now) == closed {
+                        continue;
+                    }
+                    match bounce {
+                        Some(length) => {
+                            let length = length.scaled();
+                            fastest = fastest.min(length / 5.0);
+                            steps.extend(chance.bounce(now, length, closed));
+                        }
+                        None => steps.push((now, closed)),
+                    }
+                }
+                ActionKind::Set { part, value } => {
+                    let reference = self.name(&part.name)?;
+                    let symbol = self.part(&reference)?;
+                    let given = |name: &str| property(symbol, name).and_then(prefixed_value_or_percent);
+                    let (first, value) = match SymbolInstanceKind::from_lib_id(&symbol.lib_id) {
+                        Some(SymbolInstanceKind::Potentiometer) => {
+                            let to = value.scaled();
+                            if !(0.0..=1.0).contains(&to) {
+                                return Err(format!("`{}` turns from 0% to 100%, not to {}", part.name, value.text));
+                            }
+                            (given("position").unwrap_or(0.5), to)
+                        }
+                        Some(SymbolInstanceKind::Resistor) if value.scaled() > 0.0 && !value.text.ends_with('%') => {
+                            let first = given("Value").ok_or_else(|| format!("`{}` has no resistance", part.name))?;
+                            (first, value.scaled())
+                        }
+                        Some(SymbolInstanceKind::Resistor) => {
+                            return Err(format!("`{}` takes a resistance above zero, not {}", part.name, value.text));
+                        }
+                        _ => return Err(format!("`{}` is no potentiometer or resistor", part.name)),
+                    };
+                    stimulus.settings.entry(reference).or_insert_with(|| vec![(0.0, first)]).push((now, value));
+                }
+                ActionKind::Drive { net, wave } => {
+                    let name = self.name(&net.name)?;
+                    if name == "GND" {
+                        return Err("the ground cannot be driven".into());
+                    }
+                    let signal = signal(wave)?;
+                    if let Some(period) = signal.period() {
+                        fastest = fastest.min(period);
+                    } else if let Wave::Pulse { length, .. } | Wave::Ramp { length, .. } = wave {
+                        finest = finest.min(length.scaled() / 20.0);
+                    }
+                    stimulus.drives.entry(name).or_default().push((now, signal));
+                }
+                ActionKind::Open(part) | ActionKind::Short(part) => {
+                    let reference = self.name(&part.name)?;
+                    if self.pins(self.part(&reference)?) != 2 {
+                        return Err(format!("`{}` has not two pins, so that it cannot be opened or shorted", part.name));
+                    }
+                    let place = match action {
+                        ActionKind::Open(_) => &mut stimulus.open,
+                        _ => &mut stimulus.short,
+                    };
+                    place.entry(reference).or_insert(now);
+                }
+            }
+        }
+        // A test without a `run` looks at the circuit as the steps leave it.
+        let stop = if now > 0.0 { now } else { 1e-6 };
+        let step = finest.min(fastest / STEPS_A_ROUND).min(stop / 1000.0);
+        let most = stop / MOST_STEPS;
+        if most > fastest / 8.0 {
+            let rounds = (stop / fastest) as u64;
+            return Err(format!("{} with {rounds} rounds of a signal is too much to simulate", quantity(stop, "s")));
+        }
+        Ok(Plan { stimulus, stop, step: step.max(most), moments })
+    }
+
+    /// The volts of the supply that a digital net goes by: of a chip that is
+    /// on it, or of what pulls it up, or else the lowest there is.
+    fn logic(&self, net: &str, drives: Option<&Vec<(f64, Signal)>>) -> Option<f64> {
+        let driven = drives.and_then(|drives| match drives.last() {
+            Some((_, Signal::Pwm { high, .. })) => Some(*high),
+            _ => None,
+        });
+        let lowest = |volts: Vec<f64>| volts.into_iter().filter(|volts| *volts > 0.0).min_by(f64::total_cmp);
+        let of_net = self.netlist.nets.iter().find(|known| known.name == net)?;
+        let near = of_net.pins.iter().filter_map(|pin| self.netlist.symbols.iter().find(|s| s.uuid == pin.symbol));
+        let near = near.filter(|symbol| self.pins(symbol) < 100 || property(symbol, "Value").is_some());
+        let near: Vec<f64> = near
+            .filter(|symbol| !symbol.lib_id.contains(":Conn_"))
+            .flat_map(|symbol| self.nets_of(symbol))
+            .filter_map(|net| self.rails.get(net).copied())
+            .collect();
+        driven.or_else(|| lowest(near)).or_else(|| lowest(self.rails.values().copied().collect()))
+    }
+}
+
+/// `10k`, or `30%`.
+fn prefixed_value_or_percent(text: &str) -> Option<f64> {
+    cw_lang::units::parse_value(text.trim(), cw_lang::Span::new(0, 0)).map(|value| value.scaled())
+}
+
+fn signal(wave: &Wave) -> Result<Signal, String> {
+    const EDGE: f64 = cw_sim::stimulus::EDGE;
+    Ok(match wave {
+        Wave::Level(volts) => Signal::Points(vec![(0.0, volts.scaled())]),
+        Wave::Pwm { frequency, duty, high } => {
+            Signal::Pwm { frequency: frequency.scaled(), duty: *duty, high: high.scaled() }
+        }
+        Wave::Sine { frequency, amplitude, offset } => Signal::Sine {
+            frequency: frequency.scaled(),
+            amplitude: amplitude.scaled(),
+            offset: offset.as_ref().map_or(0.0, |offset| offset.scaled()),
+        },
+        Wave::Pulse { from, to, length } => {
+            let (from, to, length) = (from.scaled(), to.scaled(), length.scaled());
+            Signal::Points(vec![(0.0, from), (EDGE, to), (length, to), (length + EDGE, from)])
+        }
+        Wave::Ramp { from, to, length } => {
+            Signal::Points(vec![(0.0, from.scaled()), (length.scaled(), to.scaled())])
+        }
+        Wave::File { path, text, .. } => Signal::Points(points(path, text.as_deref())?),
+    })
+}
+
+/// The times and volts in a file: two numbers in each line.
+fn points(path: &str, text: Option<&str>) -> Result<Steps, String> {
+    let text = text.ok_or_else(|| format!("{path} was not read"))?;
+    let mut points: Steps = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let mut numbers = line.split([',', ';', '\t']).map(|number| number.trim().parse::<f64>());
+        let point = match (numbers.next(), numbers.next()) {
+            (Some(Ok(time)), Some(Ok(volts))) => (time, volts),
+            // The names of the columns, or nothing.
+            _ if index == 0 || line.trim().is_empty() => continue,
+            _ => return Err(format!("{path}, line {}: not a time and a voltage", index + 1)),
+        };
+        if points.last().is_some_and(|last| last.0 >= point.0) || point.0 < 0.0 {
+            return Err(format!("{path}, line {}: the time does not go on", index + 1));
+        }
+        points.push(point);
+    }
+    if points.is_empty() {
+        return Err(format!("{path} has no times and voltages"));
+    }
+    Ok(points)
+}
+
+/// What ngspice found: all curves at the same times.
+struct Traces<'a> {
+    circuit: &'a Circuit<'a>,
+    emitted: &'a Emitted,
+    plan: &'a Plan,
+    time: Vec<f64>,
+    curves: HashMap<String, Vec<f64>>,
+}
+
+/// The value of a curve between its points.
+fn at(time: &[f64], values: &[f64], moment: f64) -> f64 {
+    let after = time.partition_point(|t| *t < moment);
+    if after == 0 || after >= time.len() {
+        return values[after.min(time.len() - 1)];
+    }
+    let (from, to) = (time[after - 1], time[after]);
+    let part = if to > from { (moment - from) / (to - from) } else { 1.0 };
+    values[after - 1] + part * (values[after] - values[after - 1])
+}
+
+/// The points of a curve in a stretch of time, its ends included.
+fn between(time: &[f64], values: &[f64], (from, to): (f64, f64)) -> Vec<(f64, f64)> {
+    let inside = time.iter().zip(values).filter(|(t, _)| **t > from && **t < to).map(|(t, v)| (*t, *v));
+    let mut points = vec![(from, at(time, values, from))];
+    points.extend(inside);
+    points.push((to, at(time, values, to)));
+    points
+}
+
+fn mean(points: &[(f64, f64)]) -> f64 {
+    let (from, to) = (points[0].0, points[points.len() - 1].0);
+    if to <= from {
+        return points[points.len() - 1].1;
+    }
+    let area = points.windows(2).map(|pair| (pair[1].0 - pair[0].0) * (pair[0].1 + pair[1].1) / 2.0);
+    area.sum::<f64>() / (to - from)
+}
+
+/// Where a curve goes from low to high and back. Between the two it is what
+/// it was, so that a slow or a noisy edge counts once.
+fn edges(points: &[(f64, f64)], low: f64, high: f64) -> Vec<(f64, Edge)> {
+    let middle = (low + high) / 2.0;
+    let mut found = Vec::new();
+    let mut is_high = points[0].1 > middle;
+    let mut crossed = points[0].0;
+    for pair in points.windows(2) {
+        let [(t0, v0), (t1, v1)] = [pair[0], pair[1]];
+        if (v0 <= middle) != (v1 <= middle) {
+            crossed = t0 + (t1 - t0) * (middle - v0) / (v1 - v0);
+        }
+        if !is_high && v1 >= high {
+            is_high = true;
+            found.push((crossed, Edge::Rising));
+        } else if is_high && v1 <= low {
+            is_high = false;
+            found.push((crossed, Edge::Falling));
+        }
+    }
+    found
+}
+
+/// The rounds of a signal, from one rising edge to the next: when each ends,
+/// how long it takes and how much of it is high.
+fn rounds(edges: &[(f64, Edge)]) -> Vec<(f64, f64, f64)> {
+    let mut rounds = Vec::new();
+    let mut from = None;
+    let mut fell = None;
+    for (time, edge) in edges {
+        match edge {
+            Edge::Falling => fell = Some(*time),
+            Edge::Rising => {
+                if let (Some(from), Some(fell)) = (from, fell) {
+                    rounds.push((*time, time - from, (fell - from) / (time - from)));
+                }
+                (from, fell) = (Some(*time), None);
+            }
+        }
+    }
+    rounds
+}
+
+type Found = Result<(f64, Option<String>), String>;
+
+impl Traces<'_> {
+    /// The voltage of a net, by what the schematic calls it.
+    fn volts(&self, net: &str) -> Result<Vec<f64>, String> {
+        if net == "GND" {
+            return Ok(vec![0.0; self.time.len()]);
+        }
+        let node = self.emitted.nodes.get(net);
+        let node = node.ok_or_else(|| format!("nothing that is simulated is on `{net}`"))?;
+        self.node(node).ok_or_else(|| format!("no voltage of `{net}` in the simulation"))
+    }
+
+    fn node(&self, node: &str) -> Option<Vec<f64>> {
+        match node {
+            "0" => Some(vec![0.0; self.time.len()]),
+            node => self.curves.get(&format!("v({})", node.to_lowercase())).cloned(),
+        }
+    }
+
+    /// The ohms of a resistor at each time.
+    fn ohms(&self, steps: &Steps) -> Vec<f64> {
+        let (times, ohms): (Vec<f64>, Vec<f64>) = course(steps).into_iter().unzip();
+        self.time.iter().map(|time| at(&times, &ohms, *time)).collect()
+    }
+
+    fn branch(&self, source: &str) -> Option<&Vec<f64>> {
+        self.curves.get(&format!("i({})", source.to_lowercase()))
+    }
+
+    fn diode(&self, reference: &str) -> Option<&Vec<f64>> {
+        let (_, name) = self.emitted.diodes.iter().find(|diode| diode.0 == reference)?;
+        let asked = format!("@{}[id]", name.to_lowercase());
+        self.curves.iter().find(|(name, _)| name.contains(&asked)).map(|(_, values)| values)
+    }
+
+    /// The current through a part with two ends.
+    fn amps(&self, reference: &str) -> Result<Vec<f64>, String> {
+        let part = self.emitted.modelled.iter().find(|part| part.reference == reference && part.one_current);
+        if let Some(found) = part.and_then(|part| self.branch(&part.connections.first()?.1)) {
+            return Ok(found.clone());
+        }
+        if let Some(found) = self.diode(reference) {
+            return Ok(found.clone());
+        }
+        let mut halves = self.emitted.resistors.iter().filter(|part| part.reference == reference);
+        if let (Some(part), None) = (halves.next(), halves.next())
+            && let (Some(a), Some(b)) = (self.node(&part.nodes[0]), self.node(&part.nodes[1]))
+        {
+            let points = self.ohms(&part.ohms).into_iter().zip(a.iter().zip(b));
+            return Ok(points.map(|(ohms, (a, b))| (a - b) / ohms).collect());
+        }
+        Err(format!("no current of `{reference}` in the simulation"))
+    }
+
+    /// What a part turns into heat.
+    fn watts(&self, reference: &str) -> Result<Vec<f64>, String> {
+        self.circuit.has_known_power(reference)?;
+        let symbol = self.circuit.part(reference)?;
+        if let Some(stated) = property(symbol, "power").and_then(watts) {
+            return Ok(vec![stated; self.time.len()]);
+        }
+        let missing = || format!("no power of `{reference}` in the simulation");
+        let mut watts = vec![0.0; self.time.len()];
+        let mut add = |volts: &[f64], amps: &[f64]| {
+            watts.iter_mut().zip(volts.iter().zip(amps)).for_each(|(watts, (volts, amps))| *watts += volts * amps);
+        };
+        if let Some(part) = self.emitted.modelled.iter().find(|part| part.reference == reference) {
+            for (node, source) in &part.connections {
+                add(&self.node(node).ok_or_else(missing)?, self.branch(source).ok_or_else(missing)?);
+            }
+            return Ok(watts);
+        }
+        if let Some(amps) = self.diode(reference) {
+            let nets = self.circuit.nets_of(symbol);
+            let [a, b] = nets.as_slice() else { return Ok(watts) };
+            let (a, b) = (self.volts(a)?, self.volts(b)?);
+            let across: Vec<f64> = a.iter().zip(b).map(|(a, b)| (a - b).abs()).collect();
+            let amps: Vec<f64> = amps.iter().map(|amps| amps.abs()).collect();
+            add(&across, &amps);
+            return Ok(watts);
+        }
+        if SymbolInstanceKind::from_lib_id(&symbol.lib_id) == Some(SymbolInstanceKind::Contact) {
+            return Err(format!("`{reference}` is a contact without loss here"));
+        }
+        for part in self.emitted.resistors.iter().filter(|part| part.reference == reference) {
+            let (a, b) = (self.node(&part.nodes[0]).ok_or_else(missing)?, self.node(&part.nodes[1]).ok_or_else(missing)?);
+            let across: Vec<f64> = a.iter().zip(b).map(|(a, b)| a - b).collect();
+            let ohms = self.ohms(&part.ohms);
+            let amps: Vec<f64> = across.iter().zip(ohms).map(|(volts, ohms)| volts / ohms).collect();
+            add(&across, &amps);
+        }
+        Ok(watts)
+    }
+
+    /// Below which voltage a net is low, and above which it is high.
+    fn levels(&self, net: &str, check: &Check) -> Result<(f64, f64), String> {
+        if let Some(threshold) = &check.threshold {
+            let volts = threshold.scaled();
+            let room = (volts.abs() * 0.05).max(1e-3);
+            return Ok((volts - room, volts + room));
+        }
+        let supply = self.circuit.logic(net, self.plan.stimulus.drives.get(net));
+        let supply = supply.ok_or("what is high is not known without a supply: say it, as in `at 1.5V`")?;
+        Ok((LOW * supply, HIGH * supply))
+    }
+
+    fn judge(&self, test: &TestBlock, check: &Check, moment: Moment, ambient: f64) -> Outcome {
+        let name = match self.circuit.name(&check.target) {
+            Ok(name) => name,
+            Err(reason) => return outcome(test, check, Err(reason)),
+        };
+        if check.kind == TestKind::Level {
+            return self.level(test, check, &name, moment);
+        }
+        let found = match check.kind {
+            TestKind::Value => return at_value(self.circuit.lowered, test, check),
+            TestKind::Node => self.volts(&name).map(|volts| self.pick(&volts, check, moment)),
+            TestKind::Current => self.amps(&name).map(|amps| self.pick(&amps, check, moment)),
+            TestKind::Power | TestKind::Temperature => self.watts(&name).and_then(|watts| {
+                let watts = mean(&between(&self.time, &watts, moment.last));
+                self.circuit.heat(check.kind, &name, watts, ambient)
+            }),
+            TestKind::Frequency | TestKind::Duty => self.rhythm(check, &name, moment),
+            TestKind::Count => self.edges(&name, check, (moment.counted, moment.now)).map(|edges| {
+                let wanted = edges.iter().filter(|(_, edge)| Some(*edge) == check.edge);
+                (wanted.count() as f64, None)
+            }),
+            TestKind::Delay => match self.delay(check, &name, moment) {
+                Ok(Some(delay)) => Ok((delay, None)),
+                Ok(None) => {
+                    let mut never = outcome(test, check, Ok((f64::NAN, None)));
+                    if let TestResult::Fail { got, .. } = &mut never.result {
+                        *got = f64::INFINITY;
+                    }
+                    never.note = Some("one of the two edges did not come".into());
+                    return never;
+                }
+                Err(reason) => Err(reason),
+            },
+            TestKind::Level => unreachable!("done above"),
+        };
+        outcome(test, check, found)
+    }
+
+    /// Of a curve the value that decides, and when that was.
+    fn pick(&self, values: &[f64], check: &Check, moment: Moment) -> (f64, Option<String>) {
+        let right = |value: f64| matches!(verdict(value, check), TestResult::Pass(_));
+        self.pick_by(values, check, moment, &right)
+    }
+
+    fn pick_by(
+        &self,
+        values: &[f64],
+        check: &Check,
+        moment: Moment,
+        right: &dyn Fn(f64) -> bool,
+    ) -> (f64, Option<String>) {
+        let window = |length: f64| between(&self.time, values, (moment.now, moment.now + length));
+        first_or_last(check, moment.now, &|length| window(length), right)
+            .unwrap_or_else(|| (at(&self.time, values, moment.now), None))
+    }
+
+    fn level(&self, test: &TestBlock, check: &Check, net: &str, moment: Moment) -> Outcome {
+        let found = self.volts(net).and_then(|volts| Ok((volts, self.levels(net, check)?)));
+        let (volts, (low, high)) = match found {
+            Ok(found) => found,
+            Err(reason) => return outcome(test, check, Err(reason)),
+        };
+        let wants_high = check.expected.scaled() > 0.5;
+        let right = |volts: f64| if wants_high { volts >= high } else { volts <= low };
+        let (got, note) = self.pick_by(&volts, check, moment, &right);
+        let mut found = outcome(test, check, Ok((got, note)));
+        let border = if wants_high { format!("high, above {high:.3} V") } else { format!("low, below {low:.3} V") };
+        found.result = match right(got) {
+            true => TestResult::Pass(got),
+            false => TestResult::Fail { wanted: border, got },
+        };
+        found
+    }
+
+    fn edges(&self, net: &str, check: &Check, window: (f64, f64)) -> Result<Vec<(f64, Edge)>, String> {
+        let volts = self.volts(net)?;
+        let (low, high) = self.levels(net, check)?;
+        Ok(edges(&between(&self.time, &volts, window), low, high))
+    }
+
+    /// The frequency or the duty of a net.
+    fn rhythm(&self, check: &Check, net: &str, moment: Moment) -> Found {
+        let is_duty = check.kind == TestKind::Duty;
+        let window = match &check.when {
+            When::Now => moment.last,
+            When::Within(time) | When::For(time) => (moment.now, moment.now + time.scaled()),
+        };
+        let rounds = rounds(&self.edges(net, check, window)?);
+        if rounds.is_empty() {
+            // It stands still.
+            let (low, high) = self.levels(net, check)?;
+            let still = at(&self.time, &self.volts(net)?, window.1) > (low + high) / 2.0;
+            let value = if is_duty { f64::from(u8::from(still)) } else { 0.0 };
+            return Ok((value, Some("without one whole round in that time".into())));
+        }
+        if check.when == When::Now {
+            let long: f64 = rounds.iter().map(|round| round.1).sum();
+            let high: f64 = rounds.iter().map(|round| round.1 * round.2).sum();
+            return Ok((if is_duty { high / long } else { rounds.len() as f64 / long }, None));
+        }
+        let points: Vec<_> = rounds.iter().map(|(end, long, high)| (*end, if is_duty { *high } else { 1.0 / long })).collect();
+        let right = |value: f64| matches!(verdict(value, check), TestResult::Pass(_));
+        let found = first_or_last(check, moment.now, &|_| points.clone(), &right);
+        found.ok_or_else(|| "nothing to see".into())
+    }
+
+    /// The time from the last edge of the first net to the next one of the
+    /// second.
+    fn delay(&self, check: &Check, first: &str, moment: Moment) -> Result<Option<f64>, String> {
+        let Some((second, edge)) = &check.second else { return Ok(None) };
+        let name = self.circuit.name(&second.name)?;
+        let window = (0.0, moment.now);
+        let from = self.edges(first, check, window)?;
+        let from = from.iter().rev().find(|(_, edge)| Some(*edge) == check.edge);
+        let to = self.edges(&name, check, window)?;
+        Ok(from.and_then(|(from, _)| to.iter().find(|(time, found)| found == edge && time >= from).map(|(time, _)| time - from)))
+    }
+}
+
+/// The value that decides a check `within` or `for` a time, and when it was:
+/// `None` for one about this moment.
+fn first_or_last(
+    check: &Check,
+    now: f64,
+    window: &dyn Fn(f64) -> Vec<(f64, f64)>,
+    right: &dyn Fn(f64) -> bool,
+) -> Option<(f64, Option<String>)> {
+    let (points, wanted) = match &check.when {
+        When::Now => return None,
+        When::Within(time) => (window(time.scaled()), true),
+        When::For(time) => (window(time.scaled()), false),
+    };
+    let decides = points.iter().find(|(_, value)| right(*value) == wanted);
+    let after = |time: f64| format!("after {}", quantity(time - now, "s"));
+    Some(match decides {
+        Some((time, value)) => (*value, Some(after(*time))),
+        None => (points.last()?.1, None),
+    })
+}
+
+/// A `value` is the same at all times.
+fn at_value(lowered: &Lowered, test: &TestBlock, check: &Check) -> Outcome {
+    let one = TestBlock { steps: vec![Step::Check(check.clone())], ..test.clone() };
+    let heat = |_: TestKind, _: &str| Err(String::new());
+    let mut found = at_rest(lowered, None, &heat, &one).remove(0);
+    found.name = outcome(test, check, Err(String::new())).name;
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_or_noisy_edge_counts_once() {
+        let noisy = [(0.0, 0.0), (1.0, 1.4), (2.0, 1.2), (3.0, 1.6), (4.0, 3.0), (5.0, 2.0), (6.0, 3.0), (7.0, 0.0)];
+        let found = edges(&noisy, 1.0, 2.0);
+        assert_eq!(found.iter().map(|edge| edge.1).collect::<Vec<_>>(), [Edge::Rising, Edge::Falling]);
+        assert!((found[0].0 - 2.75).abs() < 1e-9, "{found:?}");
+    }
+
+    #[test]
+    fn a_round_has_a_length_and_a_duty() {
+        let up = |time| (time, Edge::Rising);
+        let down = |time| (time, Edge::Falling);
+        let found = rounds(&[down(0.5), up(1.0), down(2.0), up(5.0), down(6.0), up(9.0), down(9.5)]);
+        assert_eq!(found, [(5.0, 4.0, 0.25), (9.0, 4.0, 0.25)]);
+    }
+
+    #[test]
+    fn a_contact_bounces_the_same_way_with_the_same_seed() {
+        let of = |seed| Chance(seed).bounce(0.1, 5e-3, 1.0);
+        assert_eq!(of(3), of(3));
+        assert_ne!(of(3), of(4));
+        for seed in 0..200 {
+            let steps = of(seed);
+            assert_eq!(steps[0], (0.1, 1.0));
+            assert_eq!(*steps.last().unwrap(), (0.1 + 5e-3, 1.0));
+            assert!(steps.windows(2).all(|pair| pair[0].0 <= pair[1].0 && pair[0].1 != pair[1].1), "{steps:?}");
+            assert!(steps.len() >= 5);
+        }
+    }
+
+    #[test]
+    fn a_file_of_points_is_read_with_or_without_names() {
+        assert_eq!(points("a.csv", Some("time,volts\n0,1\n0.5, 2\n\n")).unwrap(), [(0.0, 1.0), (0.5, 2.0)]);
+        assert!(points("a.csv", Some("0,1\n0,2")).unwrap_err().contains("line 2"));
+        assert!(points("a.csv", Some("0,1\n1,x")).unwrap_err().contains("line 2"));
+        assert!(points("a.csv", None).is_err());
+    }
+}

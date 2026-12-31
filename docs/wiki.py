@@ -20,7 +20,7 @@ PAGES = {
     "Begin": [
         ("installation.md", "Installation", "the AppImage, from source, and the programs it works with"),
         ("getting-started.md", "Your first board", "from the first line to the Gerbers"),
-        ("examples.md", "Examples", "four projects to open and take apart"),
+        ("examples.md", "Examples", "five projects to open and take apart"),
         ("features.md", "Features", "all it does, in short"),
     ],
     "Design": [

@@ -7,7 +7,7 @@
 use cw_kicad::sexpr::{Sexp, parse, write};
 
 /// The library and the symbol, and the name it gets here.
-const WANTED: [(&str, &str); 12] = [
+const WANTED: [(&str, &str); 15] = [
     ("Device", "R"),
     ("Device", "R_Pack04"),
     ("Device", "C"),
@@ -16,6 +16,9 @@ const WANTED: [(&str, &str); 12] = [
     ("Device", "D_Schottky"),
     ("Device", "LED"),
     ("Device", "Q_NPN"),
+    ("Device", "R_Potentiometer"),
+    ("Switch", "SW_Push"),
+    ("Switch", "SW_SPST"),
     ("Connector_Generic", "Conn_01x02"),
     ("power", "GND"),
     ("power", "VCC"),

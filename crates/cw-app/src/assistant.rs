@@ -646,11 +646,12 @@ pub fn run_lines<'a>(
     let mut lines: Vec<String> = error.iter().map(|error| format!("error: {error}")).collect();
     for outcome in outcomes {
         let result = match &outcome.result {
-            TestResult::Pass(value) => format!("passed with {value}"),
-            TestResult::Fail { wanted, got } => format!("FAILED: wanted {wanted}, got {got}"),
+            TestResult::Pass(value) => format!("passed with {value} {}", outcome.unit),
+            TestResult::Fail { wanted, got } => format!("FAILED: wanted {wanted}, got {got} {}", outcome.unit),
             TestResult::Skipped(why) => format!("not run: {why}"),
         };
-        lines.push(format!("test {}: {result}", outcome.name));
+        let note = outcome.note.iter().map(|note| format!(" ({note})")).collect::<String>();
+        lines.push(format!("test {}: {result}{note}", outcome.name));
     }
     if !skipped.is_empty() {
         lines.push(format!("left out, having no model: {}", skipped.join(", ")));

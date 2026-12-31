@@ -28,8 +28,36 @@ test "supply" {
 }
 ```
 
-Tests look at the resting point, so the `simulate` block needs `op`. `circuitwright-cli test` ends with exit
+Such a test looks at the resting point. `circuitwright-cli test` ends with exit
 code 1 if one fails, which is what a [CI job](cli.md#in-ci) needs.
+
+### Tests over time
+
+A test can also do something to the circuit and look at what comes of it. Its lines are steps, done one after the other:
+
+```ecl
+test "a press counts once" {
+    run 100ms                       # time passes
+    level clean = high
+    press SW1 bounce 3ms            # the contact chatters for 3 ms
+    level clean = low within 20ms
+    count clean falling = 1
+    repeat 20
+}
+```
+
+- `press`, `release`, `set`, `drive`, `open` and `short` do something. `run` lets time pass, and so do `within` and
+  `for`, always for the whole time that they name.
+- A contact bounces by chance, by a seed. `repeat 20` tries 20 of them, and a test that fails names the first seed
+  that did: `seed 7, 3 of 20 runs failed`. Write `seed 7` and take out `repeat` to look at only that one.
+- `frequency`, `duty`, `power` and `temperature` look at the last stretch of time, from the step before it on.
+- `drive` on a supply takes its place. On another net it goes through 50 mΩ, so it wins over what else is there.
+- `open` and `short` break a part with two pins, to see what the circuit does then.
+
+`temperature` is an estimate: the surroundings, plus the mean power times the part's `ThetaJA`, once it has settled. Give
+the part the `ThetaJA` of its data sheet, or the result says that it is a guess. It does not know the copper around the part.
+
+[`examples/button`](examples.md) has such tests. All steps and checks are in the [guide to the language](language.md#tests).
 
 ## Models
 

@@ -10,10 +10,13 @@ use cw_kicad::sexpr::{Sexp, parse, write};
 const CHIPS: [&str; 5] = ["Resistor_SMD:R", "Capacitor_SMD:C", "Inductor_SMD:L", "LED_SMD:LED", "Diode_SMD:D"];
 const SIZES: [&str; 5] = ["0402_1005Metric", "0603_1608Metric", "0805_2012Metric", "1206_3216Metric", "1210_3225Metric"];
 /// The other usual ones, and those of `examples/blinker`.
-const OTHERS: [&str; 8] = [
+const OTHERS: [&str; 11] = [
     "Diode_SMD:D_SOD-123",
     "Resistor_SMD:R_Array_Convex_4x0603",
     "Package_TO_SOT_THT:TO-92_Inline",
+    "Button_Switch_THT:SW_PUSH_6mm",
+    "Button_Switch_THT:SW_DIP_SPSTx01_Slide_6.7x4.1mm_W7.62mm_P2.54mm_LowProfile",
+    "Potentiometer_THT:Potentiometer_Bourns_3296W_Vertical",
     "Package_DIP:DIP-8_W7.62mm",
     "Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P7.62mm_Horizontal",
     "Capacitor_THT:CP_Radial_D5.0mm_P2.50mm",

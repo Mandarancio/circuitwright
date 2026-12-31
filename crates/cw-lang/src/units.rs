@@ -45,6 +45,8 @@ pub enum BaseUnit {
     Meter,
     Second,
     Hertz,
+    Watt,
+    Celsius,
 }
 
 /// A parsed value: magnitude, optional prefix, optional base unit.
@@ -214,7 +216,10 @@ fn parse_suffix(s: &str) -> Option<(Option<SiPrefix>, Option<BaseUnit>)> {
         "us" | "\u{3bc}s" => (Some(SiPrefix::Micro), Some(BaseUnit::Second)),
         "ns" => (Some(SiPrefix::Nano), Some(BaseUnit::Second)),
         "R" => (None, Some(BaseUnit::Ohm)),
-        "W" => (None, Some(BaseUnit::Ohm)), // watts as resistance alias is a stretch; keep for leniency
+        "W" => (None, Some(BaseUnit::Watt)),
+        "mW" => (Some(SiPrefix::Milli), Some(BaseUnit::Watt)),
+        "uW" | "\u{3bc}W" => (Some(SiPrefix::Micro), Some(BaseUnit::Watt)),
+        "C" | "°C" => (None, Some(BaseUnit::Celsius)),
         "Hz" => (None, Some(BaseUnit::Hertz)),
         "kHz" => (Some(SiPrefix::Kilo), Some(BaseUnit::Hertz)),
         "MHz" => (Some(SiPrefix::Mega), Some(BaseUnit::Hertz)),

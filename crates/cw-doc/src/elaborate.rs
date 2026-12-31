@@ -668,7 +668,7 @@ impl<'a> Elaborator<'a> {
         let name = &assign.name;
         self.is_new(name, scope)?;
         let measured = match chip.symbol.as_str() {
-            "elec-seed:R" => Some(("resistance", "10k", BaseUnit::Ohm)),
+            "elec-seed:R" | "elec-seed:R_Potentiometer" => Some(("resistance", "10k", BaseUnit::Ohm)),
             "elec-seed:C" => Some(("capacitance", "100nF", BaseUnit::Farad)),
             "elec-seed:L" => Some(("inductance", "10uH", BaseUnit::Henry)),
             _ => None,
@@ -1679,7 +1679,7 @@ impl<'a> PartValue<'a> {
 
 /// The kinds of part, by the words for them, and their symbols. The first
 /// word for a symbol is the one the code is written back with.
-const KINDS: [(&str, &str); 23] = [
+const KINDS: [(&str, &str); 27] = [
     ("resistor", "R"),
     ("res", "R"),
     ("r", "R"),
@@ -1703,6 +1703,10 @@ const KINDS: [(&str, &str); 23] = [
     ("conn_01x02", "Conn_01x02"),
     ("resistor_pack", "R_Pack04"),
     ("r_pack04", "R_Pack04"),
+    ("button", "SW_Push"),
+    ("switch", "SW_SPST"),
+    ("potentiometer", "R_Potentiometer"),
+    ("pot", "R_Potentiometer"),
 ];
 
 /// The symbol of a connector that does not say how many pins it has.

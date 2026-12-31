@@ -10,6 +10,7 @@ pub mod ngspice;
 pub mod raw;
 pub mod series;
 pub mod spice;
+pub mod stimulus;
 
 pub use series::Series;
 pub use spice::{AnalysisSpec, emit, OPTIONS};

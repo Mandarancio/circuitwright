@@ -63,13 +63,13 @@ pub fn run_all(
         let nets = nets.filter(|(net, _)| net != "GND");
         nets.map(|(net, value)| (net_label(&netlist, &net), value)).collect()
     };
+    let heat = op.as_ref().map(|op| thermal::report(schematic, library, op, settings.ambient_c));
+    let outcomes = crate::bench::run(lowered, op.as_ref(), heat.as_ref(), settings);
     Run {
         voltages: op.as_ref().map(named).unwrap_or_default(),
-        thermal: op
-            .as_ref()
-            .map(|op| thermal::report(schematic, library, op, settings.ambient_c)),
+        thermal: heat,
         skipped: spice::not_simulated_with(&netlist, models),
-        outcomes: cw_doc::tests::run(lowered, op.as_ref()),
+        outcomes,
         plot,
         error,
     }
@@ -181,6 +181,30 @@ fn simulate(
         });
     }
     (emitted, result, curves)
+}
+
+/// Runs a deck whose analysis 0 is all there is, and reads its curves.
+pub(crate) fn first_curves(
+    emitted: &spice::Emitted,
+    models: &str,
+    ngspice_exe: &str,
+) -> (ngspice::SimResult, Result<Vec<Series>, String>) {
+    let workdir = std::env::temp_dir().join(format!("circuitwright-sim-{}", uuid::Uuid::new_v4()));
+    let result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30, !models.is_empty());
+    let path = workdir.join(spice::raw_name(0));
+    let curves = if path.exists() { raw::parse(&path) } else { Err("no curves".into()) };
+    let _ = std::fs::remove_dir_all(&workdir);
+    (result, curves)
+}
+
+/// Why a run gave less than was asked for, as well as ngspice says it.
+pub(crate) fn failure(result: &ngspice::SimResult, else_: Option<String>) -> String {
+    let said = result.stderr.lines().chain(result.stdout.lines());
+    let lines: Vec<&str> = said.map(str::trim).filter(|line| !line.is_empty()).collect();
+    match reason(&lines) {
+        Some(reason) => format!("ngspice: {}", reason.join("\n")),
+        None => result.error.clone().or(else_).unwrap_or_else(|| "the simulation gave no result".into()),
+    }
 }
 
 /// The lines of what ngspice said that tell what is wrong.

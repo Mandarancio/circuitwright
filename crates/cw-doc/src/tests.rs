@@ -5,7 +5,8 @@
 //! A `voltage` check compares a net, and a `current` check a part, with the
 //! simulation; a `value` check is a static constraint on a part's `Value`
 //! property. `run` needs no simulator: without an op point
-//! the simulation-based tests report as not run.
+//! the simulation-based tests report as not run. A test in which time passes
+//! is `cw_build::bench`'s; it judges by the same [`verdict`].
 
 use cw_core::oppoint::OpPoint;
 use cw_core::schematic::{Schematic, SymbolInstance};
@@ -35,32 +36,65 @@ pub enum TestResult {
 pub struct Outcome {
     pub name: String,
     pub result: TestResult,
+    /// What it is measured in, as `V`; empty for a number, and for a `value`,
+    /// which is in what the part has.
+    pub unit: &'static str,
+    /// What else there is to know: how sure it is, or when it went wrong.
+    pub note: Option<String>,
 }
+
+/// What a part's `power` or `temperature` is, with a note on it, or why that
+/// is not known.
+pub type Heat<'a> = &'a dyn Fn(TestKind, &str) -> Result<(f64, Option<String>), String>;
 
 /// Evaluate every check of `lowered`'s tests.
 ///
 /// `op` is the op point from an `op` simulation run, when one happened:
 /// `voltage` and `current` checks need it; `value` checks do not.
 pub fn run(lowered: &Lowered, op: Option<&OpPoint>) -> Vec<Outcome> {
-    let mut outcomes = Vec::new();
-    for test in &lowered.tests {
-        for check in &test.checks {
-            let result = match observed(lowered, op, check) {
-                Ok(got) => verdict(got, check),
-                Err(reason) => TestResult::Skipped(reason),
-            };
-            outcomes.push(Outcome { name: name(test, check), result });
-        }
+    let heat = |_: TestKind, _: &str| Err("heat is not known here".to_string());
+    lowered.tests.iter().flat_map(|test| at_rest(lowered, op, &heat, test)).collect()
+}
+
+/// The checks of one test, at the operating point.
+pub fn at_rest(lowered: &Lowered, op: Option<&OpPoint>, heat: Heat, test: &TestBlock) -> Vec<Outcome> {
+    if test.is_timed() {
+        return not_run(test, "it needs a simulation over time");
     }
-    outcomes
+    let one = |check: &Check| {
+        let found = match check.kind {
+            TestKind::Power | TestKind::Temperature => {
+                let name = lowered.names.get(&check.target).unwrap_or(&check.target);
+                heat(check.kind, name)
+            }
+            _ => observed(lowered, op, check).map(|got| (got, None)),
+        };
+        outcome(test, check, found)
+    };
+    test.checks().map(one).collect()
+}
+
+/// The outcome of a check that found a value, or why it did not.
+pub fn outcome(test: &TestBlock, check: &Check, found: Result<(f64, Option<String>), String>) -> Outcome {
+    let name = name(test, check);
+    let unit = check.kind.unit();
+    match found {
+        Ok((got, note)) => Outcome { name, result: verdict(got, check), unit, note },
+        Err(reason) => Outcome { name, result: TestResult::Skipped(reason), unit, note: None },
+    }
+}
+
+/// That none of a test's checks could run.
+pub fn not_run(test: &TestBlock, reason: &str) -> Vec<Outcome> {
+    test.checks().map(|check| outcome(test, check, Err(reason.to_string()))).collect()
 }
 
 /// What the outcome of a check goes by. One check needs no name beside the
 /// test's.
 fn name(test: &TestBlock, check: &Check) -> String {
-    match test.checks.len() {
+    match test.checks().count() {
         1 => test.name.clone(),
-        _ => format!("{}: {} {}", test.name, word(check.kind), check.target),
+        _ => format!("{}: {} {}", test.name, check.kind.word(), check.target),
     }
 }
 
@@ -72,17 +106,9 @@ pub fn place(document: &Document, index: usize, called: &str) -> Option<Span> {
         Item::Test(test) => Some(test),
         _ => None,
     });
-    let checks = tests.flat_map(|test| test.checks.iter().map(move |check| (test, check)));
+    let checks = tests.flat_map(|test| test.checks().map(move |check| (test, check)));
     let alike = checks.enumerate().filter(|(_, (test, check))| name(test, check) == called);
     alike.min_by_key(|(at, _)| at.abs_diff(index)).map(|(_, (_, check))| check.span)
-}
-
-fn word(kind: TestKind) -> &'static str {
-    match kind {
-        TestKind::Node => "voltage",
-        TestKind::Current => "current",
-        TestKind::Value => "value",
-    }
 }
 
 /// The value a check is about, or why there is none.
@@ -100,13 +126,14 @@ fn observed(lowered: &Lowered, op: Option<&OpPoint>, check: &Check) -> Result<f6
         }
         _ => op.currents.get(name),
     };
-    found.copied().ok_or_else(|| format!("no {} of `{target}` in the simulation", word(check.kind)))
+    found.copied().ok_or_else(|| format!("no {} of `{target}` in the simulation", check.kind.word()))
 }
 
-fn verdict(got: f64, check: &Check) -> TestResult {
+/// Whether a value is what a check asks for.
+pub fn verdict(got: f64, check: &Check) -> TestResult {
     let expected = check.expected.scaled();
     let tolerance = match check.kind {
-        TestKind::Value => check.tolerance,
+        TestKind::Value | TestKind::Count => check.tolerance,
         _ => Some(check.tolerance.unwrap_or(SIMULATED)),
     };
     let off = match tolerance {

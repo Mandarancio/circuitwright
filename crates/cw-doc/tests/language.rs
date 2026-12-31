@@ -313,7 +313,7 @@ fn what_is_hardly_meant_is_told() {
     assert_eq!(told("R3 = 1k ref=R9\n"), "ref=R9: a part is called by its name, here `R3`");
     assert_eq!(told("board { place R7 at 1, 2 }\n"), "R7: there is no `R7`; did you mean `R1`?");
     assert_eq!(told("board { route outt 1mm }\n"), "outt: there is no `outt`; did you mean `out`?");
-    assert_eq!(told("test \"t\" { value R8 = 1k }\n"), "value R8 = 1k: there is no `R8`; did you mean `R1`?");
+    assert_eq!(told("test \"t\" { value R8 = 1k }\n"), "R8: there is no `R8`; did you mean `R1`?");
     let circuit = "circuit c {\n input in\n R9 = 1k\n in -- R9 -- GND\n}\nU1 = c\n";
     assert_eq!(told(circuit), "U1: the input `in` of `U1` is not connected");
 }

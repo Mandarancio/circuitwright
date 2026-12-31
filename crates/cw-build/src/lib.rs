@@ -4,6 +4,7 @@
 //! The application and the command line both do it by this crate, so that
 //! they cannot come to different answers. Nothing here draws or prints.
 
+pub mod bench;
 pub mod carried;
 pub mod checks;
 pub mod datasheet;

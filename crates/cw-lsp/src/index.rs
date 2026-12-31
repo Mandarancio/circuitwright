@@ -734,14 +734,8 @@ impl<'a> Builder<'a> {
                     let (name, span) = (test.name.clone(), test.span);
                     self.index.blocks.push(Block { word: "test", name, span });
                 }
-                for check in &test.checks {
-                    // `voltage out = …`: what is between the first word and
-                    // the comparison.
-                    let text = self.text(check.span);
-                    let end = text.find(['=', '<', '>']).unwrap_or(text.len());
-                    let span = Span { end: check.span.start + end, ..check.span };
-                    let words = self.words(span, false);
-                    self.steps(words.get(1..).unwrap_or_default(), scope, false);
+                for (_, span, _) in test.names() {
+                    self.path(span, scope, false);
                 }
             }
             Item::Board(board) => {

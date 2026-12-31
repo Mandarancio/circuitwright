@@ -88,7 +88,10 @@ have none.
 
 - Parts in `left_out` have no model and are not simulated: what they would drive
   reads 0 V. Never call such a net verified.
-- A test needs `op` in a `simulate` block for voltages at rest.
+- A test with steps runs over time: `run 10ms`, `press SW1 bounce 3ms`, `drive in pwm 1kHz 40% 3.3V`,
+  `set R4 2k`, `open R2`, then `level`, `count`, `duty`, `power` or `temperature`. Test what the circuit has
+  to do, and the worst case, not only the voltages at rest. See the guide.
+- `temperature` needs the part's `ThetaJA` from its data sheet; a `note` says when it is a guess.
 - Models come from the maker's `.lib` file by `import`. A model that you write
   yourself must say that it is a simple one, and take its currents from its own
   pins, not from node 0.

@@ -24,7 +24,8 @@ R5 = resistor 10k pkg=0402      # further properties are name=value
 ```
 
 The kinds are `resistor`, `capacitor`, `inductor`, `led`, `diode`,
-`schottky`, `npn`, `connector` and `resistor_pack`, or `res`, `cap` and `ind`.
+`schottky`, `npn`, `button`, `switch`, `potentiometer`, `connector` and
+`resistor_pack`, or `res`, `cap`, `ind` and `pot`. Pin 2 of a potentiometer is its wiper.
 `connector 4` has four pins; without a number it has two.
 
 Values are written as engineers write them: `10k`, `4k7`, `2R2`, `1M`, `100nF`,
@@ -263,8 +264,34 @@ test "divider" {
 }
 ```
 
-`+-` (or `±`) takes a percentage or an amount, such as `10mV`. Without one, a
-voltage or a current may be 1% off, and a value must be exact.
+`+-` (or `±`) takes a percentage or an amount, such as `10mV`. Without one, what
+is measured may be 1% off, and a value or a count must be exact.
+
+In a test with steps time passes:
+
+```ecl
+test "a press switches it on" {
+    run 50ms
+    press SW1 bounce 5ms            # and release SW1
+    level EN = high within 20ms     # or voltage, current, …
+    voltage out < 3.4V for 10ms     # all of that time
+    count EN rising = 1             # since the last count
+    delay key falling to EN rising < 15ms
+    set R4 2k                       # a potentiometer: set RV1 30%
+    run 20ms
+    frequency out = 1kHz +- 1%      # over the last `run`; duty, power
+    temperature Q1 < 80C
+    open R2                         # or: short C2
+    repeat 20                       # bouncing 20 ways; or seed 7
+}
+```
+
+`drive in` takes a voltage, `pwm 1kHz 40% 3.3V`, `square 1kHz 3.3V`,
+`sine 1kHz 1V offset 2.5V`, `pulse 5V to 4V for 10ms`, `ramp 0V to 5V for 1ms` or
+`file "wave.csv"`, a time and a voltage a line. High is above 70% and low below 30%
+of the supply, or say `at 1.5V` after the net. `temperature` is the settled one, by
+the part's `ThetaJA` in °C/W: `Q1 = npn BC817 ThetaJA=300`. A part without a model
+needs `power=150mW`.
 
 ## Board
 

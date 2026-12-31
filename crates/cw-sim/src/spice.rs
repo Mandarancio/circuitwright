@@ -13,6 +13,8 @@ use cw_core::schematic::SymbolInstance;
 use cw_netlist::{Netlist, PinRef};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::stimulus::{Steps, Stimulus, stairs, value_at};
+
 
 /// The convergence options the original Python simulator used; kept verbatim
 /// so LED/diode stacks converge the same way they did before the port.
@@ -76,6 +78,17 @@ pub struct Emitted {
     pub diodes: Vec<(String, String)>,
     /// The parts that have a model of their own.
     pub modelled: Vec<Modelled>,
+    /// The resistors, and the two of each potentiometer.
+    pub resistors: Vec<Resistor>,
+}
+
+/// What turns into heat by its voltage alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resistor {
+    pub reference: String,
+    pub nodes: [String; 2],
+    /// Its ohms over time.
+    pub ohms: Steps,
 }
 
 /// A part with a model of its own. Sources of 0 V in its connections
@@ -113,6 +126,24 @@ impl Emitted {
             });
             if let Some(current) = current {
                 point.currents.insert(reference.clone(), current);
+            }
+        }
+        // A potentiometer has no value that a pin's voltage could be held against.
+        for part in &self.resistors {
+            let same = self.resistors.iter().filter(|other| other.reference == part.reference);
+            if same.clone().count() < 2 {
+                continue;
+            }
+            let volts = |node: &String| match node.as_str() {
+                "0" => Some(0.0),
+                node => printed.voltages.get(node).copied(),
+            };
+            let power = same.map(|half| {
+                let across = volts(&half.nodes[0])? - volts(&half.nodes[1])?;
+                Some(across * across / value_at(&half.ohms, 0.0))
+            });
+            if let Some(power) = power.sum::<Option<f64>>() {
+                point.powers.insert(part.reference.clone(), power);
             }
         }
         let currents: BTreeMap<&str, f64> = stdout
@@ -178,7 +209,7 @@ pub fn emit(netlist: &Netlist, analyses: &[AnalysisSpec]) -> Emitted {
 /// their `Sim.Name`. A part whose model is not in `models` is treated as if
 /// it named none.
 pub fn emit_with(netlist: &Netlist, models: &str, analyses: &[AnalysisSpec]) -> Emitted {
-    let mut emitted = emit_inner(netlist, models);
+    let mut emitted = emit_inner(netlist, models, &Stimulus::default());
     if !analyses.is_empty() {
         let control = emit_analyses(&emitted.sources, &emitted.diodes, analyses);
         emitted.text.push_str(&control);
@@ -187,8 +218,46 @@ pub fn emit_with(netlist: &Netlist, models: &str, analyses: &[AnalysisSpec]) -> 
     emitted
 }
 
+/// The circuit while something happens to it, for `stop` seconds and with
+/// steps of at most `step`. All its curves go to the file of analysis 0.
+pub fn emit_over_time(netlist: &Netlist, models: &str, stimulus: &Stimulus, stop: f64, step: f64) -> Emitted {
+    let mut emitted = emit_inner(netlist, models, stimulus);
+    emitted.text.push_str(".control\nsave all");
+    for (_, name) in &emitted.diodes {
+        emitted.text.push_str(&format!(" @{}[id]", name.to_lowercase()));
+    }
+    let control = format!("\ntran {step:e} {stop:e} 0 {step:e}\nwrite {} all\nquit\n.endc\n.end\n", raw_name(0));
+    emitted.text.push_str(&control);
+    emitted
+}
+
+/// Lines of the deck for a contact between two nodes.
+fn contact(name: &str, nodes: [&str; 2], steps: &[(f64, f64)]) -> String {
+    let on = if value_at(steps, 0.0) > 0.5 { "ON" } else { "OFF" };
+    format!("Vk_{name} k_{name} 0 {}\nSk_{name} {} {} k_{name} 0 CONTACT {on}\n", stairs(steps), nodes[0], nodes[1])
+}
+
+const CONTACT: &str = ".model CONTACT SW(VT=0.5 VH=0 RON=0.05 ROFF=1e9)\n";
+
+/// Breaks or bridges a part with two ends, if the test does: `nodes` become
+/// those that the part itself is on.
+fn hurt(stimulus: &Stimulus, reference: &str, nodes: &mut [String], out: &mut String) {
+    let tag = plain(reference);
+    if nodes.len() != 2 {
+        return;
+    }
+    if let Some(at) = stimulus.short.get(reference) {
+        out.push_str(&contact(&format!("short_{tag}"), [&nodes[0], &nodes[1]], &[(0.0, 0.0), (*at, 1.0)]));
+    }
+    if let Some(at) = stimulus.open.get(reference) {
+        let inside = format!("cut_{tag}");
+        out.push_str(&contact(&format!("open_{tag}"), [&nodes[0], &inside], &[(0.0, 1.0), (*at, 0.0)]));
+        nodes[0] = inside;
+    }
+}
+
 /// The circuit itself, without its `.end`.
-fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
+fn emit_inner(netlist: &Netlist, models: &str, stimulus: &Stimulus) -> Emitted {
     let mut out = String::new();
     out.push_str(&format!(
         "* circuitwright\n{}\n",
@@ -228,17 +297,19 @@ fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
 
     let defined = defined(models);
     let mut modelled = Vec::new();
+    let mut resistors: Vec<Resistor> = Vec::new();
     // A part that is not fitted leaves its place open.
     for symbol in netlist.symbols.iter().filter(|symbol| !symbol.dnp) {
         if let Some(model) = model_of(symbol, &defined) {
             let reference = symbol_ref(symbol);
             let mut connections = Vec::new();
             let mut inner = Vec::new();
+            let mut ends = Vec::new();
             for (index, (number, _)) in model.pins.iter().enumerate() {
                 let pin = PinRef { symbol: symbol.uuid, number: number.clone() };
                 let net = net_of_pin(&pin, netlist);
                 let tag = plain(&format!("{reference}_{}", index + 1));
-                let node = match net {
+                ends.push(match net {
                     Some(net) => node_of(&net, &mut node_counter, &mut nodes),
                     None => {
                         // On its own, but not without any way to ground,
@@ -246,7 +317,11 @@ fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
                         out.push_str(&format!("Rnc_{tag} nc_{tag} 0 1e12\n"));
                         format!("nc_{tag}")
                     }
-                };
+                });
+            }
+            hurt(stimulus, &reference, &mut ends, &mut out);
+            for (index, node) in ends.into_iter().enumerate() {
+                let tag = plain(&format!("{reference}_{}", index + 1));
                 out.push_str(&format!("Vs_{tag} {node} in_{tag} 0\n"));
                 inner.push(format!("in_{tag}"));
                 connections.push((node, format!("Vs_{tag}")));
@@ -281,7 +356,7 @@ fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
             comments.push(format!("* {} ({:?}) unconnected", symbol_ref(symbol), kind));
             continue;
         }
-        let pin_nets: Vec<String> = pins
+        let mut pin_nets: Vec<String> = pins
             .iter()
             .map(|p| {
                 net_of_pin(p, netlist)
@@ -289,13 +364,58 @@ fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
                     .unwrap_or_else(|| "0".to_string())
             })
             .collect();
-        let value = symbol
-            .properties
-            .iter()
-            .find(|p| p.name == "Value")
-            .map(|p| spice_value(&p.value))
-            .unwrap_or_default();
+        let reference = symbol_ref(symbol);
+        hurt(stimulus, &reference, &mut pin_nets, &mut out);
+        let property = |name: &str| {
+            symbol.properties.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.value.as_str())
+        };
+        let value = property("Value").map(spice_value).unwrap_or_default();
+        let ohms = property("Value")
+            .and_then(|text| cw_lang::units::parse_value(text.trim(), cw_lang::Span::new(0, 0)))
+            .map(|value| value.scaled());
+        let tag = plain(&reference);
+        match kind {
+            SymbolInstanceKind::Contact => {
+                let rest = vec![(0.0, 0.0)];
+                let steps = stimulus.contacts.get(&reference).unwrap_or(&rest);
+                out.push_str(&contact(&tag, [&pin_nets[0], &pin_nets[1]], steps));
+                continue;
+            }
+            SymbolInstanceKind::Potentiometer => {
+                let (Some(ohms), true) = (ohms, pin_nets.len() == 3) else {
+                    comments.push(format!("* {reference} has no resistance or not three pins"));
+                    continue;
+                };
+                let stands = property("position").and_then(|text| {
+                    cw_lang::units::parse_value(text.trim(), cw_lang::Span::new(0, 0)).map(|value| value.scaled())
+                });
+                let rest = vec![(0.0, stands.unwrap_or(0.5))];
+                let steps = stimulus.settings.get(&reference).unwrap_or(&rest);
+                // Even at its end the wiper has some resistance.
+                let half = |part: fn(f64) -> f64| -> Steps {
+                    let of = |at: f64| ohms * part(at.clamp(0.0, 1.0)).max(1e-3);
+                    steps.iter().map(|(time, at)| (*time, of(*at))).collect()
+                };
+                for (index, ohms) in [half(|at| at), half(|at| 1.0 - at)].into_iter().enumerate() {
+                    let nodes = [pin_nets[index].clone(), pin_nets[index + 1].clone()];
+                    out.push_str(&resistor(&format!("{tag}_{}", index + 1), &nodes, &ohms));
+                    resistors.push(Resistor { reference: reference.clone(), nodes, ohms });
+                }
+                continue;
+            }
+            SymbolInstanceKind::Resistor => {
+                let nodes = [pin_nets[0].clone(), pin_nets[1].clone()];
+                if let Some(steps) = stimulus.settings.get(&reference) {
+                    out.push_str(&resistor(&tag, &nodes, steps));
+                    resistors.push(Resistor { reference, nodes, ohms: steps.clone() });
+                    continue;
+                }
+                resistors.extend(ohms.map(|ohms| Resistor { reference, nodes, ohms: vec![(0.0, ohms)] }));
+            }
+            _ => {}
+        }
         let dev = match kind {
+            SymbolInstanceKind::Contact | SymbolInstanceKind::Potentiometer => continue,
             SymbolInstanceKind::Resistor => Device {
                 prefix: "R",
                 name: name_of(symbol, "R"),
@@ -400,8 +520,33 @@ fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
         // An `ac` analysis needs one source to vary: the first supply.
         let varied = if sources.is_empty() { " AC 1" } else { "" };
         let source = source_name(&name);
-        out.push_str(&format!("{source} {node} 0 DC {volts}{varied}\n"));
+        let usual = format!("DC {volts}{varied}");
+        match stimulus.drives.get(&name) {
+            Some(drives) => {
+                let mut signals = vec![(0.0, usual)];
+                signals.extend(drives.iter().map(|(at, signal)| (*at, signal.source(*at))));
+                out.push_str(&driven(&plain(&name), &signals));
+                // Without any resistance, and named as a supply is.
+                out.push_str(&format!("{source} {node} drive_{} 0\n", plain(&name)));
+            }
+            None => out.push_str(&format!("{source} {node} 0 {usual}\n")),
+        }
         sources.push((node, source));
+    }
+    for (net, drives) in &stimulus.drives {
+        let node = node_of(net, &mut node_counter, &mut nodes);
+        if node == "0" || sources.iter().any(|(supply, _)| *supply == node) {
+            continue;
+        }
+        let tag = plain(net);
+        let signals: Vec<_> = drives.iter().map(|(at, signal)| (*at, signal.source(*at))).collect();
+        out.push_str(&driven(&tag, &signals));
+        // Until the test drives it, the net is what the circuit makes it.
+        let since = [(0.0, 0.0), (drives[0].0, 1.0)];
+        out.push_str(&contact(&format!("drive_{tag}"), [&format!("drive_{tag}"), &node], &since));
+    }
+    if out.contains(" CONTACT ") {
+        out.push_str(CONTACT);
     }
 
     for comment in &comments {
@@ -425,7 +570,32 @@ fn emit_inner(netlist: &Netlist, models: &str) -> Emitted {
         .filter(|device| device.model.is_some())
         .map(|device| (device.reference.clone(), format!("{}{}", device.prefix, device.name)))
         .collect();
-    Emitted { text: out, nodes, sources, diodes, modelled }
+    Emitted { text: out, nodes, sources, diodes, modelled, resistors }
+}
+
+/// Lines of the deck for a resistor whose ohms may change.
+fn resistor(name: &str, nodes: &[String; 2], ohms: &[(f64, f64)]) -> String {
+    let [a, b] = nodes;
+    match ohms {
+        [(_, ohms)] => format!("Rs_{name} {a} {b} {ohms:e}\n"),
+        _ => format!("Vr_{name} r_{name} 0 {}\nBr_{name} {a} {b} I=V({a},{b})/V(r_{name})\n", stairs(ohms)),
+    }
+}
+
+/// Lines of the deck that put one signal after the other on the node
+/// `drive_<name>`.
+fn driven(name: &str, signals: &[(f64, String)]) -> String {
+    let mut out = String::new();
+    let mut sum = Vec::new();
+    for (index, (at, source)) in signals.iter().enumerate() {
+        let next = signals.get(index + 1).map(|signal| signal.0);
+        let mut turn = vec![(0.0, f64::from(u8::from(*at <= 0.0))), (*at, 1.0)];
+        turn.extend(next.map(|next| (next, 0.0)));
+        out.push_str(&format!("Vw_{name}_{index} w_{name}_{index} 0 {source}\n"));
+        out.push_str(&format!("Vt_{name}_{index} t_{name}_{index} 0 {}\n", stairs(&turn)));
+        sum.push(format!("V(w_{name}_{index})*V(t_{name}_{index})"));
+    }
+    out + &format!("Bw_{name} drive_{name} 0 V={}\n", sum.join("+"))
 }
 
 /// A part's value as ngspice reads it: `1M` and `4k7` mean something else
@@ -709,6 +879,9 @@ pub enum SymbolInstanceKind {
     Inductor,
     Diode,
     Led,
+    /// A button or a switch with two ends, open unless a test closes it.
+    Contact,
+    Potentiometer,
 }
 
 impl SymbolInstanceKind {
@@ -721,6 +894,8 @@ impl SymbolInstanceKind {
             "L" => Some(Self::Inductor),
             "D_Schottky" | "D" => Some(Self::Diode),
             "LED" => Some(Self::Led),
+            "SW_Push" | "SW_SPST" => Some(Self::Contact),
+            "R_Potentiometer" => Some(Self::Potentiometer),
             _ => None,
         }
     }

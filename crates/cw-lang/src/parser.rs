@@ -344,48 +344,217 @@ impl Parser {
 
     // ---------------------------------------------------------- test
 
-    /// `test "name" { … }`, with one check a line; see [`Check`].
+    /// `test "name" { … }`, with one step a line; see [`Step`].
     fn parse_test(&mut self) -> Option<TestBlock> {
         let start = self.peek().span()?;
         self.advance(); // 'test'
         let (name, _) = self.expect_str("the test's name, in quotes")?;
-        let mut checks = Vec::new();
-        let done = self.block("test", |parser| {
-            let check = parser.parse_check();
-            let parsed = check.is_some();
-            checks.extend(check);
-            parsed
-        });
-        done.then(|| TestBlock { name, checks, span: self.since(start) })
+        let mut test = TestBlock { name, steps: Vec::new(), repeat: None, seed: None, span: start };
+        let done = self.block("test", |parser| parser.parse_step(&mut test).is_some());
+        test.span = self.since(start);
+        done.then_some(test)
     }
 
-    fn parse_check(&mut self) -> Option<Check> {
+    fn parse_step(&mut self, test: &mut TestBlock) -> Option<()> {
+        const STEPS: &str = "a step, such as `run`, `press`, `voltage` or `level`";
         let Some(id) = self.eat_ident() else {
-            self.expected("`voltage`, `current` or `value`");
+            self.expected(STEPS);
             return None;
         };
-        let kind = match id.name.as_str() {
-            "voltage" | "node" => TestKind::Node,
-            "current" => TestKind::Current,
-            "value" => TestKind::Value,
+        let word = id.name.as_str();
+        if let Some((_, kind)) = TestKind::WORDS.iter().find(|known| known.0 == word) {
+            test.steps.push(Step::Check(self.parse_check(id.span, *kind)?));
+            return Some(());
+        }
+        let kind = match word {
+            "repeat" | "seed" => {
+                let value = self.expect_number("a whole number")?;
+                let whole = value.scaled();
+                let least = if word == "repeat" { 1.0 } else { 0.0 };
+                if whole.fract() != 0.0 || whole < least || whole > 10_000.0 {
+                    self.error(value.span, format!("`{word}` takes a whole number, {least} to 10000"));
+                    return None;
+                }
+                let place = if word == "repeat" { &mut test.repeat } else { &mut test.seed };
+                *place = Some(whole as u32);
+                return Some(());
+            }
+            "run" => ActionKind::Run(self.expect_time("how long, as `50ms`")?),
+            "press" | "release" => {
+                let part = self.expect_path()?;
+                let bounce = match self.eat_word("bounce") {
+                    true => Some(self.expect_time("how long it bounces, as `5ms`")?),
+                    false => None,
+                };
+                ActionKind::Contact { part, closed: word == "press", bounce }
+            }
+            "set" => {
+                let part = self.expect_path()?;
+                self.eat(&Token::Eq);
+                ActionKind::Set { part, value: self.expect_number("a value, as `30%` or `2k`")? }
+            }
+            "drive" => {
+                let net = self.expect_path()?;
+                self.eat(&Token::Eq);
+                ActionKind::Drive { net, wave: self.parse_wave()? }
+            }
+            "open" => ActionKind::Open(self.expect_path()?),
+            "short" => ActionKind::Short(self.expect_path()?),
             other => {
-                let message = "write `voltage`, `current` or `value`";
-                self.error(id.span, format!("unknown test kind `{other}`: {message}"));
+                self.error(id.span, format!("unknown step `{other}`: a test takes {STEPS}"));
                 return None;
             }
         };
-        let target = self.expect_path()?.name;
+        test.steps.push(Step::Act(Action { kind, span: self.since(id.span) }));
+        Some(())
+    }
+
+    /// A number of the unit `base`, or of none.
+    fn expect_of(&mut self, base: units::BaseUnit, what: &str) -> Option<Value> {
+        let value = self.expect_number(what)?;
+        if value.base.is_some_and(|unit| unit != base) || value.prefix == Some(units::SiPrefix::Percent) {
+            self.error(value.span, format!("expected {what}, not `{}`", value.text));
+            return None;
+        }
+        Some(value)
+    }
+
+    fn expect_time(&mut self, what: &str) -> Option<Value> {
+        let value = self.expect_of(units::BaseUnit::Second, what)?;
+        if value.scaled() <= 0.0 || value.base.is_none() {
+            self.error(value.span, format!("expected {what}, not `{}`", value.text));
+            return None;
+        }
+        Some(value)
+    }
+
+    fn parse_wave(&mut self) -> Option<Wave> {
+        use units::BaseUnit::{Hertz, Volt};
+        const WAVES: &str = "a voltage, or `pwm`, `square`, `sine`, `pulse`, `ramp` or `file`";
+        // What has no place, such as a `=`, is no signal either, and is told.
+        let start = self.peek().span().unwrap_or_else(|| self.last_span());
+        let Some(word) = self.eat_ident() else {
+            return self.expect_of(Volt, WAVES).map(Wave::Level);
+        };
+        let volts = |parser: &mut Self| parser.expect_of(Volt, "a voltage, as `3.3V`");
+        let hertz = |parser: &mut Self| {
+            let value = parser.expect_of(Hertz, "a frequency, as `1kHz`")?;
+            if value.scaled() <= 0.0 {
+                parser.error(value.span, "a frequency is above zero".into());
+                return None;
+            }
+            Some(value)
+        };
+        Some(match word.name.as_str() {
+            "pwm" => {
+                let frequency = hertz(self)?;
+                let duty = self.expect_number("the part of the time that it is high, as `40%`")?;
+                if duty.prefix != Some(units::SiPrefix::Percent) || !(0.0..=1.0).contains(&duty.scaled()) {
+                    self.error(duty.span, format!("expected 0% to 100%, not `{}`", duty.text));
+                    return None;
+                }
+                Wave::Pwm { frequency, duty: duty.scaled(), high: volts(self)? }
+            }
+            "square" => Wave::Pwm { frequency: hertz(self)?, duty: 0.5, high: volts(self)? },
+            "sine" => {
+                let (frequency, amplitude) = (hertz(self)?, volts(self)?);
+                let offset = if self.eat_word("offset") { Some(volts(self)?) } else { None };
+                Wave::Sine { frequency, amplitude, offset }
+            }
+            "pulse" | "ramp" => {
+                let from = volts(self)?;
+                if !self.eat_word("to") {
+                    self.expected("`to` and a voltage");
+                    return None;
+                }
+                let to = volts(self)?;
+                if !self.eat_word("for") {
+                    self.expected("`for` and how long");
+                    return None;
+                }
+                let length = self.expect_time("how long, as `10ms`")?;
+                match word.name.as_str() {
+                    "pulse" => Wave::Pulse { from, to, length },
+                    _ => Wave::Ramp { from, to, length },
+                }
+            }
+            "file" => {
+                let (path, _) = self.expect_str("the file, in quotes")?;
+                Wave::File { path, text: None, span: self.since(start) }
+            }
+            other => {
+                self.error(word.span, format!("unknown signal `{other}`: write {WAVES}"));
+                return None;
+            }
+        })
+    }
+
+    fn parse_edge(&mut self) -> Option<Edge> {
+        if self.eat_word("rising") {
+            return Some(Edge::Rising);
+        }
+        if self.eat_word("falling") {
+            return Some(Edge::Falling);
+        }
+        self.expected("`rising` or `falling`");
+        None
+    }
+
+    fn parse_check(&mut self, start: Span, kind: TestKind) -> Option<Check> {
+        let target = self.expect_path()?;
+        let (mut edge, mut second) = (None, None);
+        if matches!(kind, TestKind::Count | TestKind::Delay) {
+            edge = Some(self.parse_edge()?);
+        }
+        if kind == TestKind::Delay {
+            if !self.eat_word("to") {
+                self.expected("`to` and the second net");
+                return None;
+            }
+            second = Some((self.expect_path()?, self.parse_edge()?));
+        }
+        let mut threshold = None;
+        let digital = kind.needs_time() || kind == TestKind::Level;
+        if digital && self.eat_word("at") {
+            threshold = Some(self.expect_of(units::BaseUnit::Volt, "a voltage, as `1.5V`")?);
+        }
         let comparison = match self.peek() {
             Token::Eq => Comparison::Equal,
-            Token::Less => Comparison::Below,
-            Token::Greater => Comparison::Above,
+            Token::Less if kind != TestKind::Level => Comparison::Below,
+            Token::Greater if kind != TestKind::Level => Comparison::Above,
             _ => {
-                self.expected("`=`, `<` or `>`");
+                self.expected(if kind == TestKind::Level { "`=`" } else { "`=`, `<` or `>`" });
                 return None;
             }
         };
         self.advance();
-        let expected = self.expect_number("a number")?;
+        let expected = match kind {
+            TestKind::Level => {
+                let Some(word) = self.eat_ident().filter(|word| ["high", "low"].contains(&word.name.as_str())) else {
+                    self.expected("`high` or `low`");
+                    return None;
+                };
+                let magnitude = f64::from(u8::from(word.name == "high"));
+                Value { magnitude, prefix: None, base: None, text: word.name, span: word.span }
+            }
+            _ => self.expect_number("a number")?,
+        };
+        let right = match kind {
+            TestKind::Node => Some(units::BaseUnit::Volt),
+            TestKind::Current => Some(units::BaseUnit::Ampere),
+            TestKind::Power => Some(units::BaseUnit::Watt),
+            TestKind::Temperature => Some(units::BaseUnit::Celsius),
+            TestKind::Frequency => Some(units::BaseUnit::Hertz),
+            TestKind::Delay => Some(units::BaseUnit::Second),
+            _ => None,
+        };
+        if let (Some(right), Some(unit)) = (right, expected.base)
+            && right != unit
+        {
+            let message = format!("a {} is told in {}, not as `{}`", kind.word(), kind.unit(), expected.text);
+            self.error(expected.span, message);
+            return None;
+        }
         let mut tolerance = None;
         // On a line of its own, in older code.
         let line_end = self.pos;
@@ -394,7 +563,8 @@ impl Parser {
         if self.eat(&Token::PlusMinus) {
             let value = self.expect_number("a tolerance, as `5%` or `10mV`")?;
             tolerance = Some(match value.prefix {
-                Some(units::SiPrefix::Percent) => relative(value),
+                // A duty is in percent itself: 50% +- 1% is 49% to 51%.
+                Some(units::SiPrefix::Percent) if kind != TestKind::Duty => relative(value),
                 _ => Tolerance::Absolute(value.scaled()),
             });
         } else if self.eat_word("tolerance") {
@@ -405,8 +575,27 @@ impl Parser {
         } else {
             self.pos = line_end;
         }
-        let span = self.since(id.span);
-        Some(Check { kind, target, comparison, expected, tolerance, span })
+        let word = self.peek_word().unwrap_or_default();
+        let mut when = When::Now;
+        match word.as_str() {
+            "within" | "for" => {
+                use TestKind::*;
+                if !matches!(kind, Node | Current | Level | Frequency | Duty) {
+                    let message = format!("a {} has no `{word}`: let the time pass with `run`", kind.word());
+                    self.error_here(message);
+                    return None;
+                }
+                self.advance();
+                let time = self.expect_time("how long, as `10ms`")?;
+                when = if word == "within" { When::Within(time) } else { When::For(time) };
+            }
+            // The only temperature there is.
+            "settled" if kind == TestKind::Temperature => self.advance(),
+            _ => {}
+        }
+        let span = self.since(start);
+        let (place, target) = (target.span, target.name);
+        Some(Check { kind, target, place, edge, second, threshold, comparison, expected, tolerance, when, span })
     }
 
     // ---------------------------------------------------------- simulate
@@ -1000,7 +1189,7 @@ impl Parser {
 
     /// `15, 8`, `C1.1`, either with `on bottom`.
     fn parse_corner(&mut self) -> Option<Corner> {
-        let start = self.peek().span()?;
+        let start = self.peek().span().unwrap_or_else(|| self.last_span());
         let at = match self.peek_word() {
             Some(_) => Spot::Pin(self.expect_path()?),
             None => Spot::Point(self.parse_point()?),
@@ -1791,7 +1980,8 @@ mod tests {
         match &doc.items[0] {
             Item::Test(t) => {
                 assert_eq!(t.name, "divider output");
-                let [check] = t.checks.as_slice() else { panic!("{:?}", t.checks) };
+                let checks: Vec<_> = t.checks().collect();
+                let [check] = checks.as_slice() else { panic!("{checks:?}") };
                 assert_eq!(check.kind, TestKind::Node);
                 assert_eq!(check.target, "Vout");
                 assert!((check.expected.scaled() - 2.5).abs() < 1e-12);
@@ -1808,17 +1998,17 @@ mod tests {
         assert!(diags.is_empty(), "{diags:?}");
         match &doc.items[0] {
             Item::Test(t) => {
-                assert_eq!(t.checks[0].kind, TestKind::Value);
-                assert_eq!(t.checks[0].target, "R1");
-                assert!((t.checks[0].expected.scaled() - 1e4).abs() < 1e-6);
-                assert_eq!(t.checks[0].tolerance, None);
+                assert_eq!(t.checks().next().unwrap().kind, TestKind::Value);
+                assert_eq!(t.checks().next().unwrap().target, "R1");
+                assert!((t.checks().next().unwrap().expected.scaled() - 1e4).abs() < 1e-6);
+                assert_eq!(t.checks().next().unwrap().tolerance, None);
             }
             _ => panic!(),
         }
         match &doc.items[1] {
             Item::Test(t) => {
-                assert_eq!(t.checks[0].kind, TestKind::Current);
-                assert!((t.checks[0].expected.scaled() + 0.005).abs() < 1e-12);
+                assert_eq!(t.checks().next().unwrap().kind, TestKind::Current);
+                assert!((t.checks().next().unwrap().expected.scaled() + 0.005).abs() < 1e-12);
             }
             _ => panic!(),
         }
@@ -1826,9 +2016,9 @@ mod tests {
 
     #[test]
     fn parse_test_unknown_kind_errors() {
-        let (doc, diags, _lm) = parse("test \"bad\" { power Vcc = 5 }\n");
+        let (doc, diags, _lm) = parse("test \"bad\" { strength Vcc = 5 }\n");
         assert!(!diags.is_empty(), "{diags:?}");
-        assert!(diags[0].message.contains("unknown test kind"), "{:?}", diags[0]);
+        assert!(diags[0].message.contains("unknown step `strength`"), "{:?}", diags[0]);
         let _ = doc;
     }
 
@@ -1851,11 +2041,56 @@ mod tests {
             "test \"supply\" {\n  voltage U1.out = 3.3V +- 5%\n  voltage out = 1V ± 10mV\n  current D1 < 20mA\n  voltage out > 0\n}\n",
         );
         let Item::Test(test) = &items[0] else { panic!() };
-        let [a, b, c, d] = test.checks.as_slice() else { panic!("{:?}", test.checks) };
+        let checks: Vec<_> = test.checks().collect();
+        let [a, b, c, d] = checks.as_slice() else { panic!("{checks:?}") };
         assert_eq!((a.target.as_str(), a.tolerance), ("U1.out", Some(Tolerance::Relative(0.05))));
         assert_eq!(b.tolerance, Some(Tolerance::Absolute(0.01)));
         assert_eq!((c.kind, c.comparison), (TestKind::Current, Comparison::Below));
         assert_eq!((d.comparison, d.tolerance), (Comparison::Above, None));
+    }
+
+    #[test]
+    fn a_test_is_a_list_of_steps() {
+        let items = clean(
+            "test \"button\" {\n repeat 20\n seed 7\n run 100ms\n press SW1 bounce 5ms\n \
+             level out = high within 30ms\n release SW1\n set RV1 30%\n drive in pwm 25kHz 40% 3.3V\n \
+             drive VCC pulse 5V to 4V for 10ms\n open R4\n short C2\n count out rising = 1\n \
+             duty out at 1.5V = 50% +- 1%\n delay in rising to out falling < 5us\n \
+             voltage vm > 11.5V for 10ms\n temperature Q1 < 80C settled\n}\n",
+        );
+        let Item::Test(test) = &items[0] else { panic!() };
+        assert_eq!((test.repeat, test.seed, test.steps.len()), (Some(20), Some(7), 14));
+        assert!(test.is_timed());
+        let checks: Vec<_> = test.checks().collect();
+        assert!(matches!(&checks[0].when, When::Within(time) if time.scaled() == 0.03));
+        assert_eq!((checks[1].edge, checks[1].kind), (Some(Edge::Rising), TestKind::Count));
+        assert_eq!(checks[2].tolerance, Some(Tolerance::Absolute(0.01)));
+        assert_eq!(checks[2].threshold.as_ref().unwrap().scaled(), 1.5);
+        assert_eq!(checks[3].second.as_ref().unwrap().1, Edge::Falling);
+        assert_eq!(checks[5].expected.scaled(), 80.0);
+        let Item::Test(still) = &clean("test \"t\" {\n voltage out = 1V\n temperature R1 < 60C\n}\n")[0] else { panic!() };
+        assert!(!still.is_timed());
+    }
+
+    #[test]
+    fn a_wrong_step_says_what_is_wrong() {
+        for (step, said) in [
+            ("jump SW1", "unknown step `jump`"),
+            ("run 5V", "how long"),
+            ("run 50", "how long"),
+            ("level out = 3V", "`high` or `low`"),
+            ("count out = 1", "`rising` or `falling`"),
+            ("drive in wobble 1kHz", "unknown signal `wobble`"),
+            ("drive in < 3V", "a voltage, or `pwm`"),
+            ("drive in pwm 1kHz 140% 5V", "0% to 100%"),
+            ("temperature Q1 < 80V", "told in °C"),
+            ("count out rising = 1 within 5ms", "has no `within`"),
+            ("repeat 0", "a whole number"),
+        ] {
+            let source = format!("test \"t\" {{\n{step}\n}}\n");
+            let (_, problems, _) = parse(&source);
+            assert!(problems.iter().any(|problem| problem.message.contains(said)), "{step}: {problems:?}");
+        }
     }
 
     #[test]

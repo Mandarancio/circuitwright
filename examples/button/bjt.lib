@@ -1,0 +1,3 @@
+* A simple model of a small transistor, by the usual figures of a BC817.
+* It is not its maker's.
+.model BC817 NPN(IS=1e-14 BF=250 VAF=100 RC=0.3 RB=5 RE=0.05 CJE=30p CJC=10p TF=0.5n)

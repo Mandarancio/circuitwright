@@ -1,7 +1,8 @@
 # Features
 
 - **Circuit code:** reusable circuits with parameters, modules over several
-  files, your own parts, and tests of voltages, currents and values.
+  files, your own parts, and tests of voltages, currents and values,
+  also over time: press a button, drive a net, break a part, and check levels, edges and heat.
 - **Views side by side:** code, schematic, PCB, 3D, plots, thermal and more, in
   areas that you split and arrange. A part picked in one, or in the
   code, is lit in the others, which move to it. The schematic shows the whole
