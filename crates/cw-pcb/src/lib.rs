@@ -24,7 +24,7 @@ pub mod stand_in;
 pub mod write;
 
 pub use board::{
-    Board, Finish, Footprint, Keepout, Label, Layer, MOST_INNER, Model, Net, Pad, PadShape, Segment, Text, Via, Zone, rotated,
+    Board, Finish, Footprint, Area, Keepout, Label, Layer, MOST_INNER, Model, Net, Pad, PadShape, Segment, Text, Via, Zone, rotated,
 };
 pub use format::{FORMATS, Format};
 pub use drc::{DrcCheck, Obstacle, Violation, least_gap, nearest, run_drc};

@@ -355,7 +355,7 @@ the user shapes freely, Blender-style:
 
 ## 10. Roadmap
 
-What comes after R13, in no fixed order.
+What comes after R13, in no fixed order but for the last part.
 
 - [ ] Circuit linter, shown as warnings in the LSP
     - [x] General rules based on pin roles, such as a decoupling cap near every power pin
@@ -382,3 +382,22 @@ What comes after R13, in no fixed order.
 - [x] A video that shows a project from the first line to the Gerbers
 - [x] Check the autorouter is not hardwired to 4 layers, so 6 can come later:
   `layers 6` works; `layers auto` still stops at 4
+
+### Next, in this order
+
+KiCad rules and checks:
+
+- [x] Run KiCad's own electrical and board checks from `check`, and link each problem back to the code
+- [x] Keep the project's `.kicad_dru` rule file on import, and pass it along on export
+- [x] Import all KiCad net classes as `route` and `pair` lines, with severities and exclusions
+- [x] Teach the autorouter the simple rules: clearance and width by net or area. Report any rule it does not understand
+
+Then first steps and release:
+
+- [x] Clear first run without KiCad: make the blinker example work, or show one "install KiCad 10 first" message
+- [x] Add a strict option to `check` that fails on unrouted connections, and use it in the CI example (`docs/cli.md`)
+- [ ] Tag a release with an AppImage to download (the script and the workflow are there; the tag is not)
+- [x] Automatic GitHub build and tests with KiCad 10 and ngspice
+- [x] Shorten the README: a one-line pitch, the video, install and first steps
+- [x] Move the feature list and detailed documentation to separate pages
+- [ ] Create a web page for the project (it is in `site/`; GitHub Pages has to be switched on)

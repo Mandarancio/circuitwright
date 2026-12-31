@@ -18,7 +18,7 @@ fn example(name: &str) -> PathBuf {
 fn exported(entry: &Path, dir: &Path, name: &str) -> Design {
     let design = Design::open(entry);
     let lowered = design.lowered.as_ref().unwrap_or_else(|| panic!("{:?}", design.problems));
-    let files = kicad::write(lowered, dir, name, false).unwrap();
+    let files = kicad::write(lowered, dir, name, &Default::default(), false).unwrap();
     assert_eq!(files[0], dir.join(format!("{name}.kicad_pro")));
     design
 }
@@ -163,13 +163,96 @@ fn what_was_changed_in_kicad_stays() {
     let design = exported(&entry, &dir.join("out"), "p");
     let lowered = design.lowered.as_ref().unwrap();
     // As it was, it is only written anew.
-    kicad::write(lowered, &dir.join("out"), "p", false).unwrap();
+    kicad::write(lowered, &dir.join("out"), "p", &Default::default(), false).unwrap();
     let sheet = dir.join("out/p.kicad_sch");
     let changed = format!("{}\n", std::fs::read_to_string(&sheet).unwrap());
     std::fs::write(&sheet, &changed).unwrap();
-    let error = kicad::write(lowered, &dir.join("out"), "p", false).unwrap_err();
+    let error = kicad::write(lowered, &dir.join("out"), "p", &Default::default(), false).unwrap_err();
     assert!(error.contains("changed in KiCad"), "{error}");
     assert_eq!(std::fs::read_to_string(&sheet).unwrap(), changed);
-    kicad::write(lowered, &dir.join("out"), "p", true).unwrap();
+    kicad::write(lowered, &dir.join("out"), "p", &Default::default(), true).unwrap();
     assert_ne!(std::fs::read_to_string(&sheet).unwrap(), changed);
+}
+
+/// Net classes, areas and KiCad's own rules: KiCad finds the board made by
+/// them sound, and they are there again after an import.
+#[test]
+fn rules_and_classes() {
+    if !cw_pcb::library::installed() || !common::kicad() {
+        return eprintln!("skipped: no KiCad");
+    }
+    let dir = common::scratch("project-rules");
+    let entry = dir.join("main.ecl");
+    let code = "R1 = 1k pkg=0603\nR2 = 1k pkg=0603\nR3 = 1k pkg=0603\nJ1 = connector 4\nHV -- (R1.1, R2.1, J1.1)\nLV -- (R1.2, R3.1)\n\
+                D_P -- (J1.2, R2.2)\nD_N -- (J1.3, R3.2)\nGND -- J1.4\nboard \"b\" {\n    size 40, 30\n    place R1 at 20, 8\n    place R2 at 20, 16\n\
+                place R3 at 30, 16\n    place J1 at 8, 12\n    plane GND\n    area tight 17, 5 to 26, 12 clearance 0.15mm\n\
+                route all 0.15mm at tight\n    route HV 0.5mm clearance 0.6mm class \"High V\"\n    pair D_P, D_N 0.25mm gap 0.2mm class USB\n    route all\n}\n";
+    std::fs::write(&entry, code).unwrap();
+    let rules = "(version 1)\n(rule \"wide\"\n    (condition \"A.NetName == '/LV'\")\n    (constraint track_width (min 0.3mm)))\n(rule \"holes\"\n    (constraint hole_size (min 0.2mm)))\n";
+    std::fs::write(dir.join("kicad.kicad_dru"), rules).unwrap();
+    std::fs::write(dir.join("kicad.toml"), "[board]\nsilk_overlap = \"ignore\"\n[[excluded]]\ncheck = \"clearance\"\nof = [\"R1\"]\n").unwrap();
+    let design = Design::open(&entry);
+    let lowered = design.lowered.as_ref().unwrap_or_else(|| panic!("{:?}", design.problems));
+    assert!(cw_pcb::ratsnest(lowered.board.as_ref().unwrap()).is_empty());
+    assert_eq!(cw_build::violations(lowered.board.as_ref().unwrap()), Vec::<String>::new());
+    let carried = cw_build::Carried::of(&dir).unwrap();
+    kicad::write(lowered, &dir.join("out"), "p", &carried, false).unwrap();
+    let written = std::fs::read_to_string(dir.join("out/p.kicad_dru")).unwrap();
+    assert!(written.starts_with("(version 1)\n(rule \"area tight\"") && written.contains("(rule \"wide\""), "{written}");
+    sound(&dir.join("out"), "p");
+
+    let made = cw_build::import::import(&dir.join("out"), &dir.join("back")).unwrap();
+    let back = Design::open_unrouted(&made.entry);
+    let again = back.lowered.as_ref().unwrap_or_else(|| panic!("{:?}", back.problems));
+    let named = |lowered: &cw_doc::Lowered| -> BTreeSet<(String, String)> {
+        let board = lowered.board.as_ref().unwrap();
+        lowered.routing.classes.iter().map(|(net, class)| (board.net_name(*net).to_string(), class.clone())).collect()
+    };
+    assert!(named(lowered).is_subset(&named(again)), "{:?} {:?}", named(lowered), named(again));
+    let boards = [lowered, again].map(|lowered| lowered.board.as_ref().unwrap());
+    assert_eq!(boards[0].areas, boards[1].areas);
+    assert_eq!(again.routing.asked.pairs.iter().map(|pair| (pair.width, pair.gap)).collect::<Vec<_>>(), [(0.25, 0.2)]);
+    // All of it is laid, so the router has nothing to do.
+    assert!(again.routing.plan.orders.is_empty() && again.routing.plan.pairs.is_empty());
+    let found = common::differences(boards[0], boards[1]);
+    assert!(found.is_empty(), "{found:#?}");
+    let kept = cw_build::Carried::of(&dir.join("back")).unwrap();
+    assert_eq!(kept.settings.board, carried.settings.board);
+    assert!(kept.rules.unwrap().contains("(rule \"holes\""));
+    let [told] = &made.notes[..] else { panic!("{:#?}", made.notes) };
+    assert!(told.contains("a rule of kicad.kicad_dru") && told.contains("hole_size"), "{told}");
+}
+
+/// What KiCad finds leads to the code, which can say that it is meant so.
+#[test]
+fn findings_of_kicad_lead_to_the_code() {
+    if !cw_pcb::library::installed() || !common::kicad() {
+        return eprintln!("skipped: no KiCad");
+    }
+    let dir = common::scratch("project-checks");
+    let entry = dir.join("main.ecl");
+    let run = |second: &str, settings: &str| {
+        // Two parts so near that their courtyards overlap.
+        let code = format!("VCC = 5V\nR1 = 1k pkg=0603\nR2 = 1k pkg=0603{second}\nVCC -- (R1.1, R2.1)\n(R1.2, R2.2) -- GND\nboard {{\n    size 30, 20\n    place R1 at 10, 10\n    place R2 at 10, 11.2\n    route all\n}}\n");
+        std::fs::write(&entry, code).unwrap();
+        std::fs::write(dir.join("kicad.toml"), settings).unwrap();
+        let design = Design::open(&entry);
+        let lowered = design.lowered.as_ref().unwrap_or_else(|| panic!("{:?}", design.problems));
+        let texts: Vec<&str> = design.files.texts.iter().map(String::as_str).collect();
+        let report = cw_build::checks::run(lowered, &texts, "p", &cw_build::Carried::of(&dir).unwrap()).unwrap();
+        let found = report.findings.iter().find(|finding| finding.kind == "courtyards_overlap").cloned();
+        let lines = found.as_ref().map(|found| found.places.iter().map(|place| design.place(*place).1).collect::<BTreeSet<_>>());
+        (report, found, lines)
+    };
+    let (_, found, lines) = run("", "");
+    let mut about = found.unwrap().about;
+    about.sort();
+    assert_eq!(about, ["R1", "R2"]);
+    assert_eq!(lines.unwrap(), BTreeSet::from([2, 3]));
+    let (report, found, _) = run("   # allow: courtyards_overlap", "");
+    assert!(found.is_none() && report.excluded > 0);
+    let (report, found, _) = run("", "[[excluded]]\ncheck = \"courtyards_overlap\"\nof = [\"R2\", \"R1\"]\n");
+    assert!(found.is_none() && report.excluded > 0);
+    let (_, found, _) = run("", "[board]\ncourtyards_overlap = \"warning\"\n");
+    assert_eq!(found.unwrap().severity, cw_lang::Severity::Warning);
 }

@@ -13,6 +13,7 @@
 //!   resolver names those nets `VCC` / `GND`,
 //! - every net the code names has a label with that name.
 
+use crate::dru;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cw_core::geometry::{Degrees, Millimetres, Placement, Point};
@@ -109,11 +110,27 @@ pub struct Routing {
     matches: Vec<Span>,
     /// The impedances asked for, with the widths that give them.
     pub impedances: Vec<Impedance>,
+    /// The classes of nets that the code names, and the distances that it
+    /// gives nets.
+    pub classes: Vec<(usize, String)>,
+    pub spacing: Vec<(usize, f64)>,
+    /// How wide a track is of which nothing is said.
+    pub width: f64,
     /// Where the code says how many layers there are.
     layers: Option<Span>,
 }
 
 impl Routing {
+    /// Notes the class that a net is in and the distance it keeps.
+    fn keep(&mut self, net: usize, class: &Option<ast::Ident>, clearance: Option<f64>) {
+        if let Some(class) = class.as_ref().filter(|_| self.classes.iter().all(|other| other.0 != net)) {
+            self.classes.push((net, class.name.clone()));
+        }
+        if let Some(clearance) = clearance.filter(|_| self.spacing.iter().all(|other| other.0 != net)) {
+            self.spacing.push((net, clearance));
+        }
+    }
+
     /// Takes nets out of the plan, for the router to leave them alone.
     fn leave_alone(&mut self, off: &[usize]) {
         let on = |net: &usize| !off.contains(net);
@@ -299,7 +316,12 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
     if stated {
         let items = names.board(board_items, &mut lowered.warnings);
         let Lowered { library, warnings, .. } = &mut lowered;
-        let (board, routing, hand) = board_from(&items, &names.pins, &schematic, library, warnings);
+        let start = document.items.iter().find_map(|item| match item {
+            ast::Item::Board(block) => Some(Span { end: block.span.start + "board".len(), ..block.span }),
+            _ => None,
+        });
+        let theirs = document.kicad_rules.as_deref().zip(start);
+        let (board, routing, hand) = board_from(&items, &names.pins, &schematic, library, theirs, warnings);
         (lowered.board, lowered.routing) = (Some(board), routing);
         lowered.hand = hand;
     }
@@ -638,6 +660,19 @@ impl Names<'_, '_> {
         warnings: &mut Vec<Diagnostic>,
     ) -> Vec<ast::BoardItem> {
         let mut known = Vec::new();
+        let areas: Vec<ast::Ident> = items
+            .iter()
+            .filter_map(|item| match item {
+                ast::BoardItem::Area(area) => Some(area.name.clone()),
+                _ => None,
+            })
+            .collect();
+        for (index, area) in areas.iter().enumerate() {
+            if self.part(&area.name).is_some() || areas[..index].iter().any(|other| other.name == area.name) {
+                let message = format!("`{}` is something else already: give the area a name of its own", area.name);
+                warnings.push(Diagnostic::warning(area.span, message));
+            }
+        }
         for item in items {
             match item {
                 ast::BoardItem::Place(mut place) => {
@@ -665,6 +700,7 @@ impl Names<'_, '_> {
                         for part in &entry.near {
                             match self.part(&part.name) {
                                 Some(name) => near.push(ast::Ident { name, span: part.span }),
+                                None if areas.iter().any(|area| area.name == part.name) => near.push(part.clone()),
                                 None => warnings.push(self.unknown(&part.name, part.span)),
                             }
                         }
@@ -882,20 +918,7 @@ fn keepouts(
     let (mut areas, mut spans) = (Vec::new(), Vec::new());
     for item in items {
         let ast::BoardItem::Keepout(said) = item else { continue };
-        let mut on = Vec::new();
-        for layer in &said.layers {
-            match side(&layer.name).filter(|on| layers.contains(on)) {
-                Some(layer) => on.push(layer),
-                None => {
-                    let message = format!("there is no layer `{}` on this board", layer.name);
-                    warnings.push(Diagnostic::warning(layer.span, message));
-                }
-            }
-        }
-        // On none of the layers it names it is not on all.
-        if on.is_empty() && !said.layers.is_empty() {
-            continue;
-        }
+        let Some(on) = layers_of(&said.layers, layers, warnings) else { continue };
         let bars = |what: &str| said.what.is_empty() || said.what.iter().any(|word| word.name == what);
         areas.push(pcb::Keepout {
             layers: on,
@@ -907,6 +930,42 @@ fn keepouts(
         spans.push(said.span);
     }
     (areas, spans)
+}
+
+/// The layers of an area by their names. `None` when there is none of them,
+/// for that is not the same as on all.
+fn layers_of(
+    names: &[ast::Ident],
+    layers: &[PcbLayer],
+    warnings: &mut Vec<Diagnostic>,
+) -> Option<Vec<PcbLayer>> {
+    let mut on = Vec::new();
+    for layer in names {
+        match side(&layer.name).filter(|on| layers.contains(on)) {
+            Some(layer) => on.push(layer),
+            None => {
+                let message = format!("there is no layer `{}` on this board", layer.name);
+                warnings.push(Diagnostic::warning(layer.span, message));
+            }
+        }
+    }
+    (!on.is_empty() || names.is_empty()).then_some(on)
+}
+
+/// The parts of the board that have a name.
+fn areas(items: &[ast::BoardItem], layers: &[PcbLayer], warnings: &mut Vec<Diagnostic>) -> Vec<pcb::Area> {
+    let mut areas = Vec::new();
+    for item in items {
+        let ast::BoardItem::Area(said) = item else { continue };
+        let Some(on) = layers_of(&said.layers, layers, warnings) else { continue };
+        areas.push(pcb::Area {
+            name: said.name.name.clone(),
+            layers: on,
+            polygon: region(&said.within),
+            clearance: said.clearance.as_ref().map(|least| least.length_mm()).filter(|least| *least > 0.0),
+        });
+    }
+    areas
 }
 
 /// `planes` as what the board has. `whole` is the region of one that has
@@ -936,6 +995,7 @@ fn named_layers(items: &[ast::BoardItem]) -> usize {
     let named = items.iter().flat_map(|item| match item {
         ast::BoardItem::Plane(plane) => plane.layer.iter().collect::<Vec<_>>(),
         ast::BoardItem::Keepout(area) => area.layers.iter().collect(),
+        ast::BoardItem::Area(area) => area.layers.iter().collect(),
         ast::BoardItem::Track(track) => track.corners.iter().filter_map(|c| c.layer.as_ref()).collect(),
         _ => Vec::new(),
     });
@@ -957,6 +1017,8 @@ fn board_from(
     pins: &Pins,
     schematic: &Schematic,
     library: &[LibSymbol],
+    // KiCad's design rules, and where to tell what is wrong with them.
+    theirs: Option<(&str, Span)>,
     warnings: &mut Vec<Diagnostic>,
 ) -> (PcbBoard, Routing, Hand) {
     // Resolve the schematic's nets, so pads can point at net indices.
@@ -1046,7 +1108,14 @@ fn board_from(
     // Nets that are to be routed though no `route` says so.
     let mut implied: Vec<(usize, Span)> = Vec::new();
     let (planes, over, plane_spans) = planes_on(items, &layers, &nets, warnings);
+    // The parts whose footprints only KiCad has, when it is not there.
+    let mut missing: Vec<(String, Span)> = Vec::new();
     let mut off: Vec<usize> = Vec::new();
+    let mut areas = areas(items, &layers, warnings);
+    routing.width = track_width;
+    let length = |value: &Option<cw_lang::units::Value>| {
+        value.as_ref().map(|value| value.length_mm()).filter(|length| *length > 0.0)
+    };
     // The nets that have another width near some parts.
     // What the code wants of them as lines.
     let mut asks: Vec<Ask> = Vec::new();
@@ -1087,10 +1156,10 @@ fn board_from(
                     );
                     warnings.push(Diagnostic::warning(place.span, message));
                 }
-                // The usual one is not missed where KiCad is not installed.
-                let wanted = said.is_some_and(|said| said.contains(':')) || pcb::library::installed();
-                let found = named.as_deref().filter(|_| wanted).map(pcb::library::footprint);
-                if let Some(Err(why)) = &found {
+                let found = named.as_deref().map(pcb::library::footprint);
+                if let (Some(Err(_)), false) = (&found, pcb::library::installed()) {
+                    missing.push((reference.to_string(), place.span));
+                } else if let Some(Err(why)) = &found {
                     let message = format!("{why}: `{reference}` gets simple pads");
                     warnings.push(Diagnostic::warning(place.span, message));
                 }
@@ -1145,7 +1214,15 @@ fn board_from(
                     let net = index(&entry.net.name);
                     if entry.off {
                         off.extend(net);
-                        continue;
+                        if width.is_none() && entry.ohms.is_none() && entry.clearance.is_none() && entry.class.is_none() {
+                            continue;
+                        }
+                    }
+                    if !entry.near.is_empty() && (entry.clearance.is_some() || entry.class.is_some()) {
+                        let message = "a clearance or a class is for all of a net: give an `area` a clearance of its own";
+                        if !warnings.iter().any(|warning| warning.span == entry.span && warning.message == message) {
+                            warnings.push(Diagnostic::warning(entry.span, message.to_string()));
+                        }
                     }
                     if let (Some(net), Some(width)) = (net, width.filter(|width| *width > 0.0))
                         && !entry.near.is_empty()
@@ -1164,6 +1241,7 @@ fn board_from(
                         }
                         routing.plan.orders.push(pcb::Order::new(net, width));
                         routing.orders.push(entry.span);
+                        routing.keep(net, &entry.class, length(&entry.clearance));
                     }
                 }
             }
@@ -1196,6 +1274,12 @@ fn board_from(
                     gap: size(&pair.gap, routing.plan.rules.clearance),
                 });
                 routing.pairs.push(pair.span);
+                for net in [first, second] {
+                    routing.keep(net, &pair.class, length(&pair.clearance));
+                }
+                if pair.off {
+                    off.extend([first, second]);
+                }
             }
             ast::BoardItem::Match(group) => {
                 let mut members: Vec<usize> = group.nets.iter().filter_map(|n| index(&n.name)).collect();
@@ -1210,6 +1294,7 @@ fn board_from(
             | ast::BoardItem::Holes(_)
             | ast::BoardItem::Plane(_)
             | ast::BoardItem::Keepout(_)
+            | ast::BoardItem::Area(_)
             | ast::BoardItem::Track(_)
             | ast::BoardItem::Via(_)
             | ast::BoardItem::Text(_)
@@ -1219,9 +1304,27 @@ fn board_from(
             | ast::BoardItem::Rules(_) => {}
         }
     }
+    // One message, not one for each of them.
+    if let Some((_, span)) = missing.first() {
+        let parts: Vec<&str> = missing.iter().map(|part| part.0.as_str()).collect();
+        let more = parts.len().saturating_sub(8);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        let message = format!(
+            "install KiCad 10 first (https://www.kicad.org/download): the footprints of its libraries are missing, \
+             so these parts have simple pads and the board cannot be made: {}{more}",
+            parts[..parts.len().min(8)].join(", ")
+        );
+        warnings.push(Diagnostic::warning(*span, message));
+    }
     implied.extend(over);
     for (net, parts, width, span) in nears {
         for part in parts {
+            if let Some(area) = areas.iter().find(|area| area.name == part.name) {
+                let (polygon, layers) = (area.polygon.clone(), area.layers.clone());
+                routing.plan.near.push(pcb::Near { net, polygon, layers, width, reach: 0.0 });
+                implied.push((net, span));
+                continue;
+            }
             let Some(part) = footprints.iter().find(|f| f.reference == part.name) else { continue };
             if !part.pads.iter().any(|pad| pad.net == net) {
                 continue;
@@ -1232,8 +1335,9 @@ fn board_from(
                     part.pads.iter().map(at).fold(from, pick) + out * NEAR
                 })
             };
-            let area = [edge(f64::min, f64::INFINITY, -1.0), edge(f64::max, f64::NEG_INFINITY, 1.0)];
-            routing.plan.near.push(pcb::Near { net, area, width });
+            let (low, high) = (edge(f64::min, f64::INFINITY, -1.0), edge(f64::max, f64::NEG_INFINITY, 1.0));
+            let polygon = vec![low, [high[0], low[1]], high, [low[0], high[1]]];
+            routing.plan.near.push(pcb::Near { net, polygon, layers: Vec::new(), width, reach: 0.0 });
             implied.push((net, span));
         }
     }
@@ -1247,6 +1351,12 @@ fn board_from(
         }
     }
 
+    let mut spacing = routing.spacing.clone();
+    if let Some((text, start)) = theirs {
+        let strange = dru::apply(text, &nets, &mut routing, &mut areas, &mut spacing);
+        warnings.extend(strange.map(|message| Diagnostic::warning(start, message)));
+    }
+
     routing.asked = routing.plan.clone();
     routing.leave_alone(&off);
 
@@ -1255,8 +1365,11 @@ fn board_from(
     let mut board = PcbBoard { layers, nets, footprints, outline, thickness, stackup, ..PcbBoard::default() };
     let unfitted = symbols.iter().filter(|symbol| symbol.dnp);
     board.unfitted = unfitted.filter_map(|symbol| symbol_reference(symbol)).collect();
-    let (areas, area_spans) = keepouts(items, &board.layers, warnings);
-    board.keepouts = areas;
+    let usual = routing.plan.rules.clearance;
+    board.coupled = routing.asked.pairs.iter().map(|pair| (pair.nets, pair.gap.min(usual))).collect();
+    (board.areas, board.spacing) = (areas, spacing);
+    let (keepouts, area_spans) = keepouts(items, &board.layers, warnings);
+    board.keepouts = keepouts;
     for item in items {
         let ast::BoardItem::Place(place) = item else { continue };
         if let Some(part) = board.footprint_by_reference(&place.part.name)

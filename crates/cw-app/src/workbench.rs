@@ -220,6 +220,8 @@ pub struct Workbench {
     pub pcb: crate::sim::PcbState,
     /// The board's 3D model.
     pub view3d: crate::view3d::View3d,
+    /// What KiCad's own checks say.
+    pub kicad: crate::kicad_checks::KicadChecks,
     /// The last thing worth telling the user.
     pub message: Option<String>,
     routing: crate::routing::Router,
@@ -274,6 +276,7 @@ impl Workbench {
             view3d: Default::default(),
             message: None,
             routing: crate::routing::Router::default(),
+            kicad: Default::default(),
             watched: Vec::new(),
         }
     }
@@ -1237,6 +1240,7 @@ impl Workbench {
     fn watch(&mut self, mut files: Vec<PathBuf>) {
         if let Some(entry) = self.sources.first() {
             files.extend(rules::watched(&entry.path));
+            files.push(entry.path.with_file_name(lang::ast::KICAD_RULES));
             files.extend(lang::stackups::watched(entry.path.parent().unwrap_or(&self.root)));
         }
         files.extend(self.open_file.clone());
@@ -1524,18 +1528,48 @@ impl Workbench {
         diags
     }
 
-    /// Runs the document's analyses and tests in the background.
+    /// The connections of the board that have no track, once it is routed:
+    /// how many, and the names of their nets.
+    pub fn without_track(&self) -> (usize, Vec<String>) {
+        let Some(board) = self.pcb.board.as_ref().filter(|_| !self.routing()) else { return (0, Vec::new()) };
+        let mut nets: Vec<String> = Vec::new();
+        for rat in &self.pcb.rats {
+            let name = board.net_name(rat.net).to_string();
+            if !nets.contains(&name) {
+                nets.push(name);
+            }
+        }
+        (self.pcb.rats.len(), nets)
+    }
+
+    /// Has KiCad check the design on show, or as soon as it is routed.
+    /// `wake` is called when it is done.
+    pub fn check_with_kicad(&mut self, wake: impl FnOnce() + Send + 'static) {
+        if self.kicad.running().is_some() {
+            return;
+        }
+        self.kicad.waiting = self.routing();
+        if self.kicad.waiting {
+            return;
+        }
+        match (self.design(), self.first_file().map(Path::to_path_buf)) {
+            (Ok(lowered), Some(entry)) => self.kicad.start(lowered, &entry, &self.sources, wake),
+            (Err(why), _) => self.kicad.refuse(why, &self.sources),
+            (_, None) => self.kicad.refuse("There is no code to check", &self.sources),
+        }
+    }
+
     /// The design on show, with the board's tracks, or why there is none.
     pub fn design(&self) -> Result<cw_doc::Lowered, &'static str> {
         let Some(document) = &self.document else { return Err("There is no code to build") };
         if self.outdated() {
-            return Err("Fix the problems in the code before building");
+            return Err("Fix the problems in the code first");
         }
         if self.routing() {
             return Err("The board is still being routed");
         }
         let lowered = cw_doc::lower_unrouted(document);
-        let mut lowered = lowered.map_err(|_| "Fix the problems in the code before building")?;
+        let mut lowered = lowered.map_err(|_| "Fix the problems in the code first")?;
         // One opened from a file is not the code's.
         if self.pcb.file.is_none() && self.pcb.board.is_some() {
             lowered.board.clone_from(&self.pcb.board);

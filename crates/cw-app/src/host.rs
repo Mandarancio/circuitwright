@@ -358,7 +358,7 @@ mod tests {
         let known = project(&dir, "known");
         let (document, _, _) = cw_lang::parse("VCC = 5V\nR1 = 1k pkg=0603\nVCC -- R1 -- GND\n");
         let lowered = cw_doc::lower_unrouted(&document).unwrap();
-        cw_build::kicad::write(&lowered, &dir.join("there"), "divider", false).unwrap();
+        cw_build::kicad::write(&lowered, &dir.join("there"), "divider", &Default::default(), false).unwrap();
 
         let mut window = Window::welcome(dir.clone(), &[&known]);
         assert!(window.find("Import from KiCad…").is_some());

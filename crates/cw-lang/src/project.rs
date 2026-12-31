@@ -74,7 +74,9 @@ pub fn resolve_with(
             Vec::new()
         }
     };
-    let mut project = ProjectFiles { document: Document { items }, ..state.project };
+    let mut project = ProjectFiles { document: Document { items, kicad_rules: None }, ..state.project };
+    let rules = entry.parent().unwrap_or(Path::new("")).join(crate::ast::KICAD_RULES);
+    project.document.kicad_rules = std::fs::read_to_string(rules).ok();
     for item in &mut project.document.items {
         if let Item::Sheet(SheetBlock { of: SheetOf::File { name, number, .. }, .. }) = item {
             let named = |file: &PathBuf| file.ends_with(&*name) || file.with_extension("").ends_with(&*name);

@@ -382,6 +382,61 @@ fn a_track_goes_around_an_area_on_its_layers_only() {
     assert!((with(Keepout { tracks: true, layers: vec![Layer::Bcu], ..Keepout::default() }) - 20.0).abs() < 1e-6);
 }
 
+/// The least distance between the copper of a net and that of all others.
+fn gap_of(board: &Board, net: usize) -> f64 {
+    let mut two = board.clone();
+    two.segments.iter_mut().filter(|t| t.net != net).for_each(|t| t.net = 999);
+    two.vias.iter_mut().filter(|v| v.net != net).for_each(|v| v.net = 999);
+    two.zones.iter_mut().filter(|z| z.net != net).for_each(|z| z.net = 999);
+    two.footprints.iter_mut().flat_map(|f| &mut f.pads).filter(|p| p.net != net).for_each(|p| p.net = 999);
+    cw_pcb::drc::least_gap(&two).unwrap_or(f64::INFINITY)
+}
+
+/// A net that keeps more distance does so from tracks, vias, pads and
+/// planes, and the others among themselves do not.
+#[test]
+fn a_net_keeps_a_distance_of_its_own() {
+    std::thread::scope(|scope| {
+        for seed in 1..=6 {
+            scope.spawn(move || {
+                let mut start = scattered(seed, 16);
+                plane(&mut start, 1, Layer::Bcu);
+                start.spacing.push((2, 0.45));
+                let board = routed(start.clone(), &all(&start, 0.25), &Rules::default());
+                let gap = gap_of(&board, 2);
+                assert!(gap >= 0.45 - 1e-4, "seed {seed}: {gap}");
+                assert!(cw_pcb::run_drc(&board, 0.1, 0.1).iter().all(|check| check.name != "Clearance" || check.clean()));
+                assert!(ratsnest(&board).len() <= 2, "seed {seed}: {:?}", ratsnest(&board));
+            });
+        }
+    });
+}
+
+/// In an area that allows less, tracks go where they could not otherwise.
+#[test]
+fn an_area_has_a_distance_of_its_own() {
+    // A wall of pads with gaps of 0.5 mm, and a net on each side.
+    let wall = part("W", [10.0, 0.0], (0..12).map(|i| pad(i, [0.0, i as f64 * 1.5 - 8.25], [1.0, 1.0], 0, Some(0.6))).collect());
+    let one = |name: &str, x: f64| part(name, [x, 0.0], vec![pad(1, [0.0, 0.0], [1.0, 1.0], 1, None)]);
+    let mut start = board(vec![wall, one("A", 0.0), one("B", 20.0)]);
+    start.outline = vec![[-5.0, -9.0], [25.0, -9.0], [25.0, 9.0], [-5.0, 9.0]];
+    let area = cw_pcb::Area { name: "wall".into(), polygon: vec![[8.0, -4.0], [12.0, -4.0], [12.0, 4.0], [8.0, 4.0]], clearance: Some(0.1), ..Default::default() };
+    let orders = all(&start, 0.25);
+    assert!(!autoroute(&start, &orders, &Rules::default()).unrouted.is_empty());
+    start.areas.push(area.clone());
+    let done = autoroute(&start, &orders, &Rules::default());
+    assert!(done.unrouted.is_empty());
+    let mut routed = start.clone();
+    done.apply(&mut routed);
+    assert!((0.1 - 1e-6..0.2).contains(&cw_pcb::drc::least_gap(&routed).unwrap()));
+    assert!(cw_pcb::run_drc(&routed, 0.1, 0.1).iter().all(|check| check.name != "Clearance" || check.clean()));
+    // One that asks for more is gone around.
+    start.areas = vec![cw_pcb::Area { clearance: Some(3.0), polygon: vec![[2.0, -1.0], [4.0, -1.0], [4.0, 1.0], [2.0, 1.0]], ..area }];
+    start.footprints.remove(0);
+    let wide = autoroute(&start, &orders, &Rules::default());
+    assert!(wide.unrouted.is_empty());
+}
+
 /// What has its pads where the plane is cut out is joined by tracks.
 #[test]
 fn a_plane_that_is_cut_out_joins_nothing_there() {
@@ -657,7 +712,7 @@ fn the_rest_of_a_net_goes_on_from_the_end_of_a_track() {
 #[test]
 fn a_width_can_be_for_the_surroundings_of_a_part() {
     let start = columns(&[1, 2]);
-    let near = vec![cw_pcb::Near { net: 1, area: [[-3.0, -3.0], [3.0, 5.0]], width: 0.6 }];
+    let near = vec![cw_pcb::Near { net: 1, polygon: vec![[-3.0, -3.0], [3.0, -3.0], [3.0, 5.0], [-3.0, 5.0]], layers: Vec::new(), reach: 0.0, width: 0.6 }];
     let plan = Plan { orders: all(&start, 0.25), near, ..Plan::default() };
     let (board, _) = planned(start, &plan);
     assert!(ratsnest(&board).is_empty());

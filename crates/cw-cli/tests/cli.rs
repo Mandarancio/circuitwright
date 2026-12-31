@@ -1212,3 +1212,39 @@ fn an_assistant_is_served_over_standard_input() {
     assert_eq!(answers[3]["result"]["isError"], true);
     assert!(text(&answers[3]).contains("no_project"));
 }
+
+#[test]
+fn check_is_strict_about_connections_without_a_track() {
+    let scratch = code("R1 = 1k\nR2 = 1k\nA -- (R1.1, R2.1)\nB -- (R1.2, R2.2)\nboard {\n    place R1 at 10, 10\n    place R2 at 20, 10\n    route A\n}\n");
+    assert_eq!(scratch.run(&["check"]).success()["board"]["unrouted"], 1);
+    assert_eq!(scratch.run(&["check", "--strict"]).failure()["code"], "unrouted");
+}
+
+/// The first steps of someone who has not installed KiCad yet.
+#[test]
+fn without_kicad_the_first_example_works_and_one_message_says_what_is_missing() {
+    if cw_pcb::library::installed() {
+        return eprintln!("skipped: KiCad is there");
+    }
+    let blinker = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/blinker");
+    let out = Scratch::new().run(&["--project", blinker, "check", "--strict"]).success();
+    assert_eq!(out["problems"], json!([]), "{out}");
+    let part = "pkg=\"Resistor_SMD:R_2512_6332Metric\"";
+    let scratch = code(&format!("R1 = 1k {part}\nR2 = 1k {part}\nA -- (R1.1, R2.1)\nB -- (R1.2, R2.2)\nboard {{\n    place R1 at 10, 10\n    place R2 at 20, 10\n}}\n"));
+    let out = scratch.run(&["check"]).success();
+    let told: Vec<&str> = out["problems"].as_array().unwrap().iter().filter_map(|p| p["message"].as_str()).collect();
+    assert_eq!(told.iter().filter(|message| message.starts_with("install KiCad 10 first")).count(), 1, "{told:?}");
+    assert!(told.iter().any(|message| message.contains("R1, R2")), "{told:?}");
+}
+
+#[test]
+fn check_has_kicad_check_as_well() {
+    if !has("kicad-cli") || !cw_pcb::library::installed() {
+        return eprintln!("skipped: no KiCad");
+    }
+    let scratch = code("VCC = 5V\nR1 = 1k pkg=0603\nR2 = 1k pkg=0603\nVCC -- (R1.1, R2.1)\n(R1.2, R2.2) -- GND\nboard {\n    size 30, 20\n    place R1 at 10, 10\n    place R2 at 10, 11.2\n    route all\n}\n");
+    let error = scratch.run(&["check", "--kicad"]).failure();
+    assert_eq!(error["code"], "kicad_rules", "{error}");
+    let text = error.to_string();
+    assert!(text.contains("courtyards_overlap") && text.contains("\"line\":2"), "{text}");
+}

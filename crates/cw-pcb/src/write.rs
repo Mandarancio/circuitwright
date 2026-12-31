@@ -3,7 +3,7 @@
 //! `kicad-cli pcb export gerbers`.
 
 use crate::board::Keepout;
-use crate::board::{Board, Finish, Footprint, Layer, Model, Pad, PadShape, Segment, Text, Via, Zone};
+use crate::board::{Area, Board, Finish, Footprint, Layer, Model, Pad, PadShape, Segment, Text, Via, Zone};
 use crate::stackup::Stackup;
 use cw_kicad::sexpr::{self, Number, Sexp};
 
@@ -123,7 +123,12 @@ fn write(board: &Board, outline: Option<([f64; 2], [f64; 2])>) -> String {
         doc.push(zone_sexp(zone, nets));
     }
     for area in &board.keepouts {
-        doc.push(keepout_sexp(area, &board.copper()));
+        doc.push(keepout_sexp(area, None, &board.copper()));
+    }
+    // One that keeps nothing away is what KiCad's rules go by.
+    for Area { name, layers, polygon, .. } in &board.areas {
+        let area = Keepout { layers: layers.clone(), polygon: polygon.clone(), ..Keepout::default() };
+        doc.push(keepout_sexp(&area, Some(name), &board.copper()));
     }
     doc.push(Sexp::List(vec![
         Sexp::Symbol("embedded_fonts".into()),
@@ -429,15 +434,15 @@ fn via_sexp(via: &Via) -> Sexp {
     ])
 }
 
-fn keepout_sexp(area: &Keepout, copper: &[Layer]) -> Sexp {
+fn keepout_sexp(area: &Keepout, name: Option<&str>, copper: &[Layer]) -> Sexp {
     let symbol = |name: &str| Sexp::Symbol(name.into());
     let pair = |name: &str, value: f64| Sexp::List(vec![symbol(name), num(value)]);
     let mut layers = vec![symbol("layers")];
     layers.extend(copper.iter().filter(|layer| area.on(**layer)).map(|layer| Sexp::String(layer.name().into())));
     let bars = |name: &str, bars: bool| Sexp::List(vec![symbol(name), symbol(if bars { "not_allowed" } else { "allowed" })]);
-    Sexp::List(vec![
-        symbol("zone"),
-        Sexp::List(layers),
+    let mut zone = vec![symbol("zone"), Sexp::List(layers)];
+    zone.extend(name.map(|name| Sexp::List(vec![symbol("name"), Sexp::String(name.into())])));
+    zone.extend([
         Sexp::List(vec![symbol("hatch"), symbol("edge"), num(0.5)]),
         Sexp::List(vec![symbol("connect_pads"), pair("clearance", 0.0)]),
         pair("min_thickness", 0.25),
@@ -452,7 +457,8 @@ fn keepout_sexp(area: &Keepout, copper: &[Layer]) -> Sexp {
         ]),
         Sexp::List(vec![symbol("fill"), pair("thermal_gap", 0.5), pair("thermal_bridge_width", 0.5)]),
         Sexp::List(vec![symbol("polygon"), corners(&area.polygon)]),
-    ])
+    ]);
+    Sexp::List(zone)
 }
 
 fn zone_sexp(zone: &Zone, nets: &[crate::board::Net]) -> Sexp {
@@ -562,6 +568,9 @@ mod tests {
     fn write_board_round_trips_through_load() {
         let board = Board {
             keepouts: Vec::new(),
+            areas: Vec::new(),
+            spacing: Vec::new(),
+            coupled: Vec::new(),
             unfitted: Vec::new(),
             layers: Layer::stack(2),
             nets: vec![

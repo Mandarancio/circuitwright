@@ -262,7 +262,7 @@ impl Desk {
         shelf::dialogs(ctx, &mut self.shelf, &mut self.look, &mut self.workbench, &mut self.settings);
         self.learn_from_catalogue();
         if let Some(mut preferences) = self.preferences.take()
-            && preferences.ui(ctx, &mut self.settings, &mut self.keys)
+            && preferences.ui(ctx, &mut self.settings, &mut self.keys, &mut self.workbench, &mut commands)
         {
             self.preferences = Some(preferences);
         }
@@ -307,6 +307,15 @@ impl Desk {
         }
         if self.workbench.poll_routing() {
             next = Some(Duration::from_millis(30));
+        }
+        if self.workbench.kicad.waiting && !self.workbench.routing() {
+            self.check_with_kicad(ctx);
+        }
+        if self.workbench.kicad.poll() {
+            self.workbench.message = self.workbench.kicad.told();
+        }
+        if self.workbench.kicad.running().is_some() {
+            next = Some(Duration::from_millis(100));
         }
         if self.assistant.poll(&self.workbench) {
             next = Some(Duration::from_millis(50));
@@ -449,6 +458,10 @@ impl Desk {
             Command::ExportKicad => self.export_kicad(),
             Command::ExportGerbers => self.export_gerbers(),
             Command::ExportGlb => self.export_glb(),
+            Command::CheckKicad => {
+                self.layout.reveal(View::Problems);
+                self.check_with_kicad(ctx);
+            }
             Command::Complete
             | Command::GoToDefinition
             | Command::FindUses
@@ -522,6 +535,7 @@ impl Desk {
                 self.palette = Some(Palette { find: Find::Recent, index, ..Palette::default() });
             }
             Command::Settings => self.preferences = Some(Preferences::default()),
+            Command::CheckSettings => self.preferences = Some(Preferences::checks()),
         }
     }
 
@@ -597,10 +611,16 @@ impl Desk {
     }
 
     /// Writes a KiCad project to go on with, beside the code.
+    fn check_with_kicad(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.workbench.check_with_kicad(move || ctx.request_repaint());
+    }
+
     fn export_kicad(&mut self) {
         self.write_files("Exporting…", |lowered, entry, name| {
             let dir = entry.with_file_name(cw_build::kicad::FOLDER);
-            match cw_build::kicad::write(lowered, &dir, name, false) {
+            let carried = cw_build::Carried::of(entry.parent().unwrap_or(Path::new(".")));
+            match carried.and_then(|carried| cw_build::kicad::write(lowered, &dir, name, &carried, false)) {
                 Ok(files) => format!("KiCad project: {}", files[0].display()),
                 Err(error) => format!("Export failed: {error}"),
             }
@@ -775,6 +795,8 @@ impl Desk {
             ui.separator();
             items(ui, &self.keys, &[NewFile, OpenFile, SwitchFile, Save, SaveAll], commands);
             ui.separator();
+            items(ui, &self.keys, &[CheckKicad, CheckSettings], commands);
+            ui.separator();
             items(ui, &self.keys, &[Build, ExportKicad, ExportGerbers, ExportGlb], commands);
             ui.separator();
             items(ui, &self.keys, &[Settings], commands);
@@ -890,8 +912,11 @@ impl Desk {
         let bar = egui::TopBottomPanel::bottom("status").frame(frame).show_separator_line(false);
         bar.show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let count =
+                let mut count =
                     self.workbench.diagnostics.len() + self.workbench.pcb.violations.len();
+                if self.settings.strict {
+                    count += self.workbench.without_track().0;
+                }
                 let (text, colour) = match count {
                     0 => ("No problems".to_string(), theme::GOOD),
                     1 => ("1 problem".to_string(), theme::BAD),
@@ -927,6 +952,8 @@ impl Desk {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.workbench.sim.running() {
                         ui.weak("Simulating…");
+                    } else if self.workbench.kicad.running().is_some() {
+                        ui.weak("KiCad is checking…");
                     } else if self.export.is_some()
                         || (self.shows(View::View3d)
                             && self.workbench.pcb.board.is_some()
@@ -1081,6 +1108,7 @@ impl Desk {
             shelf: &mut self.shelf,
             follow: self.settings.follow,
             zoom: self.settings.follow_zoom,
+            strict: self.settings.strict,
             commands,
             new_file: &mut self.new_file,
         };

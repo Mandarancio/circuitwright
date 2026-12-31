@@ -16,7 +16,12 @@ pub struct Ident {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
     pub items: Vec<Item>,
+    /// The text of KiCad's design rules beside the entry file.
+    pub kicad_rules: Option<String>,
 }
+
+/// The file of KiCad's design rules, in KiCad's own language.
+pub const KICAD_RULES: &str = "kicad.kicad_dru";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
@@ -224,6 +229,7 @@ pub enum BoardItem {
     Layers(Layers),
     Plane(Plane),
     Keepout(Keepout),
+    Area(Area),
     Pair(Pair),
     Match(Match),
     Shape(Shape),
@@ -288,6 +294,18 @@ pub struct Keepout {
     pub span: Span,
 }
 
+/// `area HV 40, 0 to 60, 12 on top clearance 0.6mm`: a part of the board with
+/// a name, for a `route` and for the distance between nets in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Area {
+    pub name: Ident,
+    pub within: Vec<[Value; 2]>,
+    /// The layers it is on; empty for all.
+    pub layers: Vec<Ident>,
+    pub clearance: Option<Value>,
+    pub span: Span,
+}
+
 /// How large the board is: `size 100, 80`, `format eurocard` or
 /// `outline 0, 0 to 50, 0 to 50, 30`.
 #[derive(Debug, Clone, PartialEq)]
@@ -334,6 +352,11 @@ pub struct Pair {
     pub ohms: Option<Value>,
     pub width: Option<Value>,
     pub gap: Option<Value>,
+    /// What both keep from other nets, and the class they are in.
+    pub clearance: Option<Value>,
+    pub class: Option<Ident>,
+    /// The router leaves them alone.
+    pub off: bool,
     pub span: Span,
 }
 
@@ -457,9 +480,13 @@ pub struct RouteEntry {
     pub width: Option<Value>,
     /// `route RF 50ohm`: the impedance, which gives the width.
     pub ohms: Option<Value>,
+    /// What it keeps from other nets, and the class of nets it is in.
+    pub clearance: Option<Value>,
+    pub class: Option<Ident>,
     /// `route SDA off`: the router leaves it alone.
     pub off: bool,
-    /// The parts the width is for the way to, where it is not for all of it.
+    /// The parts and areas the width is for, where it is not for all of the
+    /// way.
     pub near: Vec<Ident>,
     pub span: Span,
 }

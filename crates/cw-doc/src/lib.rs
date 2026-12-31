@@ -9,6 +9,7 @@
 
 mod arrange;
 pub mod block;
+mod dru;
 mod elaborate;
 pub mod impedance;
 pub mod learn;
@@ -29,7 +30,7 @@ mod track;
 pub use elaborate::{enters_by, kind_pins, kinds, pin_called, symbol_pins};
 pub use block::{Block, Shift, Spot};
 pub use impedance::Impedance;
-pub use lint::lint;
+pub use lint::{lint, silenced};
 pub use rules::Rules;
 pub use lower::{lower_project, LowerError, Lowered, Routing, lower, lower_unrouted};
 pub use meaning::{Meanings, Thing};

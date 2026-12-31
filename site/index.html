@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Circuitwright: circuits as code</title>
+<meta name="description" content="A free desktop application for Linux. Write a circuit as code, and see its schematic, board and simulation as you type. KiCad 10 projects in and out.">
+<meta property="og:title" content="Circuitwright">
+<meta property="og:description" content="Write a circuit as code, and see its schematic, board and simulation as you type.">
+<meta property="og:image" content="https://mandarancio.github.io/circuitwright/images/design.png">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="mark" href="#top"><img src="icon.svg" alt="" width="28" height="28">Circuitwright</a>
+  <nav><a href="#install">Install</a><a href="https://github.com/Mandarancio/circuitwright/blob/main/docs/language.md">Language</a><a href="https://github.com/Mandarancio/circuitwright">GitHub</a></nav>
+</header>
+<main id="top">
+<section class="lead">
+  <h1>Write a circuit as&nbsp;code. See its schematic, board and simulation as&nbsp;you&nbsp;type.</h1>
+  <p>Circuitwright is a free desktop application for Linux. It opens KiCad&nbsp;10 projects and writes them.</p>
+  <p class="go"><a class="button" href="#install">Install it</a> <a href="#video">Watch a board being made</a></p>
+</section>
+
+<section class="demo" aria-label="One design, three views">
+  <p class="hint">Point at a part or a net in any view.</p>
+  <pre class="code"><code><span class="line"><button type="button" data-on="VCC">VCC</button> = 5V</span><span class="line"><button type="button" data-on="R1">R1</button> = 10k pkg=0805</span><span class="line"><button type="button" data-on="R2">R2</button> = 20k pkg=0805</span><span class="line"><button type="button" data-on="C1">C1</button> = 100nF pkg=0805</span><span class="line"> </span><span class="line"><button type="button" data-on="VCC">VCC</button> -- <button type="button" data-on="R1">R1</button> -- <button type="button" data-on="out">out</button> -- (<button type="button" data-on="R2">R2</button>, <button type="button" data-on="C1">C1</button>) -- <button type="button" data-on="GND">GND</button></span><span class="line"> </span><span class="line"><b>test</b> "divider" {</span><span class="line">    <b>voltage</b> <button type="button" data-on="out">out</button> = 3.33V +- 1%</span><span class="line">}</span><span class="line"> </span><span class="line"><b>board</b> {</span><span class="line">    <b>size</b> 24, 14</span><span class="line">    <b>place</b> <button type="button" data-on="R1">R1</button> <b>at</b> 6, 7</span><span class="line">    <b>place</b> <button type="button" data-on="R2">R2</button> <b>at</b> 13, 4</span><span class="line">    <b>place</b> <button type="button" data-on="C1">C1</button> <b>at</b> 13, 10</span><span class="line">    <b>route</b> <b>all</b> 0.3mm</span><span class="line">}</span></code></pre>
+  <figure class="sheet"><svg viewBox="9 11 30 38" role="img" aria-label="The schematic: R1 from VCC to out, R2 and C1 from out to GND">
+<g class="wire"><path data-net="VCC" d="M15.24 19.05V15.24M14.48 16.5L15.24 15.24L16 16.5"/><path data-net="out" d="M15.24 24.13V35.56M15.24 34.29H29.21V37.34"/><path data-net="GND" d="M15.24 40.64V43.18M15.24 41.91H29.21V38.86M13.97 43.18H16.51L15.24 44.45Z"/></g>
+<circle class="dot" data-net="out" cx="15.24" cy="34.29" r=".6"/>
+<g class="part" data-part="R1"><rect x="14.22" y="19.05" width="2.04" height="5.08"/><text x="17.4" y="21.2">R1</text><text class="value" x="17.4" y="23.2">10k</text></g>
+<g class="part" data-part="R2"><rect x="14.22" y="35.56" width="2.04" height="5.08"/><text x="17.4" y="37.7">R2</text><text class="value" x="17.4" y="39.7">20k</text></g>
+<g class="part" data-part="C1"><path d="M27.18 37.34h4.06M27.18 38.86h4.06"/><text x="32.2" y="37.7">C1</text><text class="value" x="32.2" y="39.7">100nF</text></g>
+<g class="name"><text data-net="VCC" x="15.24" y="14.4" text-anchor="middle">VCC</text><text data-net="GND" x="15.24" y="46.6" text-anchor="middle">GND</text><text data-net="out" x="16.4" y="29.6">out</text></g></svg></figure>
+  <figure class="board"><svg viewBox="-.6 -.6 25.2 15.2" role="img" aria-label="The board: three parts and their tracks"><rect class="edge" width="24" height="14" rx=".6"/><path class="track" data-net="GND" d="M13.9125 4L13.8875 4.6V9.4L13.95 10"/><path class="track" data-net="out" d="M6.9125 7L7.2875 7.2L9.8875 9.8H11.6875L12.05 10M8.0875 8L11.6875 4.4L12.0875 4"/><rect class="pad" data-net="VCC" data-part="R1" x="4.575" y="6.3" width="1.025" height="1.4" rx=".25"/><rect class="pad" data-net="out" data-part="R1" x="6.4" y="6.3" width="1.025" height="1.4" rx=".25"/><rect class="pad" data-net="out" data-part="R2" x="11.58" y="3.3" width="1.025" height="1.4" rx=".25"/><rect class="pad" data-net="GND" data-part="R2" x="13.4" y="3.3" width="1.025" height="1.4" rx=".25"/><rect class="pad" data-net="out" data-part="C1" x="11.55" y="9.275" width="1.0" height="1.45" rx=".25"/><rect class="pad" data-net="GND" data-part="C1" x="13.45" y="9.275" width="1.0" height="1.45" rx=".25"/><g class="silk" data-part="R1"><path d="M5.75 6.25h.5M5.75 7.75h.5"/><text x="6" y="5.6">R1</text></g><g class="silk" data-part="R2"><path d="M12.75 3.25h.5M12.75 4.75h.5"/><text x="13" y="2.6">R2</text></g><g class="silk" data-part="C1"><path d="M12.75 9.25h.5M12.75 10.75h.5"/><text x="13" y="12.4">C1</text></g></svg></figure>
+</section>
+
+<section class="film" id="video">
+  <video controls preload="none" poster="images/design.png" width="1920" height="1080"><source src="video/showcase.mp4" type="video/mp4"></video>
+  <p>From an empty project to four inputs on a board, and on to the files for the board maker. 4:25, with captions and no sound.</p>
+</section>
+
+<section class="rows">
+  <article>
+    <div><h2>The router works around you</h2>
+    <p>Lay the tracks you care about, by hand or in code. The autorouter does the rest, with differential pairs, equal lengths, planes and widths for 50 or 90&nbsp;ohm. After an edit it routes only what changed.</p></div>
+    <img src="images/daq.png" alt="The board of a data acquisition instrument beside its 3D view" loading="lazy">
+  </article>
+  <article>
+    <div><h2>Tests are part of the circuit</h2>
+    <p>State what a voltage or current should be, next to the parts that make it so. ngspice simulates with the makers&rsquo; models, and a failed test leads to its line.</p></div>
+    <img src="images/simulate.png" alt="Curves, heat and tests of a blinking light" loading="lazy">
+  </article>
+  <article>
+    <div><h2>KiCad&rsquo;s parts, and KiCad&rsquo;s checks</h2>
+    <p>Search all of KiCad&rsquo;s libraries by what a part does. Import a KiCad project with its board, tracks and net classes, have KiCad check the design from the command line or the window, and export a project to go on with there.</p></div>
+    <img src="images/parts.png" alt="A search for a timer in the libraries, with symbol, footprint and 3D model" loading="lazy">
+  </article>
+</section>
+
+<section class="install" id="install">
+  <h2>Install</h2>
+  <div>
+    <p>With a recent <a href="https://rustup.rs">Rust</a>:</p>
+    <pre><code>git clone https://github.com/Mandarancio/circuitwright
+cd circuitwright
+cargo xtask install
+circuitwright examples/blinker</code></pre>
+    <p>The last line opens a 555 timer that blinks an LED. It works without KiCad. For library parts, the 3D view and Gerbers, install <a href="https://www.kicad.org/download/">KiCad&nbsp;10</a>; for simulation, <a href="https://ngspice.sourceforge.io">ngspice</a>.</p>
+    <p>This is version 0.1. The language may still change, so check a board in KiCad before you have it made.</p>
+  </div>
+</section>
+</main>
+<footer>
+  <p>Free software under the GNU GPL, version 3 or later.</p>
+  <nav><a href="https://github.com/Mandarancio/circuitwright/blob/main/docs/features.md">Features</a><a href="https://github.com/Mandarancio/circuitwright/blob/main/docs/cli.md">Command line</a><a href="https://github.com/Mandarancio/circuitwright/blob/main/docs/assistants.md">AI assistants</a><a href="https://github.com/Mandarancio/circuitwright/issues">Report a problem</a></nav>
+</footer>
+<script src="link.js"></script>
+</body>
+</html>

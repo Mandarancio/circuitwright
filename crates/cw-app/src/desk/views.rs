@@ -159,6 +159,8 @@ pub struct Context<'a> {
     pub follow: bool,
     /// Whether they also zoom.
     pub zoom: bool,
+    /// Whether connections without a track are errors.
+    pub strict: bool,
     /// What the user asked for, done once the frame is drawn.
     pub commands: &'a mut Vec<Command>,
     /// The line of a file being named, when one is.
@@ -284,7 +286,23 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
         }
         View::Assistant => chat::controls(ui, context.assistant),
         View::Parts => shelf::controls(ui, context.shelf),
-        View::Problems | View::Sheet => {}
+        View::Problems => {
+            let hint = "Has KiCad check the design by its electrical and design rules. It needs KiCad 10";
+            let running = workbench.kicad.running();
+            if running.is_some() || workbench.kicad.waiting {
+                ui.spinner();
+                ui.weak(match running {
+                    Some(seconds) => format!("KiCad is checking… {seconds} s"),
+                    None => "KiCad checks once the board is routed".into(),
+                });
+            } else if ui.button("Check with KiCad").on_hover_text(context.keys.hint(ui.ctx(), hint, Command::CheckKicad)).clicked() {
+                context.commands.push(Command::CheckKicad);
+            }
+            if ui.button("Settings").on_hover_text("What counts as an error, and the project's KiCad rules").clicked() {
+                context.commands.push(Command::CheckSettings);
+            }
+        }
+        View::Sheet => {}
     }
 }
 
@@ -594,7 +612,7 @@ pub fn body(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Contex
             None => empty(ui, rect, "No KiCad project", "Open a .kicad_pro to edit its sheet"),
         },
         View::Files => padded(ui, |ui| files(ui, context)),
-        View::Problems => padded(ui, |ui| problems(ui, context.workbench)),
+        View::Problems => padded(ui, |ui| problems(ui, context.workbench, context.strict)),
         View::Assistant => {
             chat::show(ui, context.assistant, context.workbench, context.highlighter);
         }
@@ -990,9 +1008,70 @@ fn suggested(ui: &mut Ui, workbench: &mut Workbench) {
     }
 }
 
-fn problems(ui: &mut Ui, workbench: &mut Workbench) {
+/// How KiCad's own checks went, in a line that is in view at once.
+fn kicads_word(ui: &mut Ui, workbench: &Workbench) {
+    if workbench.kicad.running().is_some() || workbench.kicad.waiting {
+        return;
+    }
+    let Some(told) = workbench.kicad.told() else {
+        ui.weak("KiCad has not checked this yet");
+        return;
+    };
+    let colour = match workbench.kicad.counts() {
+        Some((0, 0)) => theme::GOOD,
+        Some((0, _)) => theme::WARN,
+        _ => theme::BAD,
+    };
+    if workbench.kicad.current(&workbench.sources) {
+        ui.colored_label(colour, told);
+    } else {
+        ui.weak(format!("{told}. The code has changed since: check again"));
+    }
+}
+
+/// What KiCad's own checks find, once they are asked for. Returns where to go.
+fn kicads(ui: &mut Ui, workbench: &Workbench) -> Option<cw_lang::Span> {
+    let current = workbench.kicad.current(&workbench.sources);
+    let Ok(report) = workbench.kicad.said.as_ref()? else { return None };
+    if !report.findings.is_empty() {
+        ui.add_space(6.0);
+    }
+    let mut goal = None;
+    for finding in &report.findings {
+        ui.horizontal(|ui| {
+            icons::dot(ui, if finding.severity == cw_lang::Severity::Error { theme::BAD } else { theme::WARN });
+            ui.weak("KiCad");
+            match finding.places.first().filter(|_| current) {
+                Some(place) => {
+                    let (file, line, _) = workbench.place(*place);
+                    ui.monospace(RichText::new(format!("{file}:{line}")).color(theme::FAINT));
+                    if ui.selectable_label(false, finding.told()).clicked() {
+                        goal = Some(*place);
+                    }
+                }
+                None => _ = ui.label(finding.told()),
+            }
+            ui.weak(&finding.kind).on_hover_text(format!(
+                "One of KiCad's rules. If this is meant, add to the line:  # allow: {}", finding.kind
+            ));
+        });
+    }
+    goal
+}
+
+fn problems(ui: &mut Ui, workbench: &mut Workbench, strict: bool) {
+    kicads_word(ui, workbench);
+    ui.add_space(4.0);
+    own_problems(ui, workbench, strict);
+    if let Some(span) = kicads(ui, workbench) {
+        workbench.go_to(span);
+    }
+}
+
+fn own_problems(ui: &mut Ui, workbench: &mut Workbench, strict: bool) {
     suggested(ui, workbench);
-    if workbench.diagnostics.is_empty() && workbench.pcb.violations.is_empty() {
+    let (open, nets) = workbench.without_track();
+    if workbench.diagnostics.is_empty() && workbench.pcb.violations.is_empty() && open == 0 {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
             let icon = Icon::View(View::Tests);
@@ -1029,6 +1108,15 @@ fn problems(ui: &mut Ui, workbench: &mut Workbench) {
             icons::dot(ui, theme::WARN);
             ui.weak("Board");
             ui.label(violation);
+        });
+    }
+    if open > 0 {
+        ui.horizontal(|ui| {
+            icons::dot(ui, if strict { theme::BAD } else { theme::WARN });
+            ui.weak("Board");
+            let what = if open == 1 { "1 connection has no track".into() } else { format!("{open} connections have no track") };
+            let more = if nets.len() > 6 { format!(" and {} more", nets.len() - 6) } else { String::new() };
+            ui.label(format!("{what}: {}{more}", nets[..nets.len().min(6)].join(", ")));
         });
     }
     if let Some(span) = goal {

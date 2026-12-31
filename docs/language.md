@@ -103,7 +103,8 @@ What looks like a mistake is a warning with the name of its rule:
 - `crystal-load`: a crystal without a capacitor to ground on each side
 
 If it is meant, say so on the part's line or above it:
-`U6 = converter   # allow: unconnected  open is on`. Nets are known by names such
+`U6 = converter   # allow: unconnected  open is on`. The rules of KiCad's own checks
+are silenced the same way, by KiCad's names: `# allow: courtyards_overlap`. Nets are known by names such
 as `SDA`; for another, `interface i2c data, clock` says it.
 
 ## Simulation models
@@ -295,6 +296,30 @@ board {
 ```
 
 Elsewhere than `at` that part, the next line that names the net counts.
+
+A net can keep more distance from others, and be in a class of nets. An `area` is a
+part of the board with a name, for a width and for a distance of its own:
+
+```ecl
+board {
+    route HV 0.5mm clearance 0.6mm class HV
+    pair CAN_P, CAN_N 0.25mm gap 0.2mm clearance 0.3mm class CAN
+    area fine 20, 10 to 32, 22 on top clearance 0.12mm
+    route all 0.12mm at fine
+    route all 0.2mm
+    route SENSE 0.3mm class HV off   # for tracks by hand: the router lays none
+}
+```
+
+Of two nets the larger clearance counts, but in an area only that of the area. A
+clearance of a net below that of the `rules` has no effect. The class is what KiCad's
+rules call the nets by; names with spaces go in quotes, as `class "High voltage"`. KiCad
+gets the classes and the areas with `export`.
+
+If the project has KiCad design rules, in `kicad.kicad_dru` beside `main.ecl`, the
+router goes by those on `clearance` and `track_width`, for a net class, a net
+(`A.NetName`) or an area (`A.intersectsArea`). A warning lists the rules that it does not
+understand, which only `check --kicad` tests.
 
 What the copper has to keep to is in `rules`. These are the values without it:
 

@@ -311,11 +311,7 @@ impl Keepout {
 
     /// How far a line is from it; nothing when any of it is within.
     pub fn off(&self, from: [f64; 2], to: [f64; 2]) -> f64 {
-        use crate::geometry::{between_lines, inside, sides};
-        if inside(from, &self.polygon) || inside(to, &self.polygon) {
-            return 0.0;
-        }
-        sides(&self.polygon).map(|side| between_lines((from, to), side)).fold(f64::INFINITY, f64::min)
+        off(&self.polygon, from, to)
     }
 
     /// Whether a track would be in it.
@@ -327,6 +323,38 @@ impl Keepout {
     pub fn bars_via(&self, at: [f64; 2], size: f64) -> bool {
         self.vias && self.off(at, at) < size / 2.0 - 1e-6
     }
+}
+
+/// A part of the board with a name, and what copper has to keep to there.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Area {
+    pub name: String,
+    /// The layers it is on; empty for all.
+    pub layers: Vec<Layer>,
+    pub polygon: Vec<[f64; 2]>,
+    /// The distance between nets for all that reaches into it, in place of
+    /// any other.
+    pub clearance: Option<f64>,
+}
+
+impl Area {
+    pub fn on(&self, layer: Layer) -> bool {
+        self.layers.is_empty() || self.layers.contains(&layer)
+    }
+
+    /// How far a line is from it; nothing when any of it is within.
+    pub fn off(&self, from: [f64; 2], to: [f64; 2]) -> f64 {
+        off(&self.polygon, from, to)
+    }
+}
+
+/// How far a line is from a polygon; nothing when any of it is within.
+pub(crate) fn off(polygon: &[[f64; 2]], from: [f64; 2], to: [f64; 2]) -> f64 {
+    use crate::geometry::{between_lines, inside, sides};
+    if inside(from, polygon) || inside(to, polygon) {
+        return 0.0;
+    }
+    sides(polygon).map(|side| between_lines((from, to), side)).fold(f64::INFINITY, f64::min)
 }
 
 /// A net of the board: a name and the pads/tracks/vias/zones that carry it.
@@ -407,6 +435,13 @@ pub struct Board {
     pub zones: Vec<Zone>,
     /// The areas without copper.
     pub keepouts: Vec<Keepout>,
+    /// The parts of the board with a name; of two that overlap the later one
+    /// counts.
+    pub areas: Vec<Area>,
+    /// The nets that keep a distance of their own from others.
+    pub spacing: Vec<(usize, f64)>,
+    /// The nets that run side by side, and what is between them.
+    pub coupled: Vec<([usize; 2], f64)>,
     /// The references of the parts that are not to be fitted.
     pub unfitted: Vec<String>,
     /// The texts on the silkscreen, but for the parts' references.
@@ -425,6 +460,23 @@ impl Board {
     /// The copper layers from the top.
     pub fn copper(&self) -> Vec<Layer> {
         if self.layers.is_empty() { Layer::stack(2) } else { self.layers.clone() }
+    }
+
+    /// The distance that a net keeps, `usual` for one without its own.
+    pub fn space(&self, net: usize, usual: f64) -> f64 {
+        self.spacing.iter().find(|own| own.0 == net).map_or(usual, |own| own.1)
+    }
+
+    /// The least distance between the copper of two nets, where one of them
+    /// is at `line` on `layer`: the larger one of the two nets, unless it is
+    /// in an area that says otherwise.
+    pub fn clearance(&self, nets: [usize; 2], line: ([f64; 2], [f64; 2]), layer: Layer, usual: f64) -> f64 {
+        if let Some((_, gap)) = self.coupled.iter().find(|(pair, _)| pair.contains(&nets[0]) && pair.contains(&nets[1])) {
+            return *gap;
+        }
+        let here = |area: &&Area| area.clearance.is_some() && area.on(layer) && area.off(line.0, line.1) <= 0.0;
+        let area = self.areas.iter().rev().find(here).and_then(|area| area.clearance);
+        area.unwrap_or_else(|| usual.max(self.space(nets[0], usual)).max(self.space(nets[1], usual)))
     }
 
     /// The name of net `index`; empty when the index is out of range.

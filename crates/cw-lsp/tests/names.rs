@@ -219,6 +219,15 @@ fn stackups_and_areas_without_copper_are_offered() {
 }
 
 #[test]
+fn distances_classes_and_areas_are_offered() {
+    let at = |line: &str| labels(&[("main.ecl", &format!("board {{\n    {line}|\n}}\n"))]);
+    assert!(at("").contains(&"area".to_string()));
+    assert_eq!(at("route HV 0.5mm "), ["at", "class", "clearance", "off"]);
+    assert_eq!(at("pair P, N 0.2mm "), ["class", "clearance", "gap", "off"]);
+    assert!(at("area HV 1, 2 to 9, 9 ").contains(&"clearance".to_string()));
+}
+
+#[test]
 fn nothing_comes_in_comments_strings_and_numbers() {
     let at = |code: &str| labels(&[("main.ecl", code)]);
     assert_eq!(at("R1 = 1k  # a|\n"), [""; 0]);
@@ -281,6 +290,14 @@ fn a_part_is_renamed_on_the_board_and_in_the_tests() {
     let after = renamed(&[("main.ecl", code)], "Power").unwrap();
     assert!(!after[0].contains("D1"), "{}", after[0]);
     assert_eq!(after[0].matches("Power").count(), 5);
+}
+
+/// An area is no part, so what names it stays as it is.
+#[test]
+fn a_rename_leaves_an_area_alone() {
+    let code = "R|1 = 1k\nR1 -- a -- GND\nboard {\n    place R1 at 1, 2\n    area fine 0, 0 to 9, 9\n    route a 0.2mm at fine\n    route a 0.3mm at R1\n}\n";
+    let after = renamed(&[("main.ecl", code)], "R7").unwrap();
+    assert!(after[0].contains("0.2mm at fine") && after[0].contains("0.3mm at R7"), "{}", after[0]);
 }
 
 #[test]

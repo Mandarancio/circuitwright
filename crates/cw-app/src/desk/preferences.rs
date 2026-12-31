@@ -1,19 +1,30 @@
 //! The dialog of the user's settings. What is changed there is in force at
 //! once, and the window writes it.
 
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use cw_build::Carried;
 use eframe::egui::{self, Event, Id, Key, KeyboardShortcut, Modifiers, RichText, Ui, vec2};
 
 use super::{Command, keys, keys::Keys};
 use crate::settings::{Editing, Settings};
+use crate::layout::View;
 use crate::theme;
+use crate::workbench::Workbench;
 
 /// The scales offered, in percent.
 const SCALES: [u32; 7] = [75, 90, 100, 110, 125, 150, 200];
+
+/// The width of the dialog, and of the names in it.
+const WIDTH: f32 = 600.0;
+const NAMES: f32 = 190.0;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum Tab {
     #[default]
     General,
+    Checks,
     Keys,
 }
 
@@ -28,35 +39,65 @@ pub struct Preferences {
     query: String,
     /// Whether the licence of EasyEDA is shown, to be accepted.
     licence: bool,
+    /// What the project has for KiCad, read when it is first shown.
+    carried: Option<Result<Carried, String>>,
+    /// The system's dialog, while it asks for rules to import.
+    picker: Option<Receiver<Option<PathBuf>>>,
+    /// How the import went.
+    imported: Option<Result<String, String>>,
 }
 
 impl Preferences {
+    /// The dialog, with the checks in front.
+    pub fn checks() -> Self {
+        Self { tab: Tab::Checks, ..Self::default() }
+    }
+
     /// Draws the dialog. Returns whether it stays open.
-    pub fn ui(&mut self, ctx: &egui::Context, settings: &mut Settings, keys: &mut Keys) -> bool {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        keys: &mut Keys,
+        workbench: &mut Workbench,
+        commands: &mut Vec<Command>,
+    ) -> bool {
         self.catch(ctx, settings, keys);
+        self.poll(ctx, workbench);
+        let height = (ctx.screen_rect().height() - 170.0).clamp(160.0, 520.0);
         let mut open = true;
         let modal = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
-            ui.set_width(560.0);
+            ui.set_width(WIDTH);
             ui.horizontal(|ui| {
                 ui.heading("Settings");
                 ui.add_space(12.0);
-                for (tab, name) in [(Tab::General, "General"), (Tab::Keys, "Keys")] {
+                for (tab, name) in [(Tab::General, "General"), (Tab::Checks, "Checks"), (Tab::Keys, "Keys")] {
                     if ui.selectable_label(self.tab == tab, name).clicked() {
                         (self.tab, self.catching, self.word) = (tab, None, None);
                     }
                 }
             });
             ui.add_space(10.0);
-            ui.allocate_ui(vec2(560.0, 380.0), |ui| {
-                ui.set_min_height(380.0);
+            // As high for each of them, so that the dialog stays where it is.
+            let down = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(vec2(WIDTH, height), down, |ui| {
+                ui.set_min_size(vec2(WIDTH, height));
+                ui.set_max_height(height);
+                let scroll = |id: &str| egui::ScrollArea::vertical().id_salt(id.to_string()).auto_shrink(false);
                 match self.tab {
-                    Tab::General => self.licence |= general(ui, settings),
+                    Tab::General => {
+                        scroll("general").show(ui, |ui| self.licence |= general(ui, settings));
+                    }
+                    Tab::Checks => {
+                        scroll("checks").show(ui, |ui| open = !self.checks_tab(ui, settings, workbench, commands));
+                    }
                     Tab::Keys => self.keys(ui, settings, keys),
                 }
             });
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                open = !ui.button("Close").clicked();
+            ui.add_space(10.0);
+            let left = egui::Layout::right_to_left(egui::Align::Center);
+            ui.allocate_ui_with_layout(vec2(WIDTH, 24.0), left, |ui| {
+                open &= !ui.button("Close").clicked();
             });
         });
         if self.licence {
@@ -67,7 +108,161 @@ impl Preferences {
             }
             return true;
         }
-        open && !modal.should_close()
+        // Not while the system's dialog is over it.
+        open && (self.picker.is_some() || !modal.should_close())
+    }
+
+    /// What counts as an error, and what the project has for KiCad. Returns
+    /// whether the dialog is to close, for a file that it opens.
+    fn checks_tab(
+        &mut self,
+        ui: &mut Ui,
+        settings: &mut Settings,
+        workbench: &mut Workbench,
+        commands: &mut Vec<Command>,
+    ) -> bool {
+        ui.strong("Strict check");
+        ui.weak("For all your projects");
+        ui.add_space(6.0);
+        ui.checkbox(&mut settings.strict, "Connections without a track are errors");
+        ui.weak("If not, they are only warnings in the list of problems. The command line does not go by this: use  circuitwright-cli check --strict");
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.strong("KiCad's rules");
+        let Some(entry) = workbench.first_file().map(Path::to_path_buf) else {
+            ui.weak("Open a project of code to see its rules.");
+            return false;
+        };
+        let folder = entry.parent().unwrap_or(Path::new(".")).to_path_buf();
+        ui.weak(format!("For this project, {}", cw_build::find::name(&entry)));
+        ui.add_space(6.0);
+        let carried = self.carried.get_or_insert_with(|| Carried::of(&folder)).clone();
+        let mut open = None;
+        match &carried {
+            Err(why) => {
+                ui.colored_label(theme::BAD, why);
+                if ui.button("Open kicad.toml").clicked() {
+                    open = Some(cw_build::carried::SETTINGS);
+                }
+            }
+            Ok(carried) => {
+                let settings = &carried.settings;
+                let severities = settings.board.len() + settings.schematic.len();
+                let excluded = settings.excluded.len();
+                let rows = [
+                    ("Design rules", cw_build::carried::RULES, carried.rules.is_some(), format!("{}", carried.count())),
+                    (
+                        "Severities and exclusions",
+                        cw_build::carried::SETTINGS,
+                        severities + excluded > 0,
+                        format!("{severities} and {excluded}"),
+                    ),
+                ];
+                for (name, file, there, count) in rows {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(26.0);
+                        let named = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.allocate_ui_with_layout(vec2(NAMES, 22.0), named, |ui| {
+                            ui.set_min_width(NAMES);
+                            ui.label(name);
+                        });
+                        if there {
+                            ui.label(count);
+                            if ui.button(format!("Open {file}")).clicked() {
+                                open = Some(file);
+                            }
+                        } else {
+                            ui.weak("None");
+                        }
+                    });
+                }
+            }
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let has = carried.as_ref().is_ok_and(|carried| *carried != Carried::default());
+            let name = if has { "Replace with rules from KiCad…" } else { "Import rules from KiCad…" };
+            let ready = self.picker.is_none() && carried.is_ok();
+            if ui.add_enabled(ready, egui::Button::new(name)).clicked() {
+                self.pick(ui.ctx());
+            }
+            if self.picker.is_some() {
+                ui.spinner();
+            }
+        });
+        match &self.imported {
+            Some(Ok(told)) => _ = ui.colored_label(theme::GOOD, told),
+            Some(Err(why)) => _ = ui.colored_label(theme::BAD, why),
+            None => {}
+        }
+        ui.add_space(4.0);
+        ui.weak(
+            "Choose a .kicad_pro, for its design rules and severities, or a .kicad_dru, for the rules alone. \
+             They are copied into this project; the KiCad project stays as it is. \
+             The exclusions stay as they are here.",
+        );
+        ui.add_space(4.0);
+        ui.weak(
+            "The autorouter goes by the rules on clearance and track width, and a warning lists those \
+             it does not understand. \u{201c}Check with KiCad\u{201d} goes by all of them.",
+        );
+        ui.add_space(8.0);
+        ui.weak("To import a whole KiCad project instead, with its rules, choose File > Import a KiCad project.");
+        if let Some(file) = open {
+            workbench.open_path(folder.join(file));
+            commands.push(Command::Show(View::Editor));
+        }
+        open.is_some()
+    }
+
+    /// Asks for the file to import with the system's own dialog.
+    fn pick(&mut self, ctx: &egui::Context) {
+        let dialog = rfd::FileDialog::new()
+            .set_title("The KiCad project or the rules to import")
+            .add_filter("KiCad projects and design rules", &["kicad_pro", "kicad_dru"]);
+        let (sender, receiver) = channel();
+        (self.picker, self.imported) = (Some(receiver), None);
+        let ctx = ctx.clone();
+        let ask = move || {
+            let _ = sender.send(dialog.pick_file());
+            ctx.request_repaint();
+        };
+        // macOS shows dialogs on the main thread only.
+        if cfg!(target_os = "macos") {
+            ask();
+        } else {
+            std::thread::spawn(ask);
+        }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context, workbench: &mut Workbench) {
+        let Some(picker) = &self.picker else { return };
+        let picked = match picker.try_recv() {
+            Ok(picked) => picked,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => None,
+        };
+        self.picker = None;
+        if let Some(from) = picked {
+            self.import(&from, workbench);
+        }
+    }
+
+    /// Takes the rules in `from` into the project.
+    pub(super) fn import(&mut self, from: &Path, workbench: &mut Workbench) {
+        let Some(folder) = workbench.first_file().and_then(Path::parent).map(Path::to_path_buf) else { return };
+        let done = Carried::import(from, &folder);
+        if done.is_ok() {
+            // What KiCad said was by the rules before.
+            workbench.kicad = Default::default();
+            workbench.check_disk();
+            workbench.refresh();
+        }
+        (self.imported, self.carried) = (Some(done), None);
     }
 
     /// Gives the key that is pressed to the command it is awaited for.
@@ -132,7 +327,7 @@ impl Preferences {
         ui.label(help);
         ui.add_space(4.0);
         let query = self.query.trim().to_lowercase();
-        egui::ScrollArea::vertical().max_height(285.0).auto_shrink(false).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for command in Command::keyed() {
                 let label = command.label();
                 if !label.to_lowercase().contains(&query) {
@@ -178,7 +373,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) -> bool {
     let row = |ui: &mut Ui, name: &str, hint: &str, control: &mut dyn FnMut(&mut Ui)| {
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
-            let width = 190.0;
+            let width = NAMES;
             ui.allocate_ui_with_layout(
                 vec2(width, 22.0),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -190,8 +385,8 @@ fn general(ui: &mut Ui, settings: &mut Settings) -> bool {
             control(ui);
         });
         ui.horizontal(|ui| {
-            ui.add_space(198.0);
-            ui.weak(hint);
+            ui.add_space(NAMES + 8.0);
+            ui.add(egui::Label::new(RichText::new(hint).weak()).wrap());
         });
         ui.add_space(8.0);
     };

@@ -89,7 +89,7 @@ board "quad" {
     place C42 at 59, 26
     place C43 at 73.5, 23
     place C44 at 73.5, 25.5
-    place C45 at 74, 28.5
+    place C45 at 73, 28.5
     place A1 at 97, 12
     place A2 at 97, 21.5
     place A3 at 97, 31

@@ -75,6 +75,12 @@ impl Meanings {
         uses
     }
 
+    /// Every net that a connection makes, with its place, in the order of the
+    /// code.
+    pub fn wires(&self) -> impl Iterator<Item = (&str, Span)> {
+        self.wires.iter().map(|(span, net)| (net.as_str(), *span))
+    }
+
     /// The nets a connection makes at a place between two of its members.
     pub fn wires_at(&self, file: u32, offset: usize) -> impl Iterator<Item = &str> {
         let on = move |span: &Span| span.file == file && span.start <= offset && offset <= span.end;

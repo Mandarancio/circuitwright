@@ -247,7 +247,7 @@ impl Parser {
         loop {
             self.skip_newlines();
             if self.at(&Token::Eof) {
-                return Document { items };
+                return Document { items, kicad_rules: None };
             }
             let before = self.pos;
             if !self.parse_item(&mut items) {
@@ -582,6 +582,7 @@ impl Parser {
                 Some("layers") => parser.parse_layers().map(BoardItem::Layers),
                 Some("plane") => parser.parse_plane().map(BoardItem::Plane),
                 Some("keepout") => parser.parse_keepout().map(BoardItem::Keepout),
+                Some("area") => parser.parse_area().map(BoardItem::Area),
                 Some("pair") => parser.parse_pair().map(BoardItem::Pair),
                 Some("match") => parser.parse_match().map(BoardItem::Match),
                 Some("size" | "format" | "outline") => parser.parse_shape().map(BoardItem::Shape),
@@ -591,7 +592,7 @@ impl Parser {
                 Some("text") => parser.parse_text().map(BoardItem::Text),
                 Some("label") => parser.parse_label().map(BoardItem::Label),
                 _ => {
-                    parser.expected("`place`, `route`, `track`, `via`, `plane`, `keepout`, `pair`, `match`, `text`, `label`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
+                    parser.expected("`place`, `route`, `track`, `via`, `plane`, `keepout`, `area`, `pair`, `match`, `text`, `label`, `size`, `format`, `outline`, `holes`, `layers`, `rules` or `}` in board");
                     None
                 }
             };
@@ -744,6 +745,47 @@ impl Parser {
         Some(Keepout { what, within, layers, span: self.since(start) })
     }
 
+    /// `area HV 40, 0 to 60, 12 on top clearance 0.6mm`
+    fn parse_area(&mut self) -> Option<Area> {
+        let start = self.peek().span()?;
+        self.advance(); // 'area'
+        let name = self.expect_title()?;
+        let within = self.parse_corners()?;
+        let (mut layers, mut clearance) = (Vec::new(), None);
+        if self.eat_word("on") {
+            layers = self.parse_nets()?;
+        }
+        if self.eat_word("clearance") {
+            self.eat(&Token::Eq);
+            clearance = Some(self.expect_number("the distance between nets, as `0.6mm`")?);
+        }
+        Some(Area { name, within, layers, clearance, span: self.since(start) })
+    }
+
+    /// A name, in quotes where it is not a word: KiCad's may have spaces.
+    fn expect_title(&mut self) -> Option<Ident> {
+        if let Token::Str { value, span } = self.peek() {
+            self.advance();
+            return Some(Ident { name: value, span });
+        }
+        self.expect_path()
+    }
+
+    /// `clearance 0.6mm class HV`, both of which may be missing.
+    fn parse_keeps(&mut self) -> Option<(Option<Value>, Option<Ident>)> {
+        let (mut clearance, mut class) = (None, None);
+        loop {
+            if self.eat_word("clearance") {
+                self.eat(&Token::Eq);
+                clearance = Some(self.expect_number("what it keeps from other nets, as `0.3mm`")?);
+            } else if self.eat_word("class") {
+                class = Some(self.expect_title()?);
+            } else {
+                return Some((clearance, class));
+            }
+        }
+    }
+
     /// `pair USB_P, USB_N 0.2mm gap 0.15mm`
     fn parse_pair(&mut self) -> Option<Pair> {
         let start = self.peek().span()?;
@@ -775,7 +817,9 @@ impl Parser {
             }
             false => None,
         };
-        Some(Pair { nets, ohms, width, gap, span: self.since(start) })
+        let (clearance, class) = self.parse_keeps()?;
+        let off = self.eat_word("off");
+        Some(Pair { nets, ohms, width, gap, clearance, class, off, span: self.since(start) })
     }
 
     /// `match CLK, D0, D1 within 0.5mm`
@@ -1080,14 +1124,24 @@ impl Parser {
             Some(value) if value.base == Some(units::BaseUnit::Ohm) => (Some(value), None),
             width => (None, width),
         };
+        let Some((clearance, class)) = self.parse_keeps() else { return false };
         // `route all 0.15mm at U3`
         let mut near = Vec::new();
         if width.is_some() && self.eat_word("at") {
-            let Some(parts) = self.parse_nets() else { return false };
-            near = parts;
+            loop {
+                let Some(place) = self.expect_title() else { return false };
+                near.push(place);
+                if !self.eat(&Token::Comma) {
+                    break;
+                }
+                self.skip_newlines();
+            }
         }
+        // `route SDA off`, or at the end of what holds for it all the same.
+        let off = off || near.is_empty() && self.eat_word("off");
         let entry = |net: Ident| RouteEntry {
-            span: net.span, net, width: width.clone(), ohms: ohms.clone(), off, near: near.clone() };
+            span: net.span, net, width: width.clone(), ohms: ohms.clone(),
+            clearance: clearance.clone(), class: class.clone(), off, near: near.clone() };
         entries.extend(nets.into_iter().map(entry));
         true
     }

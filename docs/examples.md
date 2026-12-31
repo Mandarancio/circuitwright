@@ -1,0 +1,17 @@
+# Examples
+
+[`examples/blinker`](../examples/blinker) is a 555 timer that blinks an LED, with a
+simulation. It works without KiCad.
+
+[`examples/sensor`](../examples/sensor) shows a design split over several files.
+
+[`examples/daq`](../examples/daq) is a whole instrument: an RP2354A on USB-C with a
+PMOD connector, and two inputs and two outputs of ±10 V at 16 bits behind an
+isolation barrier. It needs KiCad's libraries, and routing its 90 parts takes
+some seconds the first time. It is an example, and has not been built.
+
+[`examples/quad`](../examples/quad) is the same with four inputs, the board of the
+video. The input is laid out once, in `lib/frontend.ecl`, and placed four times,
+and the USB pairs are 90 ohm on a maker's stackup. It has not been built either.
+
+![The board of the daq example, and its 3D view](images/daq.png)

@@ -47,9 +47,15 @@ pub fn export_kicad(cwd: &Path, project: Option<&Path>, out: Option<&Path>, forc
         Some(out) => cwd.join(out),
         None => entry.parent().unwrap_or(cwd).join(cw_build::kicad::FOLDER),
     };
-    let files = cw_build::kicad::write(lowered, &dir, &find::name(&entry), force)
+    let carried = carried(&entry)?;
+    let files = cw_build::kicad::write(lowered, &dir, &find::name(&entry), &carried, force)
         .map_err(|error| CliError::new("export_failed", error))?;
     Ok(json!({ "entry": entry, "project": files.first(), "files": files, "problems": problems(&design) }))
+}
+
+/// What the project has for KiCad alone.
+fn carried(entry: &Path) -> Result<cw_build::Carried, CliError> {
+    cw_build::Carried::of(entry.parent().unwrap_or(Path::new("."))).map_err(|error| CliError::new("bad_settings", error))
 }
 
 /// The file the project `--project` names begins with: the file itself, or
@@ -110,11 +116,50 @@ pub fn told(design: &Design, problems: &[cw_lang::Diagnostic]) -> Vec<Value> {
     problems.iter().map(problem).collect()
 }
 
+/// What a check is to look at besides the code and our own rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Checks {
+    /// KiCad's electrical and design rules.
+    pub kicad: bool,
+    /// Whether a connection without a track is an error.
+    pub strict: bool,
+}
+
+/// What KiCad's checks find, with the places in the code, and how many of
+/// it are errors. What has no track is counted by our own check.
+fn kicads(entry: &Path, design: &Design, lowered: &Lowered) -> Result<(Value, usize), CliError> {
+    let texts: Vec<&str> = design.files.texts.iter().map(String::as_str).collect();
+    let report = cw_build::checks::run(lowered, &texts, &find::name(entry), &carried(entry)?)
+        .map_err(|error| CliError::new("kicad_failed", error))?;
+    let missing = |finding: &&cw_build::checks::Finding| finding.kind == cw_build::checks::UNCONNECTED;
+    let errors = report.findings.iter().filter(|finding| finding.severity == Severity::Error && !missing(finding));
+    let errors = errors.count();
+    let findings = report.findings.iter().map(|finding| {
+        let places = finding.places.iter().map(|span| {
+            let (file, line, column) = design.place(*span);
+            json!({ "file": file, "line": line, "column": column })
+        });
+        json!({
+            "check": finding.check.word(),
+            "rule": finding.kind,
+            "severity": if finding.severity == Severity::Error { "error" } else { "warning" },
+            "message": finding.message,
+            "items": finding.items,
+            "about": finding.about,
+            "places": places.collect::<Vec<_>>(),
+            "at_mm": finding.at,
+        })
+    });
+    let findings: Vec<Value> = findings.collect();
+    Ok((json!({ "errors": errors, "excluded": report.excluded, "open_pins": report.open_pins, "findings": findings }), errors))
+}
+
 /// `circuitwright-cli check`: whether the code is sound and its board can be made.
-pub fn check(cwd: &Path, project: Option<&Path>) -> Result<Value, CliError> {
+pub fn check(cwd: &Path, project: Option<&Path>, checks: Checks) -> Result<Value, CliError> {
     let (entry, design) = open(cwd, project)?;
     let lowered = sound(&entry, &design)?;
     let mut document = json!({ "entry": entry, "problems": problems(&design), "board": null });
+    let mut wrong: Vec<(&str, String)> = Vec::new();
     if let Some(board) = &lowered.board {
         let violations = cw_build::violations(board);
         let broken = violations.len();
@@ -144,11 +189,22 @@ pub fn check(cwd: &Path, project: Option<&Path>) -> Result<Value, CliError> {
             "outline_in_code": board.outline.len() >= 3,
         });
         if broken > 0 {
-            let message = format!("the board breaks {broken} design rules");
-            return Err(CliError::new("design_rules", message).with(document));
+            wrong.push(("design_rules", format!("the board breaks {broken} design rules")));
+        }
+        if checks.strict && unrouted > 0 {
+            wrong.push(("unrouted", format!("{unrouted} connections have no track")));
         }
     }
-    Ok(document)
+    if checks.kicad {
+        let (found, errors) = kicads(&entry, &design, lowered)?;
+        document["kicad"] = found;
+        if errors > 0 {
+            wrong.push(("kicad_rules", format!("KiCad finds {errors} errors")));
+        }
+    }
+    let Some((code, _)) = wrong.first() else { return Ok(document) };
+    let message = wrong.iter().map(|wrong| wrong.1.as_str()).collect::<Vec<_>>().join(", and ");
+    Err(CliError::new(code, message).with(document))
 }
 
 /// The project simulated, by the application's settings.

@@ -18,7 +18,6 @@ type Point = [f64; 2];
 /// Whether copper is clear of what is on the board.
 pub(super) struct Room<'a> {
     pub board: &'a Board,
-    pub clearance: f64,
 }
 
 impl Room<'_> {
@@ -172,15 +171,15 @@ fn lengthen(
             return;
         }
         let space = rules.clearance.max(2.0 * run.width);
-        let room = Room { board, clearance: rules.clearance };
-        let least = |other: usize| match partner {
-            Some((partner, gap)) if other == partner => gap,
-            _ => room.clearance,
-        };
+        let room = Room { board };
         let clear = |points: &[Point]| {
             in_extent(before, bounds, points, run.width / 2.0)
                 && points.windows(2).all(|two| {
                     let line = (two[0], two[1]);
+                    let least = |other: usize| match partner {
+                        Some((partner, gap)) if other == partner => gap,
+                        _ => board.clearance([net, other], line, run.layer, rules.clearance),
+                    };
                     room.clear(line, run.width, run.layer, &least, &|t| *t == run, &|_| false)
                 })
         };
@@ -247,7 +246,7 @@ fn lengthen_link(
         else {
             continue;
         };
-        let room = Room { board, clearance: rules.clearance };
+        let room = Room { board };
         let clear = |points: &[Point]| {
             in_extent(before, bounds, points, width / 2.0)
                 && points.windows(2).all(|two| {
@@ -261,7 +260,8 @@ fn lengthen_link(
                             || (j + 1 == i || j == i + 1)
                                 && between_lines(line, (w[0].0, w[1].0)) >= width
                     });
-                    let least = |_| rules.clearance;
+                    let of = |net: usize, other: usize| board.clearance([net, other], line, layer, rules.clearance);
+                    let least = |other| of(pair.nets[0], other).max(of(pair.nets[1], other));
                     others && room.clear(line, width, layer, &least, &|t| own(t.net), &|_| false)
                 })
         };

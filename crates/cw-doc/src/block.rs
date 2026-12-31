@@ -385,6 +385,13 @@ impl Unfold<'_, '_> {
                     layers: area.layers.iter().filter_map(|layer| layer_of(&Some(layer.clone()))).collect(),
                     span,
                 }),
+                BoardItem::Area(area) => BoardItem::Area(ast::Area {
+                    name: within_use(&area.name, &self.circuit.path(scope)),
+                    within: whole(&area.within).iter().map(&point).collect(),
+                    layers: area.layers.iter().filter_map(|layer| layer_of(&Some(layer.clone()))).collect(),
+                    clearance: area.clearance.clone(),
+                    span,
+                }),
                 BoardItem::Holes(holes) if holes.at.is_some() => {
                     BoardItem::Holes(ast::Holes { at: holes.at.as_ref().map(&point), span, ..holes.clone() })
                 }
@@ -419,7 +426,16 @@ impl Unfold<'_, '_> {
                             "all" => Some(Ident { name: path.clone(), span: entry.net.span }),
                             _ => self.name(&entry.net, scope),
                         };
-                        let near = self.names(&entry.near, scope).unwrap_or_default();
+                        let own = |name: &Ident| {
+                            layout(definition).any(|item| matches!(item, BoardItem::Area(area) if area.name.name == name.name))
+                        };
+                        let mut near = Vec::new();
+                        for place in &entry.near {
+                            match own(place) {
+                                true => near.push(within_use(place, &path)),
+                                false => near.extend(self.name(place, scope)),
+                            }
+                        }
                         if let Some(net) = net.filter(|_| near.len() == entry.near.len()) {
                             entries.push(ast::RouteEntry { net, near, ..entry.clone() });
                         }
@@ -441,6 +457,11 @@ impl Unfold<'_, '_> {
         }
     }
 }
+/// What an area of a circuit is called on the board.
+fn within_use(name: &Ident, path: &str) -> Ident {
+    Ident { name: format!("{path}.{}", name.name), span: name.span }
+}
+
 /// All corners of a region: turned, a rectangle is no longer told by two.
 fn whole(corners: &[[Value; 2]]) -> Vec<[Value; 2]> {
     match corners {

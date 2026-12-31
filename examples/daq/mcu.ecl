@@ -3,7 +3,7 @@
 
 import pmod_host from "lib/parts.ecl"
 
-U3 = "MCU_RaspberryPi:RP2354A"
+U3 = "MCU_RaspberryPi:RP2354A"   # allow: power_pin_not_driven  VREG_AVDD is fed through R5
 
 v3 -- (U3.IOVDD, U3.QSPI_IOVDD, U3.USB_OTP_VDD, U3.ADC_AVDD, U3.VREG_VIN)
 (U3.GND, U3.VREG_PGND) -- GND

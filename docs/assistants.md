@@ -51,7 +51,8 @@ Each answers with the JSON of the [command](cli.md) that does the same.
   could do it that way: its own permissions are what prevents that.
 - `build` and `import_part` replace files of the same name. `export_kicad` leaves
   alone what was changed in KiCad, and `import_kicad` only makes a new folder. `check` keeps the
-  board's tracks in the project's `.elec`.
+  board's tracks in the project's `.elec`. With `strict` it fails on connections without a
+  track, and with `kicad` KiCad 10 checks the design as well.
 - Only the last row goes to the network. `search_online` sends the words of the
   search; `fetch_part` works only after you have accepted EasyEDA's licence in
   the settings.

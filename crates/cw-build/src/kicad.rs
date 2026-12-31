@@ -19,6 +19,7 @@ use cw_kicad::sexpr::{self, Number, Sexp};
 use cw_pcb::{Board, Footprint, Layer, Net};
 use serde_json::{Value, json};
 
+use crate::Carried;
 use crate::export::{self, FLAG, property};
 use crate::import::library::{of_library, placed};
 use crate::import::{lists, number, string};
@@ -31,9 +32,10 @@ const WRITTEN: &str = ".circuitwright";
 
 /// Writes the KiCad project `name` to `dir` and returns its files, the
 /// `.kicad_pro` first. One that was changed in KiCad since it was written is
-/// left alone, unless `force` says otherwise.
-pub fn write(lowered: &Lowered, dir: &Path, name: &str, force: bool) -> Result<Vec<PathBuf>, String> {
-    let files = project(lowered, name)?;
+/// left alone, unless `force` says otherwise. `carried` is what the project of
+/// code has for KiCad alone.
+pub fn write(lowered: &Lowered, dir: &Path, name: &str, carried: &Carried, force: bool) -> Result<Vec<PathBuf>, String> {
+    let files = project(lowered, name, carried)?;
     if !force {
         untouched(dir, name)?;
     }
@@ -90,7 +92,7 @@ enum Content {
 }
 
 /// The files of the project, by their places in it.
-fn project(lowered: &Lowered, name: &str) -> Result<Vec<(String, Content)>, String> {
+fn project(lowered: &Lowered, name: &str, carried: &Carried) -> Result<Vec<(String, Content)>, String> {
     let mut sheet = export::sheet(lowered, name);
     fed(&mut sheet);
     let netlist = cw_netlist::resolve(&sheet.document, &sheet.lib_symbols);
@@ -109,12 +111,15 @@ fn project(lowered: &Lowered, name: &str) -> Result<Vec<(String, Content)>, Stri
         let text = own.board(&board, &sheet);
         (board, text)
     });
-    let settings = settings(name, &sheet, board.as_ref().map(|board| &board.0), lowered);
+    let mut settings = settings(name, &sheet, board.as_ref().map(|board| &board.0), lowered);
+    carried.settle(&mut settings);
     let mut files = vec![
-        (format!("{name}.kicad_pro"), Content::Text(settings)),
+        (format!("{name}.kicad_pro"), Content::Text(settings.to_string())),
         (format!("{name}.kicad_sch"), Content::Text(schematic)),
     ];
     files.extend(board.map(|(_, text)| (format!("{name}.kicad_pcb"), Content::Text(text))));
+    let rules = design_rules(lowered.board.as_ref(), carried.rules.as_deref());
+    files.extend(rules.map(|rules| (format!("{name}.kicad_dru"), Content::Text(rules))));
     files.extend(own.files());
     Ok(files)
 }
@@ -628,22 +633,89 @@ fn agree(drawn: &[Sexp], part: &Footprint) -> bool {
     })
 }
 
+/// What a class of nets asks for, as far as something does.
+#[derive(Default)]
+struct Class {
+    width: Option<f64>,
+    clearance: Option<f64>,
+    pair: Option<[f64; 2]>,
+    nets: Vec<usize>,
+}
+
+impl Class {
+    /// Takes in what another net of it asks for, unless the two differ.
+    fn take(&mut self, asks: &Class) -> bool {
+        fn agree<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+            a.is_none() || b.is_none() || a == b
+        }
+        let alike = agree(&self.width, &asks.width)
+            && agree(&self.pair, &asks.pair)
+            && (self.nets.is_empty() || self.clearance == asks.clearance);
+        if alike {
+            self.width = self.width.or(asks.width);
+            self.pair = self.pair.or(asks.pair);
+            self.clearance = asks.clearance;
+        }
+        alike
+    }
+}
+
+/// The design rules in KiCad's own language: those that the project brings
+/// along, after those for the areas of the code. The later one counts.
+fn design_rules(board: Option<&Board>, carried: Option<&str>) -> Option<String> {
+    let said = carried.unwrap_or_default();
+    let areas = board.into_iter().flat_map(|board| &board.areas);
+    let rules: String = areas
+        .filter_map(|area| Some((area.name.replace(['"', '\'', '\\'], "_"), area.clearance?)))
+        .filter(|(name, _)| !said.contains(&format!("\"area {name}\"")))
+        .map(|(name, least)| {
+            // Without the first test a plane that reaches into it keeps the
+            // distance everywhere.
+            let on = format!("A.Type != 'Zone' && A.intersectsArea('{name}')");
+            let least = crate::edit::number(least);
+            format!("(rule \"area {name}\"\n    (condition \"{on}\")\n    (constraint clearance (min {least}mm)))\n")
+        })
+        .collect();
+    if rules.is_empty() {
+        return carried.map(str::to_string);
+    }
+    // The version has to come first.
+    let version = said.find("(version").and_then(|at| Some(at + said[at..].find(')')? + 1));
+    let (head, rest) = said.split_at(version.unwrap_or(0));
+    let head = if head.is_empty() { "(version 1)" } else { head };
+    Some(format!("{head}\n{rules}{}", rest.trim_start_matches('\n')))
+}
+
+/// The name that KiCad gives the net of each pin.
+pub(crate) fn net_names(lowered: &Lowered, name: &str) -> HashMap<(String, String), String> {
+    let mut sheet = export::sheet(lowered, name);
+    fed(&mut sheet);
+    let netlist = cw_netlist::resolve(&sheet.document, &sheet.lib_symbols);
+    kicad_nets(&sheet, &netlist)
+}
+
 /// The `.kicad_pro`: the root sheet, and the design rules by classes of nets.
-fn settings(name: &str, sheet: &SchematicFile, board: Option<&Board>, lowered: &Lowered) -> String {
-    let plan = &lowered.routing.asked;
+fn settings(name: &str, sheet: &SchematicFile, board: Option<&Board>, lowered: &Lowered) -> Value {
+    let routing = &lowered.routing;
+    let plan = &routing.asked;
     let rules = &plan.rules;
     let round = |v: f64| (v * 1e4).round() / 1e4;
+    let named = |net: usize| {
+        routing.classes.iter().find(|class| class.0 == net && class.1 != "Default").map(|class| class.1.as_str())
+    };
+    let own = |net: usize| routing.spacing.iter().find(|own| own.0 == net).map(|own| round(own.1));
     // The width of most routes is that of the default class.
     let mut widths: BTreeMap<i64, usize> = BTreeMap::new();
-    for order in &plan.orders {
+    for order in plan.orders.iter().filter(|order| named(order.net).is_none()) {
         *widths.entry((order.width * 1e4).round() as i64).or_default() += 1;
     }
-    let usual = widths.iter().max_by_key(|width| width.1).map_or(0.2, |width| *width.0 as f64 / 1e4);
-    let class = |name: &str, width: f64, pair: [f64; 2], priority: i64| {
+    let least = if routing.width > 0.0 { routing.width } else { 0.2 };
+    let usual = widths.iter().max_by_key(|width| width.1).map_or(least, |width| *width.0 as f64 / 1e4);
+    let class = |name: &str, width: f64, clearance: f64, pair: [f64; 2], priority: i64| {
         json!({
             "name": name,
             "priority": priority,
-            "clearance": round(rules.clearance),
+            "clearance": round(clearance),
             "track_width": round(width),
             "via_diameter": round(rules.via_size),
             "via_drill": round(rules.via_drill),
@@ -659,21 +731,46 @@ fn settings(name: &str, sheet: &SchematicFile, board: Option<&Board>, lowered: &
             "schematic_color": "rgba(0, 0, 0, 0.000)",
         })
     };
-    let mut classes = vec![class("Default", usual, [usual, 0.25], 2_147_483_647)];
+    let mut classes = vec![class("Default", usual, rules.clearance, [usual, 0.25], 2_147_483_647)];
     let mut patterns: Vec<Value> = Vec::new();
     let net = |index: usize| board.map(|board| board.net_name(index)).unwrap_or_default().to_string();
-    let mut others: BTreeMap<String, (f64, [f64; 2], Vec<usize>)> = BTreeMap::new();
-    for order in plan.orders.iter().filter(|order| round(order.width) != round(usual)) {
-        let name = format!("{} mm", crate::edit::number(round(order.width)));
-        others.entry(name).or_insert((order.width, [order.width, 0.25], Vec::new())).2.push(order.net);
+    let size = crate::edit::number;
+    let mut others: BTreeMap<String, Class> = BTreeMap::new();
+    let mut put = |net: usize, usual: String, asks: Class| {
+        let name = named(net).map_or(usual, str::to_string);
+        let there = others.entry(name.clone()).or_default();
+        if there.take(&asks) {
+            return there.nets.push(net);
+        }
+        // The nets of one class that are not alike get another.
+        let own = [asks.width.map(|width| format!("{} mm", size(width))), asks.clearance.map(|least| format!("{} mm apart", size(least)))];
+        let name = format!("{name}, {}", own.into_iter().flatten().collect::<Vec<_>>().join(", "));
+        let there = others.entry(name).or_default();
+        there.take(&asks);
+        there.nets.push(net);
+    };
+    for order in &plan.orders {
+        let (width, clearance) = (round(order.width), own(order.net));
+        if width == round(usual) && clearance.is_none() && named(order.net).is_none() {
+            continue;
+        }
+        let apart = clearance.map(|least| format!(", {} mm apart", size(least))).unwrap_or_default();
+        put(order.net, format!("{} mm{apart}", size(width)), Class { width: Some(width), clearance, ..Class::default() });
     }
     for pair in &plan.pairs {
-        let name = format!("Pair {} mm, {} mm apart", crate::edit::number(round(pair.width)), crate::edit::number(round(pair.gap)));
-        others.entry(name).or_insert((pair.width, [pair.width, pair.gap], Vec::new())).2.extend(pair.nets);
+        let (width, gap) = (round(pair.width), round(pair.gap));
+        for net in pair.nets {
+            let clearance = own(net);
+            let name = format!("Pair {} mm, {} mm apart", size(width), size(gap));
+            let name = name + &clearance.map(|least| format!(", {} mm from others", size(least))).unwrap_or_default();
+            put(net, name, Class { pair: Some([width, gap]), clearance, ..Class::default() });
+        }
     }
-    for (priority, (name, (width, pair, nets))) in others.into_iter().enumerate() {
-        patterns.extend(nets.iter().map(|index| json!({ "netclass": name, "pattern": net(*index) })));
-        classes.push(class(&name, width, pair, priority as i64));
+    for (priority, (name, asks)) in others.into_iter().enumerate() {
+        patterns.extend(asks.nets.iter().map(|index| json!({ "netclass": name, "pattern": net(*index) })));
+        let width = asks.width.or(asks.pair.map(|pair| pair[0])).unwrap_or(usual);
+        let clearance = asks.clearance.unwrap_or(rules.clearance);
+        classes.push(class(&name, width, clearance, asks.pair.unwrap_or([width, 0.25]), priority as i64));
     }
     let least = |all: Vec<f64>, usual: f64| round(all.into_iter().fold(usual, f64::min));
     let vias = || board.into_iter().flat_map(|board| &board.vias);
@@ -701,5 +798,4 @@ fn settings(name: &str, sheet: &SchematicFile, board: Option<&Board>, lowered: &
         "schematic": { "legacy_lib_dir": "", "legacy_lib_list": [] },
         "text_variables": {},
     })
-    .to_string()
 }

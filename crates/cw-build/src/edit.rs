@@ -808,6 +808,7 @@ fn span_of(item: &BoardItem) -> Span {
         BoardItem::Layers(item) => item.span,
         BoardItem::Plane(item) => item.span,
         BoardItem::Keepout(item) => item.span,
+        BoardItem::Area(item) => item.span,
         BoardItem::Pair(item) => item.span,
         BoardItem::Match(item) => item.span,
         BoardItem::Shape(item) => item.span,

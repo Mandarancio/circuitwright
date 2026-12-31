@@ -4,6 +4,8 @@
 //! The application and the command line both do it by this crate, so that
 //! they cannot come to different answers. Nothing here draws or prints.
 
+pub mod carried;
+pub mod checks;
 pub mod datasheet;
 pub mod edit;
 pub mod reuse;
@@ -19,6 +21,7 @@ pub mod settings;
 pub mod shape;
 pub mod sim;
 
+pub use carried::Carried;
 pub use settings::Settings;
 
 use std::path::{Path, PathBuf};

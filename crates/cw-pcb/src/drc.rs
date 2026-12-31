@@ -17,6 +17,9 @@ pub enum Violation {
     TrackTooThin { index: usize, width: f64, minimum: f64 },
     /// A track or a via is where there is to be none.
     KeptOut { what: String },
+    /// Copper is nearer to another net than one of the two, or an area, asks
+    /// for.
+    TooNear { what: String, other: String, gap: f64, least: f64 },
     /// A pad is smaller than the board's minimum pad size.
     PadTooSmall { reference: String, number: String, width: f64, height: f64, minimum: f64 },
 }
@@ -32,6 +35,9 @@ impl std::fmt::Display for Violation {
                 write!(f, "track {index} is {width} mm wide, minimum is {minimum} mm")
             }
             Violation::KeptOut { what } => write!(f, "{what} is in an area to be kept free of it (`keepout`)"),
+            Violation::TooNear { what, other, gap, least } => {
+                write!(f, "{what} is {gap:.3} mm from {other}: it has to keep {least} mm")
+            }
             Violation::PadTooSmall { reference, number, width, height, minimum } => write!(
                 f,
                 "pad {reference}.{number} is {width}x{height} mm, minimum is {minimum} mm"
@@ -61,7 +67,51 @@ pub fn run_drc(board: &Board, min_track_width: f64, min_pad: f64) -> Vec<DrcChec
         track_width_check(board, min_track_width),
         pad_size_check(board, min_pad),
         keepout_check(board),
+        spacing_check(board),
     ]
+}
+
+/// Tracks and vias too near to others, where a net or an area asks for a
+/// distance of its own.
+fn spacing_check(board: &Board) -> DrcCheck {
+    let mut violations = Vec::new();
+    let own = |net: usize| board.spacing.iter().any(|own| own.0 == net);
+    let areas = board.areas.iter().any(|area| area.clearance.is_some());
+    let layers = board.copper();
+    let tracks = board.segments.iter().map(|t| ((t.start, t.end), t.width, vec![t.layer], t.net));
+    let through = |via: &Via| layers.iter().copied().filter(|layer| via.on(*layer)).collect::<Vec<Layer>>();
+    let vias = board.vias.iter().map(|v| ((v.at, v.at), v.size, through(v), v.net));
+    let copper: Vec<_> = tracks.chain(vias).filter(|_| areas || !board.spacing.is_empty()).collect();
+    let mut tell = |net: usize, line: ([f64; 2], [f64; 2]), other: usize, at: String, gap: f64, on: &mut dyn Iterator<Item = Layer>| {
+        // Copper that is on no layer together may cross.
+        let Some(least) = on.map(|layer| board.clearance([net, other], line, layer, 0.0)).reduce(f64::max) else {
+            return;
+        };
+        // As much as KiCad overlooks, too.
+        if gap < least - 1e-3 {
+            let what = format!("the copper of {} at ({:.2}, {:.2})", board.net_name(net), line.0[0], line.0[1]);
+            violations.push(Violation::TooNear { what, other: at, gap: gap.max(0.0), least });
+        }
+    };
+    for (i, (line, width, layers, net)) in copper.iter().enumerate() {
+        for (other, other_width, other_layers, other_net) in &copper[i + 1..] {
+            if net == other_net || !(areas || own(*net) || own(*other_net)) {
+                continue;
+            }
+            let mut on = layers.iter().copied().filter(|layer| other_layers.contains(layer));
+            let gap = between_lines(*line, *other) - (width + other_width) / 2.0;
+            tell(*net, *line, *other_net, format!("that of {}", board.net_name(*other_net)), gap, &mut on);
+        }
+        for (footprint, pad) in board.pads() {
+            if *net == pad.net || !(areas || own(*net) || own(pad.net)) {
+                continue;
+            }
+            let mut on = layers.iter().copied().filter(|layer| pad_on(pad, *layer));
+            let gap = line_to_copper(line.0, line.1, pad, footprint.pad_centre(pad)) - width / 2.0;
+            tell(*net, *line, pad.net, format!("pad {} of {}", pad.number, footprint.reference), gap, &mut on);
+        }
+    }
+    DrcCheck { name: "Clearance", violations }
 }
 
 /// Tracks and vias in areas that are to be free of them.
@@ -89,7 +139,8 @@ fn keepout_check(board: &Board) -> DrcCheck {
 fn nets_check(board: &Board) -> DrcCheck {
     let mut violations = Vec::new();
     // Board-space pad rectangles: (reference, number, net, centre, half-size).
-    let pads: Vec<(String, String, usize, [f64; 2], [f64; 2])> = board
+    type Rectangle = (String, String, usize, [f64; 2], [f64; 2]);
+    let pads: Vec<Rectangle> = board
         .footprints
         .iter()
         .flat_map(|f| {
@@ -251,15 +302,21 @@ pub enum Obstacle {
 
 /// What is nearest to a track of `net` from `from` to `to` on `layers`, of
 /// all that is not of that net, and how far away. A via is a track without
-/// length.
+/// length. Nearest is what most falls short of the distance that is to be
+/// kept, `usual` where nothing says otherwise, which comes last.
 pub fn nearest(
     board: &Board,
     net: usize,
     (from, to): ([f64; 2], [f64; 2]),
     width: f64,
     layers: &[Layer],
-) -> Option<(Obstacle, f64)> {
+    usual: f64,
+) -> Option<(Obstacle, f64, f64)> {
     let on = |has: &dyn Fn(Layer) -> bool| layers.iter().any(|layer| has(*layer));
+    let least = |other: usize, has: &dyn Fn(Layer) -> bool| {
+        let shared = layers.iter().filter(|layer| has(**layer));
+        shared.map(|layer| board.clearance([net, other], (from, to), *layer, usual)).fold(0.0, f64::max)
+    };
     let gap = |line: ([f64; 2], [f64; 2]), other: f64| {
         between_lines((from, to), line) - (width + other) / 2.0
     };
@@ -267,18 +324,22 @@ pub fn nearest(
     let pads = pads.map(|(footprint, pad)| {
         let (reference, number) = (footprint.reference.clone(), pad.number.clone());
         let off = line_to_copper(from, to, pad, footprint.pad_centre(pad)) - width / 2.0;
-        (Obstacle::Pad { reference, number }, off)
+        (Obstacle::Pad { reference, number }, off, least(pad.net, &|layer| pad_on(pad, layer)))
     });
     let tracks = board.segments.iter().filter(|other| other.net != net && on(&|layer| other.layer == layer));
-    let tracks = tracks.map(|other| (Obstacle::Net(other.net), gap((other.start, other.end), other.width)));
+    let tracks = tracks.map(|other| {
+        (Obstacle::Net(other.net), gap((other.start, other.end), other.width), least(other.net, &|layer| other.layer == layer))
+    });
     let vias = board.vias.iter().filter(|via| via.net != net && on(&|layer| via.on(layer)));
-    let vias = vias.map(|via| (Obstacle::Net(via.net), gap((via.at, via.at), via.size)));
+    let vias = vias.map(|via| {
+        (Obstacle::Net(via.net), gap((via.at, via.at), via.size), least(via.net, &|layer| via.on(layer)))
+    });
     let edge = (board.outline.len() >= 3).then(|| {
         let outside = !inside(from, &board.outline) || !inside(to, &board.outline);
         let off = sides(&board.outline).map(|side| gap(side, 0.0)).fold(f64::INFINITY, f64::min);
-        (Obstacle::Edge, if outside { -1.0 } else { off })
+        (Obstacle::Edge, if outside { -1.0 } else { off }, crate::EDGE)
     });
-    pads.chain(tracks).chain(vias).chain(edge).min_by(|a, b| a.1.total_cmp(&b.1))
+    pads.chain(tracks).chain(vias).chain(edge).min_by(|a, b| (a.1 - a.2).total_cmp(&(b.1 - b.2)))
 }
 
 /// The least distance between copper of different nets where a track, a via

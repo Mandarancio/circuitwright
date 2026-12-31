@@ -24,6 +24,7 @@ pub mod sim;
 pub mod suggest;
 pub mod tools;
 pub mod key;
+pub mod kicad_checks;
 pub mod keymap;
 pub use cw_build::settings;
 pub mod parts;

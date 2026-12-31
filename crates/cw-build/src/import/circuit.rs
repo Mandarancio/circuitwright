@@ -260,6 +260,21 @@ impl Circuit {
         Ok(circuit)
     }
 
+    /// The name here of a net that a label names in KiCad, on whatever sheet.
+    pub fn net_called(&self, label: &str) -> Option<&str> {
+        let mut nets = self.nets.iter().filter(|net| net.full == label || net.full.ends_with(&format!("/{label}")));
+        let net = nets.next()?;
+        nets.next().is_none().then_some(net.name.as_deref()).flatten()
+    }
+
+    /// The nets of a class are told by their names, so each gets one.
+    pub fn name_classes(&mut self, classes: &[super::rules::Class], board: &cw_pcb::Board) {
+        let nets = self.on_board(board);
+        for net in classes.iter().flat_map(|class| &class.nets).filter_map(|net| nets.get(net)) {
+            self.name_net(*net);
+        }
+    }
+
     /// Gives names to the nets that have one in KiCad, or have to have one.
     fn name_nets(&mut self, symbols: &Symbols) {
         let mut all: Vec<usize> = (0..self.nets.len()).collect();

@@ -68,7 +68,7 @@ impl View {
             View::Schematic => "Schematic",
             View::Pcb => "PCB",
             View::View3d => "3D",
-            View::Plots => "Plots",
+            View::Plots => "Sim Results",
             View::Thermal => "Thermal",
             View::Tests => "Tests",
             View::Problems => "Problems",

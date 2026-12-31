@@ -13,7 +13,7 @@ use cw_kicad::sexpr::{self, Sexp};
 
 use crate::board::Keepout;
 use crate::stackup::{STACKUPS, Sheet, Stackup};
-use crate::board::{
+use crate::board::{Area, 
     Board, Finish, Footprint, Layer, Model, Net, Pad, PadShape, Segment, Text, Via, Zone,
 };
 
@@ -168,7 +168,17 @@ fn parse_board(items: &[Sexp]) -> Board {
             }
             "zone" => {
                 match fields.iter().filter_map(as_list).find(|inner| head(inner) == Some("keepout")) {
-                    Some(bars) => board.keepouts.extend(parse_keepout(fields, bars)),
+                    Some(bars) => {
+                        let name = fields.iter().filter_map(as_list).find(|inner| head(inner) == Some("name"));
+                        let name = name.and_then(|name| name.get(1)).and_then(as_string).unwrap_or_default();
+                        if let Some(area) = parse_keepout(fields, bars) {
+                            if !name.is_empty() {
+                                let (layers, polygon) = (area.layers.clone(), area.polygon.clone());
+                                board.areas.push(Area { name: name.to_string(), layers, polygon, clearance: None });
+                            }
+                            board.keepouts.extend(Some(area).filter(|area| area.tracks || area.vias || area.planes));
+                        }
+                    }
                     None => board.zones.extend(parse_zones(fields)),
                 }
             }
@@ -398,10 +408,10 @@ fn parse_footprint(fields: &[Sexp]) -> Option<Footprint> {
                 }
             }
             "property" => {
-                if inner.get(1).and_then(as_string) == Some("Reference") {
-                    if let Some(value) = inner.get(2).and_then(as_string) {
-                        reference = value.to_string();
-                    }
+                if inner.get(1).and_then(as_string) == Some("Reference")
+                    && let Some(value) = inner.get(2).and_then(as_string)
+                {
+                    reference = value.to_string();
                 }
             }
             "pad" => {
@@ -688,8 +698,8 @@ fn parse_via(fields: &[Sexp]) -> Option<Via> {
 }
 
 /// A zone, one for each layer it is on.
-/// An area that `bars` keeps free. What it says of pads and parts is left
-/// out, and so is one that is about these alone.
+/// An area that `bars` keeps free, maybe of nothing. What it says of pads
+/// and parts is left out.
 fn parse_keepout(fields: &[Sexp], bars: &[Sexp]) -> Option<Keepout> {
     let bars = |name: &str| {
         let field = bars.iter().filter_map(as_list).find(|inner| head(inner) == Some(name));
@@ -717,7 +727,7 @@ fn parse_keepout(fields: &[Sexp], bars: &[Sexp]) -> Option<Keepout> {
             _ => {}
         }
     }
-    if area.polygon.len() < 3 || !(area.tracks || area.vias || area.planes) || area.layers.is_empty() && !all {
+    if area.polygon.len() < 3 || area.layers.is_empty() && !all {
         return None;
     }
     if all {

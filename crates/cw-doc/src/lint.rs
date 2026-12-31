@@ -161,6 +161,49 @@ pub fn lint(lowered: &Lowered, texts: &[&str], rules: &Rules) -> Vec<Diagnostic>
     found
 }
 
+/// Whether a rule of this name is one of KiCad's checks, which `check --kicad`
+/// runs. Theirs have `_` between the words, ours `-`.
+fn kicads(rule: &str) -> bool {
+    rule.contains('_') || ["clearance", "creepage", "footprint", "padstack", "unannotated"].contains(&rule)
+}
+
+/// Whether a comment at the place `span` in the code silences `rule`, one of
+/// ours or of KiCad's.
+pub fn silenced(texts: &[&str], span: Span, rule: &str) -> bool {
+    let Some(text) = texts.get(span.file as usize) else { return false };
+    let line = line_of(text, span.start);
+    // Only that file, and any name.
+    let mut told = false;
+    comments(text, |number, said, _| told |= number == line && said == rule);
+    told
+}
+
+/// The rules that comments in a file name, each with the line that it is for,
+/// from 0, and where it is written.
+fn comments<'t>(text: &'t str, mut tell: impl FnMut(usize, &'t str, usize)) {
+    const WORD: &str = "allow:";
+    let mut start = 0;
+    for (number, line) in text.split_inclusive('\n').enumerate() {
+        let begin = start;
+        start += line.len();
+        let Some(at) = line.find(WORD) else { continue };
+        let before = line[..at].trim_end();
+        let Some(code) = before.strip_suffix('#').or_else(|| before.strip_suffix("//")) else {
+            continue;
+        };
+        // One of its own is for the line below.
+        let number = if code.trim().is_empty() { number + 1 } else { number };
+        // The reason may follow the last rule.
+        for said in line[at + WORD.len()..].split(',') {
+            let Some(rule) = said.split_whitespace().next() else { continue };
+            tell(number, rule, begin + (rule.as_ptr() as usize - line.as_ptr() as usize));
+            if said.split_whitespace().count() > 1 {
+                break;
+            }
+        }
+    }
+}
+
 fn line_of(text: &str, offset: usize) -> usize {
     text.as_bytes().iter().take(offset).filter(|byte| **byte == b'\n').count()
 }
@@ -168,38 +211,19 @@ fn line_of(text: &str, offset: usize) -> usize {
 /// The rules that comments silence, by file and line, from 0, and what to
 /// tell of those that do not exist.
 fn allowed(texts: &[&str], rules: &Rules) -> (HashSet<(u32, usize, String)>, Vec<Diagnostic>) {
-    const WORD: &str = "allow:";
     let (mut allowed, mut unknown) = (HashSet::new(), Vec::new());
     for (file, text) in (0..).zip(texts) {
-        let mut start = 0;
-        for (number, line) in text.split_inclusive('\n').enumerate() {
-            let begin = start;
-            start += line.len();
-            let Some(at) = line.find(WORD) else { continue };
-            let before = line[..at].trim_end();
-            let Some(code) = before.strip_suffix('#').or_else(|| before.strip_suffix("//")) else {
-                continue;
-            };
-            // One of its own is for the line below.
-            let number = if code.trim().is_empty() { number + 1 } else { number };
-            // The reason may follow the last rule.
-            for said in line[at + WORD.len()..].split(',') {
-                let Some(rule) = said.split_whitespace().next() else { continue };
-                if rules.knows(rule) {
-                    allowed.insert((file, number, rule.to_string()));
-                } else {
-                    let from = begin + (rule.as_ptr() as usize - line.as_ptr() as usize);
-                    let span = Span::new(from, from + rule.len()).in_file(file);
-                    let known = rules.all.iter().map(|rule| format!("`{}`", rule.name));
-                    let rules = known.collect::<Vec<_>>().join(", ");
-                    let message = format!("there is no rule `{rule}`: they are {rules}");
-                    unknown.push(Diagnostic::warning(span, message));
-                }
-                if said.split_whitespace().count() > 1 {
-                    break;
-                }
+        comments(text, |number, rule, from| {
+            if rules.knows(rule) {
+                allowed.insert((file, number, rule.to_string()));
+            } else if !kicads(rule) {
+                let span = Span::new(from, from + rule.len()).in_file(file);
+                let known = rules.all.iter().map(|rule| format!("`{}`", rule.name));
+                let rules = known.collect::<Vec<_>>().join(", ");
+                let message = format!("there is no rule `{rule}`: they are {rules}");
+                unknown.push(Diagnostic::warning(span, message));
             }
-        }
+        });
     }
     (allowed, unknown)
 }

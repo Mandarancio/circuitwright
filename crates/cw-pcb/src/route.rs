@@ -19,7 +19,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::atomic::AtomicBool;
 
-use crate::board::Keepout;
 use crate::board::{Board, Layer, Pad, Segment, Via, Zone};
 use crate::drc::pad_on;
 use crate::geometry::{inside, line_to_pad, sides, to_line};
@@ -98,8 +97,12 @@ pub struct Match {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Near {
     pub net: usize,
-    /// The two corners of that part.
-    pub area: [[f64; 2]; 2],
+    /// The corners of that part.
+    pub polygon: Vec<[f64; 2]>,
+    /// The layers it is on; empty for all.
+    pub layers: Vec<Layer>,
+    /// How far around it the width goes on.
+    pub reach: f64,
     pub width: f64,
 }
 
@@ -467,14 +470,18 @@ struct Path {
 /// A net while it is routed.
 struct Net {
     net: usize,
+    /// The distance it keeps from others, and the class of its vias, which
+    /// goes by that.
+    space: f64,
+    via: usize,
     /// The classes of its width and of where it narrows.
     wide: usize,
     narrow: usize,
     /// The class of its width on each layer, and `None` where it may not be.
     /// Empty for one that is the same on all.
     on: Vec<Option<usize>>,
-    /// The class of its width at the nodes of a layer that have one of their
-    /// own, or [`USUAL`]; empty when there are none.
+    /// The class of its width at the nodes that have one of their own, or
+    /// [`USUAL`]; empty when there are none.
     local: Vec<usize>,
     goals: Vec<Goal>,
     /// The groups of pads that there is a way between, once known.
@@ -516,16 +523,23 @@ struct Router<'a> {
     origin: [f64; 2],
     across: usize,
     down: usize,
-    /// Every width there is.
+    /// The classes: every width there is, with the distance that nets of this
+    /// width keep.
     widths: Vec<f64>,
+    spaces: Vec<f64>,
+    /// The distances that vias keep.
+    via_spaces: Vec<f64>,
+    /// The distance that an area asks for at each node, or not a number;
+    /// empty when none does.
+    tight: Vec<f32>,
     /// Per class, whose fixed copper each node is too near to.
     fixed: Vec<Vec<u32>>,
-    fixed_vias: Vec<u32>,
+    fixed_vias: Vec<Vec<u32>>,
     /// Where a via would be on a pad, even of its own net.
     on_pad: Vec<bool>,
     /// Per class, how many nets' new copper each node is too near to.
     used: Vec<Vec<u8>>,
-    used_vias: Vec<u8>,
+    used_vias: Vec<Vec<u8>>,
     /// How much each node has been competed for.
     history: Vec<f32>,
     nets: Vec<Net>,
@@ -679,15 +693,22 @@ impl<'a> Router<'a> {
         let nodes = across * down;
         let all = layers.len() * nodes;
 
-        let mut widths: Vec<f64> = Vec::new();
-        let mut class = |width: f64| {
-            widths.iter().position(|w| (w - width).abs() < 1e-6).unwrap_or_else(|| {
-                widths.push(width);
-                widths.len() - 1
-            })
-        };
+        let mut kinds: Vec<(f64, f64)> = Vec::new();
+        let mut via_spaces: Vec<f64> = Vec::new();
         let mut nets = Vec::new();
         for order in orders {
+            let space = board.space(order.net, rules.clearance).max(rules.clearance);
+            let mut class = |width: f64| {
+                let same = |kind: &(f64, f64)| (kind.0 - width).abs() < 1e-6 && (kind.1 - space).abs() < 1e-6;
+                kinds.iter().position(same).unwrap_or_else(|| {
+                    kinds.push((width, space));
+                    kinds.len() - 1
+                })
+            };
+            let via = via_spaces.iter().position(|other| (other - space).abs() < 1e-6).unwrap_or_else(|| {
+                via_spaces.push(space);
+                via_spaces.len() - 1
+            });
             let pads = pad_groups(board, order.net);
             let joined = on_plane(board, order.net);
             let own = |layer: &Layer| {
@@ -727,17 +748,20 @@ impl<'a> Router<'a> {
             // Of two areas the first counts.
             for near in plan.near.iter().rev().filter(|near| near.net == order.net) {
                 if local.is_empty() {
-                    local = vec![USUAL; nodes];
+                    local = vec![USUAL; all];
                 }
                 let number = class(near.width);
-                for (node, local) in local.iter_mut().enumerate() {
-                    let at = [node % across, node / across];
-                    let within = |axis: usize| {
-                        let at = origin[axis] + at[axis] as f64 * pitch;
-                        (near.area[0][axis]..=near.area[1][axis]).contains(&at)
-                    };
-                    if within(0) && within(1) {
-                        *local = number;
+                let layers = layers.iter().enumerate();
+                let on: Vec<usize> = layers
+                    .filter(|(_, layer)| near.layers.is_empty() || near.layers.contains(layer))
+                    .map(|(number, _)| number)
+                    .collect();
+                for node in 0..nodes {
+                    let at = [(0, node % across), (1, node / across)].map(|(axis, at)| origin[axis] + at as f64 * pitch);
+                    let within = inside(at, &near.polygon)
+                        || near.reach > 0.0 && crate::board::off(&near.polygon, at, at) <= near.reach;
+                    if within {
+                        on.iter().for_each(|layer| local[node + layer * nodes] = number);
                     }
                 }
             }
@@ -752,6 +776,8 @@ impl<'a> Router<'a> {
             nets.push(Net {
                 on,
                 net: order.net,
+                space,
+                via,
                 wide: class(order.width),
                 narrow: class(narrow),
                 local,
@@ -765,7 +791,8 @@ impl<'a> Router<'a> {
                 cover: Vec::new(),
             });
         }
-        let classes = widths.len();
+        let classes = kinds.len();
+        let (widths, spaces) = kinds.into_iter().unzip();
         let mut router = Self {
             work: 0,
             budget: usize::MAX,
@@ -779,17 +806,21 @@ impl<'a> Router<'a> {
             across,
             down,
             widths,
+            spaces,
+            tight: Vec::new(),
             fixed: vec![vec![FREE; all]; classes],
-            fixed_vias: vec![FREE; nodes],
+            fixed_vias: vec![vec![FREE; nodes]; via_spaces.len()],
             on_pad: vec![false; nodes],
             used: vec![vec![0; all]; classes],
-            used_vias: vec![0; nodes],
+            used_vias: vec![vec![0; nodes]; via_spaces.len()],
+            via_spaces,
             history: vec![0.0; all],
             nets,
             seen: vec![Seen { cost: 0.0, parent: 0, stamp: 0, step: NO_STEP, end: false, hole: false }; all],
             now: 0,
             queue: Queue::new(),
         };
+        router.find_areas(board);
         router.fix(board);
         router.fix_edge(board);
         router.fix_planes(board);
@@ -822,18 +853,61 @@ impl<'a> Router<'a> {
             .flat_map(move |y| columns.clone().map(move |x| (y * across + x) as u32))
     }
 
-    /// How far a node has to be from other copper for a track of `width`.
-    /// Between two nodes a track may come nearer than at them; that is in it.
-    fn room(&self, width: f64) -> f64 {
-        let room = width / 2.0 + self.rules.clearance;
+    /// How far a node has to be from other copper for a track of `width` that
+    /// keeps `space`. Between two nodes a track may come nearer than at them;
+    /// that is in it.
+    fn room(&self, width: f64, space: f64) -> f64 {
+        let room = width / 2.0 + space;
         (room * room + self.pitch * self.pitch / 2.0).sqrt()
+    }
+
+    /// Notes which distances the areas of the board ask for.
+    fn find_areas(&mut self, board: &Board) {
+        let nodes = self.nodes();
+        let widest = self.widths.iter().copied().fold(self.rules.via_size, f64::max);
+        for area in &board.areas {
+            let Some(clearance) = area.clearance else { continue };
+            if self.tight.is_empty() {
+                self.tight = vec![f32::NAN; self.layers.len() * nodes];
+            }
+            // What is beside an area that asks for more has to keep that from
+            // what is in it.
+            let reach = if clearance > self.rules.clearance { clearance + widest / 2.0 } else { 0.0 };
+            for (node, _) in self.near(&area.polygon, reach + 1e-6) {
+                for layer in (0..self.layers.len()).filter(|layer| area.on(self.layers[*layer])) {
+                    self.tight[node + layer * nodes] = clearance as f32;
+                }
+            }
+        }
+    }
+
+    /// The distance between two nets that keep `one` and `other`, at a node.
+    fn space(&self, node: usize, one: f64, other: f64) -> f64 {
+        match self.tight.get(node) {
+            Some(tight) if !tight.is_nan() => f64::from(*tight),
+            _ => one.max(other),
+        }
+    }
+
+    /// The same for a via, which is on all layers.
+    fn via_space(&self, node: usize, one: f64, other: f64) -> f64 {
+        if self.tight.is_empty() {
+            return one.max(other);
+        }
+        let on = (0..self.layers.len()).map(|layer| self.space(node + layer * self.nodes(), one, other));
+        on.fold(0.0, f64::max)
+    }
+
+    /// The most that any two nets keep.
+    fn most(&self, board: &Board) -> f64 {
+        let areas = board.areas.iter().filter_map(|area| area.clearance);
+        board.spacing.iter().map(|own| own.1).chain(areas).fold(self.rules.clearance, f64::max)
     }
 
     /// Notes the copper the board has.
     fn fix(&mut self, board: &Board) {
-        let rooms: Vec<f64> = self.widths.iter().map(|width| self.room(*width)).collect();
-        let via_room = self.rules.via_size / 2.0 + self.rules.clearance;
-        let widest = rooms.iter().copied().fold(via_room, f64::max);
+        let most = self.most(board);
+        let widest = self.widths.iter().map(|width| self.room(*width, most)).fold(self.rules.via_size / 2.0 + most, f64::max);
         let nodes = self.nodes();
         let fix = |router: &mut Self,
                        from: [f64; 2],
@@ -843,17 +917,29 @@ impl<'a> Router<'a> {
                        layers: &[usize],
                        hole: bool,
                        distance: &dyn Fn([f64; 2]) -> f64| {
+            let own = board.space(net, router.rules.clearance);
+            let classes = 0..router.widths.len();
+            let rooms: Vec<f64> =
+                classes.map(|class| router.room(router.widths[class], router.spaces[class].max(own))).collect();
             for node in router.around(from, to, reach + widest) {
                 let distance = distance(router.position(node));
                 for (class, room) in rooms.iter().enumerate() {
-                    if distance < room - 1e-9 {
-                        for layer in layers {
-                            take(&mut router.fixed[class][node as usize + layer * nodes], net);
+                    for layer in layers {
+                        let node = node as usize + layer * nodes;
+                        let room = match router.tight.get(node) {
+                            Some(tight) if !tight.is_nan() => router.room(router.widths[class], f64::from(*tight)),
+                            _ => *room,
+                        };
+                        if distance < room - 1e-9 {
+                            take(&mut router.fixed[class][node], net);
                         }
                     }
                 }
-                if distance < via_room - 1e-9 {
-                    take(&mut router.fixed_vias[node as usize], net);
+                for kind in 0..router.via_spaces.len() {
+                    let space = router.via_space(node as usize, router.via_spaces[kind], own);
+                    if distance < router.rules.via_size / 2.0 + space - 1e-9 {
+                        take(&mut router.fixed_vias[kind][node as usize], net);
+                    }
                 }
                 if hole && distance < router.rules.via_size / 2.0 + 0.05 {
                     router.on_pad[node as usize] = true;
@@ -922,7 +1008,7 @@ impl<'a> Router<'a> {
                 }
             }
             if off < EDGE + self.rules.via_size / 2.0 - 1e-9 {
-                self.fixed_vias[node] = TAKEN;
+                self.fixed_vias.iter_mut().for_each(|fixed| fixed[node] = TAKEN);
             }
         }
     }
@@ -972,7 +1058,7 @@ impl<'a> Router<'a> {
         for (area, layer) in board.keepouts.iter().filter(|area| area.planes).flat_map(|area| {
             (0..self.layers.len()).filter(|layer| area.on(self.layers[*layer])).map(move |layer| (area, layer))
         }) {
-            for (node, off) in self.near(area, edge) {
+            for (node, off) in self.near(&area.polygon, edge) {
                 let over = &mut self.over[node + layer * nodes];
                 *over = if off <= 0.0 { (0, false) } else { (over.0, false) };
             }
@@ -986,13 +1072,13 @@ impl<'a> Router<'a> {
 
     /// The nodes in an area and up to `reach` from it, each with how far it is
     /// off.
-    fn near(&self, area: &Keepout, reach: f64) -> Vec<(usize, f64)> {
+    fn near(&self, polygon: &[[f64; 2]], reach: f64) -> Vec<(usize, f64)> {
         let corner = |pick: fn(f64, f64) -> f64, from: f64| {
-            [0, 1].map(|axis| area.polygon.iter().map(|at| at[axis]).fold(from, pick))
+            [0, 1].map(|axis| polygon.iter().map(|at| at[axis]).fold(from, pick))
         };
         let (min, max) = (corner(f64::min, f64::INFINITY), corner(f64::max, f64::NEG_INFINITY));
         let nodes = self.around(min, max, reach).map(|node| (node as usize, self.position(node)));
-        nodes.map(|(node, at)| (node, area.off(at, at))).filter(|(_, off)| *off < reach).collect()
+        nodes.map(|(node, at)| (node, crate::board::off(polygon, at, at))).filter(|(_, off)| *off < reach).collect()
     }
 
     /// Keeps tracks and vias out of the areas that are to be free of them.
@@ -1004,14 +1090,14 @@ impl<'a> Router<'a> {
         let via = self.rules.via_size / 2.0;
         let widest = rooms.iter().copied().fold(via, f64::max);
         for area in &board.keepouts {
-            for (node, off) in self.near(area, widest) {
+            for (node, off) in self.near(&area.polygon, widest) {
                 for (class, _) in rooms.iter().enumerate().filter(|(_, room)| area.tracks && off < **room) {
                     for layer in (0..self.layers.len()).filter(|layer| area.on(self.layers[*layer])) {
                         self.fixed[class][node + layer * nodes] = TAKEN;
                     }
                 }
                 if area.vias && off < via {
-                    self.fixed_vias[node] = TAKEN;
+                    self.fixed_vias.iter_mut().for_each(|fixed| fixed[node] = TAKEN);
                 }
             }
         }
@@ -1117,7 +1203,7 @@ impl<'a> Router<'a> {
     /// The class of the width a net is to have at a node.
     fn wide(&self, net: &Net, node: u32) -> usize {
         let node = node as usize;
-        let local = net.local.get(node % self.nodes()).copied().filter(|class| *class != USUAL);
+        let local = net.local.get(node).copied().filter(|class| *class != USUAL);
         local.or_else(|| net.on.get(node / self.nodes()).copied().flatten()).unwrap_or(net.wide)
     }
 
@@ -1236,10 +1322,10 @@ impl<'a> Router<'a> {
             }
             // Through the board to another layer.
             let net = &self.nets[index];
-            if !open(self.fixed_vias[flat], net.net) || self.on_pad[flat] || self.seen[flat].hole {
+            if !open(self.fixed_vias[net.via][flat], net.net) || self.on_pad[flat] || self.seen[flat].hole {
                 continue;
             }
-            let used = f32::from(self.used_vias[flat]);
+            let used = f32::from(self.used_vias[net.via][flat]);
             for other in (0..self.layers.len()).filter(|other| *other != layer) {
                 let next = flat + other * nodes;
                 let Some(class) = self.class(&self.nets[index], next as u32) else { continue };
@@ -1378,7 +1464,9 @@ impl<'a> Router<'a> {
                     });
                 }
             }
-            let mut last: Option<(i64, f64)> = None;
+            // A piece ends where another distance is to be kept.
+            let tight = |node: u32| self.tight.get(node as usize).map_or(0, |tight| tight.to_bits());
+            let mut last: Option<(i64, f64, [u32; 2])> = None;
             for two in path.nodes.windows(2) {
                 let (from, to) = (self.position(two[0]), self.position(two[1]));
                 if two[0] / nodes != two[1] / nodes {
@@ -1386,7 +1474,7 @@ impl<'a> Router<'a> {
                     last = None;
                     continue;
                 }
-                let run = (i64::from(two[1]) - i64::from(two[0]), width(two[0]).min(width(two[1])));
+                let run = (i64::from(two[1]) - i64::from(two[0]), width(two[0]).min(width(two[1])), [two[0], two[1]].map(tight));
                 match pieces.last_mut() {
                     Some(piece) if last == Some(run) => piece.to = to,
                     _ => {
@@ -1403,19 +1491,23 @@ impl<'a> Router<'a> {
     /// Puts a net's copper on the board.
     fn lay(&mut self, index: usize) {
         let pieces = self.pieces(&self.nets[index]);
+        let own = self.nets[index].space;
         let nodes = self.nodes();
         let mut cover = Vec::new();
-        for class in 0..=self.widths.len() {
+        let most = self.spaces.iter().copied().chain(self.tight.iter().map(|tight| f64::from(*tight)));
+        let most = most.fold(own, f64::max);
+        for class in 0..self.widths.len() + self.via_spaces.len() {
             // Vias come after the widths.
             let width = self.widths.get(class).copied();
+            let space = width.map_or_else(|| self.via_spaces[class - self.widths.len()], |_| self.spaces[class]);
+            let wide = width.unwrap_or(self.rules.via_size);
+            let usual = self.room(wide, space.max(own));
             self.now += 1;
             let mut covered = Vec::new();
             for piece in &pieces {
-                let room = self.room(width.unwrap_or(self.rules.via_size)) + piece.width / 2.0;
-                for node in self.around(piece.from, piece.to, room) {
-                    if to_line(self.position(node), piece.from, piece.to) >= room - 1e-9 {
-                        continue;
-                    }
+                let farthest = if self.tight.is_empty() { usual } else { self.room(wide, most) } + piece.width / 2.0;
+                for node in self.around(piece.from, piece.to, farthest) {
+                    let off = to_line(self.position(node), piece.from, piece.to) - piece.width / 2.0 + 1e-9;
                     let layers = match piece.layer {
                         Some(layer) if width.is_some() => layer..layer + 1,
                         None if width.is_some() => 0..self.layers.len(),
@@ -1423,14 +1515,20 @@ impl<'a> Router<'a> {
                     };
                     for layer in layers {
                         let node = node as usize + layer * nodes;
-                        if self.seen[node].stamp != self.now {
+                        let room = match (self.tight.is_empty(), width) {
+                            (true, _) => usual,
+                            (_, Some(_)) => self.room(wide, self.space(node, space, own)),
+                            (_, None) => self.room(wide, self.via_space(node, space, own)),
+                        };
+                        if off < room && self.seen[node].stamp != self.now {
                             self.seen[node].stamp = self.now;
                             covered.push(node as u32);
                         }
                     }
                 }
             }
-            let used = self.used.get_mut(class).unwrap_or(&mut self.used_vias);
+            let widths = self.widths.len();
+            let used = if class < widths { &mut self.used[class] } else { &mut self.used_vias[class - widths] };
             for node in &covered {
                 used[*node as usize] = used[*node as usize].saturating_add(1);
             }
@@ -1442,7 +1540,8 @@ impl<'a> Router<'a> {
     /// Takes a net's copper off the board.
     fn lift(&mut self, index: usize) {
         for (class, covered) in std::mem::take(&mut self.nets[index].cover).iter().enumerate() {
-            let used = self.used.get_mut(class).unwrap_or(&mut self.used_vias);
+            let widths = self.widths.len();
+            let used = if class < widths { &mut self.used[class] } else { &mut self.used_vias[class - widths] };
             for node in covered {
                 used[*node as usize] = used[*node as usize].saturating_sub(1);
             }
@@ -1459,7 +1558,7 @@ impl<'a> Router<'a> {
                 let next = path.nodes.get(i + 1);
                 let via = next.is_some_and(|next| *next as usize / nodes != node as usize / nodes);
                 if self.used[class][node as usize] > 1
-                    || via && self.used_vias[node as usize % nodes] > 1
+                    || via && self.used_vias[net.via][node as usize % nodes] > 1
                 {
                     found.push(node);
                 }

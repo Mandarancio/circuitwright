@@ -192,3 +192,100 @@ fn a_width_at_a_part_is_for_its_surroundings() {
     assert!(l.routing.plan.orders.iter().any(|order| order.net == a && order.width == 0.2));
     assert!(told(&lowered(&format!("{PLACES}route a 0.5mm at R9\n")))[0].contains("R9"));
 }
+
+const TWO: &str = "R1 = 1k pkg=0603\nR2 = 1k pkg=0603\nR3 = 1k pkg=0603\nHV -- (R1.1, R2.1)\nLV -- (R1.2, R3.1)\nX -- (R2.2, R3.2)\n";
+
+fn with_rules(board: &str, rules: Option<&str>) -> cw_doc::Lowered {
+    let (mut document, errors, _) = cw_lang::parse(&format!("{TWO}board {{\n place R1 at 10, 10\n place R2 at 10, 20\n place R3 at 25, 10\n{board}\n}}\n"));
+    assert!(errors.is_empty(), "{errors:?}");
+    document.kicad_rules = rules.map(str::to_string);
+    cw_doc::lower(&document).unwrap()
+}
+
+fn number_of(lowered: &cw_doc::Lowered, name: &str) -> usize {
+    lowered.board.as_ref().unwrap().nets.iter().find(|net| net.name == name).unwrap().index
+}
+
+#[test]
+fn a_net_has_a_clearance_and_a_class() {
+    let lowered = with_rules("route HV 0.5mm clearance 0.6mm class \"High V\"\n route all 0.2mm", None);
+    assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
+    let hv = number_of(&lowered, "HV");
+    assert_eq!(lowered.routing.classes, [(hv, "High V".to_string())]);
+    assert_eq!(lowered.board.as_ref().unwrap().spacing, [(hv, 0.6)]);
+    let board = lowered.board.as_ref().unwrap();
+    assert!(board.segments.iter().filter(|track| track.net == hv).any(|track| track.width == 0.5));
+}
+
+/// With `off` at the end the rest holds, for copper that is laid by hand,
+/// and nothing is laid.
+#[test]
+fn a_net_that_is_off_can_have_a_width() {
+    let lowered = with_rules("route HV 0.5mm clearance 0.4mm class A off\n track R1.1 to R2.1\n route LV", None);
+    let (hv, board) = (number_of(&lowered, "HV"), lowered.board.as_ref().unwrap());
+    assert!(lowered.routing.plan.orders.iter().all(|order| order.net != hv));
+    let tracks: Vec<f64> = board.segments.iter().filter(|track| track.net == hv).map(|track| track.width).collect();
+    assert_eq!(tracks, [0.5]);
+    assert_eq!(lowered.routing.classes.len(), 1);
+}
+
+/// A track by hand that is nearer than the other net wants is told of.
+#[test]
+fn copper_by_hand_keeps_what_the_net_asks_for() {
+    let told = |clearance: &str| {
+        let lines = format!("route HV 0.2mm {clearance}\n track HV 0, 0 to 5, 0\n track LV 0, 0.6 to 5, 0.6\n");
+        with_rules(&lines, None).warnings.iter().filter(|warning| warning.message.contains("it has to keep")).count()
+    };
+    assert_eq!((told(""), told("clearance 0.6mm")), (0, 2));
+}
+
+#[test]
+fn an_area_is_named_for_a_width_and_a_clearance() {
+    let lowered = with_rules("area tight 8, 8 to 12, 22 on top clearance 0.12mm\n route all 0.15mm at tight\n route all 0.3mm", None);
+    assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
+    let area = &lowered.board.as_ref().unwrap().areas[0];
+    assert_eq!((area.name.as_str(), area.polygon.len()), ("tight", 4));
+    assert!((area.clearance.unwrap() - 0.12).abs() < 1e-9);
+    assert!(lowered.routing.plan.near.iter().all(|near| near.width == 0.15 && near.layers == [cw_pcb::Layer::Fcu]));
+    let wrong = with_rules("area R1 8, 8 to 12, 22\n route all 0.15mm at nowhere\n route HV 1mm clearance 1mm at R1", None);
+    let told: Vec<&str> = wrong.warnings.iter().map(|warning| warning.message.as_str()).collect();
+    assert!(told.iter().any(|told| told.contains("something else already")), "{told:?}");
+    assert!(told.iter().any(|told| told.contains("no `nowhere`")) && told.iter().any(|told| told.contains("all of a net")), "{told:?}");
+}
+
+/// The router goes by KiCad's own rules as far as it understands them, and
+/// tells of the others.
+#[test]
+fn rules_of_kicad_are_followed() {
+    let rules = "(version 1)\n(rule hv (condition \"A.NetClass == 'HV'\") (constraint clearance (min 0.7mm)) (constraint track_width (min 0.4mm)))\n\
+                 (rule in (condition \"A.intersectsArea('in')\") (constraint clearance (min 0.1mm)) (constraint track_width (max 0.15mm)))\n\
+                 (rule lv (condition \"A.NetName == '/L*'\") (constraint track_width (opt 0.35mm)))\n\
+                 (rule holes (constraint hole_size (min 0.3mm)))\n(rule none (condition \"A.NetClass == 'No'\") (constraint clearance (min 1mm)))";
+    let lowered = with_rules("area in 8, 8 to 12, 12\n route HV 0.2mm clearance 0.3mm class HV\n route all 0.25mm", Some(rules));
+    let (hv, lv) = (number_of(&lowered, "HV"), number_of(&lowered, "LV"));
+    let board = lowered.board.as_ref().unwrap();
+    assert_eq!(board.spacing, [(hv, 0.7)]);
+    // What the code says is still known, for the export.
+    assert_eq!(lowered.routing.spacing, [(hv, 0.3)]);
+    assert_eq!(board.areas[0].clearance, Some(0.1));
+    let width = |net: usize| lowered.routing.plan.orders.iter().find(|order| order.net == net).unwrap().width;
+    assert_eq!((width(hv), width(lv)), (0.4, 0.35));
+    // The later rule counts, in the area too.
+    assert!(lowered.routing.plan.near.iter().all(|near| near.width == if near.net == lv { 0.35 } else { 0.15 }));
+    let [told] = &lowered.warnings[..] else { panic!("{:?}", lowered.warnings) };
+    assert!(told.message.contains("2 rules") && told.message.contains("\"holes\" (line 5)") && told.message.contains("\"none\" (line 6)"), "{}", told.message);
+}
+
+/// An area in a circuit is one for each use of it, where that is.
+#[test]
+fn a_circuit_has_areas_of_its_own() {
+    let code = "circuit two {\n input a\n output b\n R1 = 1k pkg=0603\n R2 = 1k pkg=0603\n a -- R1 -- m\n m -- R2 -- b\n board {\n  place R1 at 0, 0\n  place R2 at 5, 0\n  area m -1, -1 to 6, 1 clearance 0.15mm\n  route all 0.12mm at m\n }\n}\n\
+                A1 = two\nA2 = two\nA1.a -- A2.a\nA1.b -- A2.b\nboard {\n place A1 at 10, 10\n place A2 at 10, 30 rotated 90\n route all\n}\n";
+    let (document, errors, _) = cw_lang::parse(code);
+    assert!(errors.is_empty(), "{errors:?}");
+    let lowered = cw_doc::lower(&document).unwrap();
+    assert!(lowered.warnings.is_empty(), "{:?}", lowered.warnings);
+    let names: Vec<&str> = lowered.board.as_ref().unwrap().areas.iter().map(|area| area.name.as_str()).collect();
+    assert_eq!(names, ["A1.m", "A2.m"]);
+    assert!(!lowered.routing.plan.near.is_empty());
+}

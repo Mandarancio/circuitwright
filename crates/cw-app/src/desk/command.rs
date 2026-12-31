@@ -23,6 +23,10 @@ pub enum Command {
     ExportKicad,
     ExportGerbers,
     ExportGlb,
+    /// Has KiCad check the design.
+    CheckKicad,
+    /// The settings of the checks, with the project's KiCad rules.
+    CheckSettings,
     /// What can be written at the cursor.
     Complete,
     GoToDefinition,
@@ -56,7 +60,7 @@ impl Command {
     pub fn all() -> Vec<Command> {
         use Command::*;
         let mut all = vec![Simulate, Build, Projects, ImportKicad, OpenFile, SwitchFile, Save, SaveAll, NewFile];
-        all.extend([ExportKicad, ExportGerbers, ExportGlb]);
+        all.extend([ExportKicad, ExportGerbers, ExportGlb, CheckKicad, CheckSettings]);
         all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
         all.extend([NewPart, ImportParts, SuggestRules]);
         all.extend(View::ALL.map(Show));
@@ -89,6 +93,10 @@ impl Command {
     /// `save-all`, or `show-pcb`.
     pub fn id(self) -> String {
         if let Command::Show(view) = self {
+            // It was called that once, and may be in the user's settings.
+            if view == View::Plots {
+                return "show-plots".into();
+            }
             return format!("show-{}", view.name().to_lowercase().replace(' ', "-"));
         }
         let mut id = String::new();
@@ -116,6 +124,8 @@ impl Command {
             Command::ExportKicad => "Export as KiCad project".into(),
             Command::ExportGerbers => "Export Gerbers".into(),
             Command::ExportGlb => "Export 3D model (.glb)".into(),
+            Command::CheckKicad => "Check with KiCad".into(),
+            Command::CheckSettings => "Checks and KiCad rules…".into(),
             Command::Complete => "Complete the word".into(),
             Command::GoToDefinition => "Go to definition".into(),
             Command::FindUses => "Find uses".into(),

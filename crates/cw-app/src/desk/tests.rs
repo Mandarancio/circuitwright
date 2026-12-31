@@ -269,6 +269,111 @@ fn the_run_button_runs_the_simulation() {
     assert!(window.desk.workbench.sim.running() || window.desk.workbench.sim.ran);
 }
 
+/// A finding of KiCad's leads to its line until the code changes.
+#[test]
+fn what_kicad_finds_is_among_the_problems() {
+    use cw_build::checks::{Check, Finding, Report};
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Problems);
+    window.frame(vec![]);
+    let start = CODE.find("R2 = res").unwrap();
+    let finding = Finding {
+        check: Check::Board,
+        kind: "courtyards_overlap".into(),
+        severity: cw_lang::Severity::Error,
+        message: "Courtyards overlap".into(),
+        items: vec![],
+        about: vec!["R2".into()],
+        places: vec![cw_lang::Span { start, end: start + 2, file: 0 }],
+        at: None,
+    };
+    let told = finding.told();
+    let sources = window.desk.workbench.sources.clone();
+    window.desk.workbench.kicad.found(Report { findings: vec![finding], excluded: 0, open_pins: 0 }, &sources);
+    let shown = window.frame(vec![]);
+    assert!(find(&shown, "Check with KiCad").is_some());
+    assert!(find(&shown, "main.ecl:4").is_some());
+    assert!(find(&shown, "courtyards_overlap").is_some());
+    window.click(&told);
+    // There is no code in view to take the cursor there yet.
+    assert_eq!(window.desk.workbench.pending_show, Some(start));
+
+    window.desk.workbench.set_buffer(CODE.replace("20k", "30k"));
+    let shown = window.frame(vec![]);
+    assert!(find(&shown, "check again").is_some());
+    assert!(find(&shown, "main.ecl:4").is_none());
+}
+
+/// With the first file itself in the editor, and whether or not KiCad is there.
+#[test]
+fn a_check_with_kicad_says_that_it_runs_and_how_it_went() {
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Problems);
+    let shown = window.frame(vec![]);
+    assert!(find(&shown, "KiCad has not checked this yet").is_some());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while window.desk.workbench.routing() && std::time::Instant::now() < until {
+        window.frame(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    window.click("Check with KiCad");
+    assert!(window.desk.workbench.kicad.running().is_some() || window.desk.workbench.kicad.said.is_some());
+    while window.desk.workbench.kicad.said.is_none() && std::time::Instant::now() < until {
+        assert!(find(&window.frame(vec![]), "KiCad is checking").is_some() || window.desk.workbench.kicad.said.is_some());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let told = window.desk.workbench.kicad.told().expect("it says how it went");
+    assert_eq!(window.desk.workbench.message.as_ref(), Some(&told));
+    assert!(find(&window.frame(vec![]), &told).is_some());
+}
+
+/// The list of keys goes down to the button that closes the dialog.
+#[test]
+fn the_settings_fill_their_dialog() {
+    let mut window = Window::open();
+    window.desk.perform(Command::Settings, &window.ctx.clone());
+    let mut close = Vec::new();
+    for tab in ["Keys", "Checks", "General", "Keys"] {
+        window.click(tab);
+        close.push(find(&window.frame(vec![]), "Close").unwrap());
+    }
+    assert!(close.iter().all(|at| at.distance(close[0]) < 1.0), "{close:?}");
+    let shown = window.frame(vec![]);
+    let rows = Command::keyed().into_iter().filter_map(|command| find(&shown, &command.label()));
+    let last = rows.map(|at| at.y).filter(|y| *y < close[0].y).fold(0.0, f32::max);
+    assert!(close[0].y - last < 60.0, "{last} {close:?}");
+}
+
+#[test]
+fn strictness_and_kicads_rules_are_set_in_the_settings() {
+    let mut window = Window::open();
+    window.desk.layout = Layout::single(View::Problems);
+    window.frame(vec![]);
+    window.click("Settings");
+    let shown = window.frame(vec![]);
+    for text in ["Connections without a track are errors", "check --strict", "Import rules from KiCad…"] {
+        assert!(find(&shown, text).is_some(), "{text}");
+    }
+    window.click("Connections without a track are errors");
+    assert!(window.desk.settings.strict);
+
+    let rules = window.dir.join("amp.kicad_dru");
+    let odd = "(version 1)\n(rule odd (constraint hole_size (min 1mm)))\n";
+    std::fs::write(&rules, odd).unwrap();
+    let mut preferences = window.desk.preferences.take().unwrap();
+    preferences.import(&rules, &mut window.desk.workbench);
+    window.desk.preferences = Some(preferences);
+    let shown = window.frame(vec![]);
+    assert!(find(&shown, "Imported 1 rule from amp.kicad_dru").is_some());
+    assert_eq!(std::fs::read_to_string(window.dir.join("kicad.kicad_dru")).unwrap(), odd);
+    // The design goes by them at once.
+    let told = &window.desk.workbench.diagnostics;
+    assert!(told.iter().any(|problem| problem.message.contains("odd")), "{told:?}");
+    window.click("Open kicad.kicad_dru");
+    assert!(window.desk.preferences.is_none());
+    assert!(window.desk.workbench.buffer.contains("hole_size"));
+}
+
 /// From the menu into the code, and from there to the board.
 #[test]
 fn a_case_is_chosen_for_the_board() {

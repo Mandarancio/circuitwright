@@ -387,7 +387,7 @@ fn find(id: &str) -> Result<Found, String> {
     };
     let folders = symbol_folders();
     if folders.is_empty() {
-        return Err("KiCad's symbol libraries are not installed".into());
+        return Err(format!("`{id}` is a symbol of KiCad's libraries, which are not installed: install KiCad 10 first (https://www.kicad.org/download)"));
     }
     let mut there = false;
     for (_, folder) in &folders {

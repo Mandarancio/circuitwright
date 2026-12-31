@@ -1,0 +1,96 @@
+/* A circuit board: green mask, tracks under it, bare gold, white print. */
+@font-face { font-family: Overpass; src: url(fonts/overpass.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Overpass Mono"; src: url(fonts/mono.woff2) format("woff2"); font-weight: 300 700; font-display: swap; }
+
+:root {
+  --mask: #0c4a35;
+  --under: #13614a;      /* copper under the mask */
+  --deep: #07301f;
+  --gold: #e8bd5a;
+  --print: #f3f7f1;
+  --quiet: #b5cfc0;
+  --lit: #ffe9a8;
+  --edge: clamp(1.25rem, 5vw, 5rem);
+}
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; }
+body { background: var(--mask); color: var(--print); font: 400 1.125rem/1.55 Overpass, sans-serif; }
+a { color: var(--gold); text-underline-offset: .2em; }
+a:hover { color: var(--lit); }
+:focus-visible { outline: 2px solid var(--lit); outline-offset: 3px; }
+img, video, svg { display: block; max-width: 100%; height: auto; }
+
+header, footer { display: flex; flex-wrap: wrap; gap: .75rem 2rem; justify-content: space-between; align-items: center; padding: 1.25rem var(--edge); }
+nav { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
+nav a, .mark { color: var(--print); text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+.mark { display: flex; align-items: center; gap: .6rem; font-weight: 700; }
+
+.lead { padding: clamp(2.5rem, 7vw, 6rem) var(--edge) clamp(2rem, 5vw, 4rem); }
+h1 { max-width: 21ch; font-size: clamp(2.1rem, 5.4vw, 4.5rem); line-height: 1.06; font-weight: 800; letter-spacing: -.02em; }
+.lead p { max-width: 38rem; margin-top: 1.5rem; font-size: 1.25rem; }
+.go { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.75rem; }
+.button { background: var(--gold); color: var(--deep); font-weight: 700; padding: .7rem 1.4rem .6rem; border-radius: .35rem; text-decoration: none; }
+.button:hover { background: var(--lit); color: var(--deep); }
+
+.demo { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .8fr) minmax(0, 1.35fr); gap: 1px; background: var(--under); border-block: 1px solid var(--under); }
+.demo > * { background: var(--deep); }
+.hint { grid-column: 1 / -1; padding: .7rem var(--edge); color: var(--quiet); font-size: 1rem; }
+pre { overflow-x: auto; font: 400 1rem/1.6 "Overpass Mono", monospace; }
+.code { padding: 1.5rem 1.5rem 1.75rem var(--edge); counter-reset: line; }
+.line { display: block; }
+.code b { font-weight: 400; color: #8fd0b4; }
+.code button { all: unset; cursor: pointer; color: var(--print); border-radius: .2rem; }
+.code button:focus-visible { outline: 2px solid var(--lit); }
+.code { color: var(--gold); }
+figure { display: grid; place-items: center; padding: 1.5rem; }
+.sheet svg { width: 100%; max-height: 28rem; }
+.board svg { width: 100%; }
+.board { padding-right: max(1.5rem, var(--edge)); }
+
+svg text { font: 500 1.7px "Overpass Mono", monospace; fill: var(--print); }
+.sheet .value { fill: var(--quiet); }
+.sheet .name text { fill: var(--gold); }
+.wire path, .part path, .part rect { fill: none; stroke-width: .28; stroke: #6fc79d; stroke-linecap: round; }
+.part path, .part rect { stroke: var(--print); fill: var(--deep); }
+.dot { fill: #6fc79d; }
+.edge { fill: var(--mask); stroke: var(--quiet); stroke-width: .08; }
+.track { fill: none; stroke: #23805f; stroke-width: .42; stroke-linecap: round; stroke-linejoin: round; }
+.pad { fill: var(--gold); }
+.silk path { stroke: var(--print); stroke-width: .13; }
+.silk text { font-size: 1px; text-anchor: middle; }
+
+.demo [data-part], .demo [data-net] { cursor: pointer; transition: opacity .15s; }
+.lighting [data-part]:not(.lit), .lighting [data-net]:not(.lit) { opacity: .35; }
+.code .lit { background: var(--lit); color: var(--deep); }
+.wire .lit, .part.lit path, .part.lit rect, .track.lit { stroke: var(--lit); }
+.pad.lit, .dot.lit, svg text.lit, .lit text { fill: var(--lit); }
+
+.film { padding: clamp(3rem, 8vw, 7rem) var(--edge); }
+.film video { width: 100%; max-width: 80rem; border-radius: .35rem; background: var(--deep); }
+.film p { max-width: 40rem; margin-top: 1rem; color: var(--quiet); }
+
+.rows article { display: grid; grid-template-columns: minmax(16rem, 1fr) minmax(0, 2fr); gap: 2rem clamp(2rem, 5vw, 5rem); align-items: end; padding: 0 0 clamp(3rem, 7vw, 6rem) var(--edge); }
+.rows img { border-radius: .35rem 0 0 .35rem; }
+h2 { font-size: clamp(1.6rem, 2.8vw, 2.3rem); line-height: 1.12; font-weight: 700; letter-spacing: -.01em; }
+.rows p { max-width: 34rem; margin-top: 1rem; }
+
+.install { display: grid; grid-template-columns: minmax(16rem, 1fr) minmax(0, 2fr); gap: 1.5rem clamp(2rem, 5vw, 5rem); padding: clamp(3rem, 7vw, 6rem) var(--edge); background: var(--print); color: var(--deep); }
+.install a { color: #0b5c41; }
+.install pre { margin: 1rem 0 1.5rem; padding: 1.25rem 1.5rem; background: var(--deep); color: var(--print); border-radius: .35rem; }
+.install p { max-width: 42rem; }
+.install p + p { margin-top: 1rem; }
+footer { color: var(--quiet); padding-block: 2rem; }
+
+@media (max-width: 62rem) {
+  .demo { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .code { grid-column: 1 / -1; padding-right: var(--edge); }
+  .board { padding-right: 1.5rem; }
+  .rows article, .install { grid-template-columns: minmax(0, 1fr); }
+  .rows article div { padding-right: var(--edge); }
+}
+@media (max-width: 34rem) {
+  .code { font-size: .85rem; }
+  figure { padding: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .demo * { transition: none; } }

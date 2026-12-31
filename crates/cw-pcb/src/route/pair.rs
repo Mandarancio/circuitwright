@@ -380,10 +380,10 @@ fn way<'g>(
             continue;
         }
         *seen = run as i8;
-        if let Some(extra) = ends.get(&(node, way)).filter(|_| run >= bend) {
-            if end.is_none_or(|end| cost + extra < end.0) {
-                end = Some((cost + extra, this));
-            }
+        if let Some(extra) = ends.get(&(node, way)).filter(|_| run >= bend)
+            && end.is_none_or(|end| cost + extra < end.0)
+        {
+            end = Some((cost + extra, this));
         }
         let (layer, flat) = (node as usize / nodes, node as usize % nodes);
         let (x, y) = ((flat % router.across) as i32, (flat / router.across) as i32);
@@ -409,7 +409,7 @@ fn way<'g>(
             let cost = cost + length + TURNS[usize::from(turn.min(8 - turn))];
             add(&mut steps, &mut open, Step { node: next, from: this, cost, way: next_way, run });
         }
-        if run < via || !super::open(router.fixed_vias[flat], net.net) || router.on_pad[flat] {
+        if run < via || !super::open(router.fixed_vias[net.via][flat], net.net) || router.on_pad[flat] {
             continue;
         }
         for other in (0..router.layers.len()).filter(|other| *other != layer) {
@@ -470,7 +470,7 @@ fn gates(
         footprint.pads.retain(|pad| box_of(place.pad_centre(pad)));
     });
     near.vias.retain(|via| box_of(via.at));
-    let room = Room { board: &near, clearance: rules.clearance };
+    let room = Room { board: &near };
     let nodes = router.nodes();
     let mut gates = Vec::new();
     for layer in 0..router.layers.len() {
@@ -511,7 +511,7 @@ fn gates(
                 }
                 let clear = |which: usize| {
                     let net = pair.nets[which];
-                    let least = |_| rules.clearance;
+                    let least = |other| board.clearance([net, other], lines[which], router.layers[layer], rules.clearance);
                     room.clear(
                         lines[which],
                         pair.width,
@@ -540,11 +540,11 @@ fn fits(board: &Board, pair: &Pair, rules: &Rules, segments: &[Segment], vias: &
     let mut with = board.clone();
     with.segments.extend(segments.iter().cloned());
     with.vias.extend(vias.iter().cloned());
-    let room = Room { board: &with, clearance: rules.clearance };
+    let room = Room { board: &with };
     let own = |net: usize, line: (Point, Point), width: f64, layer: Layer| {
         let least = |other: usize| match pair.nets.contains(&other) {
             true => pair.gap.min(rules.clearance),
-            false => rules.clearance,
+            false => board.clearance([net, other], line, layer, rules.clearance),
         };
         room.clear(line, width, layer, &least, &|track| track.net == net, &|other| other == net)
     };

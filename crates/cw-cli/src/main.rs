@@ -39,8 +39,10 @@ circuit code:
   new <name>                       start a project in the folder <name>
   import <KiCad project> <folder>  make a project of code from one of KiCad:
                                    its circuit, its board and its tracks
-  check                            look for errors, broken design rules and
-                                   connections without a track
+  check [--kicad] [--strict]       look for errors, broken design rules and
+                                   connections without a track; --kicad has
+                                   KiCad check it too, --strict fails when a
+                                   connection has no track
   sim [--csv <dir>]                simulate: operating point, curves, heat and
                                    tests; --csv writes the curves as tables
   test                             run the tests, and fail if one does
@@ -215,7 +217,7 @@ enum Command {
         out: Option<PathBuf>,
         force: bool,
     },
-    Check,
+    Check(code::Checks),
     /// The standard boards.
     Formats,
     /// The makers' stackups and the user's own.
@@ -280,7 +282,7 @@ impl Command {
             Self::New { .. } => "new",
             Self::Import { .. } => "import",
             Self::Export { .. } => "export",
-            Self::Check => "check",
+            Self::Check(_) => "check",
             Self::Formats => "formats",
             Self::Stackups => "stackups",
             Self::Guide => "guide",
@@ -324,7 +326,7 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
         Command::New { name } => code::new(cwd, name),
         Command::Import { from, folder } => code::import(cwd, from, folder),
         Command::Export { out, force } => code::export_kicad(cwd, project, out.as_deref(), *force),
-        Command::Check => code::check(cwd, project),
+        Command::Check(checks) => code::check(cwd, project, *checks),
         Command::Formats => Ok(code::formats()),
         Command::Stackups => Ok(code::stackups(cwd, project)),
         Command::Guide => Ok(json!({ "guide": include_str!("../../../docs/language.md") })),
@@ -427,7 +429,17 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
         }
         ["import", ..] => Err("import needs a KiCad project and the folder to make".to_string()),
         ["export", options @ ..] => export_args(options),
-        ["check"] => Ok(Command::Check),
+        ["check", options @ ..] => {
+            let mut checks = code::Checks::default();
+            for option in options {
+                match *option {
+                    "--kicad" => checks.kicad = true,
+                    "--strict" => checks.strict = true,
+                    _ => return Err("check takes only --kicad and --strict".to_string()),
+                }
+            }
+            Ok(Command::Check(checks))
+        }
         ["formats"] => Ok(Command::Formats),
         ["stackups"] => Ok(Command::Stackups),
         ["guide"] => Ok(Command::Guide),

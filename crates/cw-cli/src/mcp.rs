@@ -82,7 +82,11 @@ const TOOLS: &[Tool] = &[
         name: "check",
         description: "Reads the code, places and routes the board: errors and warnings with line and column, broken design rules, and how many connections have no track. The first run on a large board can take some seconds.",
         effect: Effect::Reads,
-        arguments: &[PROJECT],
+        arguments: &[
+            PROJECT,
+            ("kicad", "boolean", false, "Also KiCad's own electrical and design rules, each finding with its places in the code; needs KiCad"),
+            ("strict", "boolean", false, "Whether a connection without a track is a failure"),
+        ],
     },
     Tool {
         name: "test",
@@ -306,7 +310,7 @@ impl Tool {
             "fetch_part" => vec!["part", "fetch", text("lcsc")],
             _ => return None,
         };
-        let flags = [("gerbers", "--gerbers"), ("model", "--glb"), ("footprints", "--footprints")];
+        let flags = [("gerbers", "--gerbers"), ("model", "--glb"), ("footprints", "--footprints"), ("kicad", "--kicad"), ("strict", "--strict")];
         words.extend(flags.iter().filter(|flag| set(flag.0)).map(|flag| flag.1));
         for (name, option) in [("part", "--part"), ("pages", "--pages")] {
             if !text(name).is_empty() {

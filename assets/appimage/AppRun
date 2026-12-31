@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts the application, or with `cli` as the first word the command line:
+#   Circuitwright.AppImage cli --project blinker check
+here=$(dirname "$(readlink -f "$0")")
+if [ "$1" = cli ]; then
+    shift
+    exec "$here/usr/bin/circuitwright-cli" "$@"
+fi
+exec "$here/usr/bin/circuitwright" "$@"

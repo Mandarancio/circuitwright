@@ -19,6 +19,7 @@ answer with the same JSON.
 | learn the language | `language_guide` | `circuitwright-cli guide` |
 | start a project | `new_project` | `circuitwright-cli new <name>` |
 | find errors, route, check rules | `check` | `circuitwright-cli --project <dir> check` |
+| have KiCad check it too | `check` with `kicad`, `strict` | `… check --kicad --strict` |
 | run the tests | `test` | `… test` |
 | simulate | `simulate` | `… sim` |
 | see what is connected | `nets`, `components` | `… nets`, `… components` |
@@ -94,7 +95,8 @@ have none.
 
 ## Before you say it is done
 
-- `check` is `ok`, with no `problems`, no `violations` and `unrouted` 0. A problem
+- `check` is `ok`, with no `problems`, no `violations` and `unrouted` 0. With
+  KiCad 10 installed, run it with `kicad` and `strict` too, and mend what it finds. A problem
   with a `rule` is the linter's: mend the circuit, or, only where it is meant, add
   `# allow: <rule>` and the reason to the part's line.
 - Where a data sheet asks for something that the linter does not check and that

@@ -72,6 +72,9 @@ pub struct Settings {
     pub follow: bool,
     /// Whether they also zoom, for the part to be seen well.
     pub follow_zoom: bool,
+    /// Whether connections without a track count as errors in the window.
+    /// The command line has `check --strict` for that.
+    pub strict: bool,
     /// How much larger than usual everything in the window is.
     pub scale: f32,
     /// The keys of the window's commands that are not the usual ones:
@@ -90,6 +93,7 @@ impl Default for Settings {
             easyeda: false,
             follow: true,
             follow_zoom: true,
+            strict: false,
             scale: 1.0,
             keys: BTreeMap::new(),
         }

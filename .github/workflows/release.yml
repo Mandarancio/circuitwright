@@ -1,0 +1,44 @@
+name: Release
+
+# A tag such as v0.1.0 makes a release with the AppImage. By hand it only
+# builds the AppImage, to try it.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    # An older system, so that it runs on newer ones too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: The tag is the version of the programs
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(sh assets/appimage/build.sh --version)"
+      - name: Fetch appimagetool
+        run: |
+          curl --fail --location --output "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+      - run: sh assets/appimage/build.sh dist
+        env:
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN: 1
+      - name: Try it
+        run: dist/Circuitwright-*.AppImage cli --project examples/blinker check --strict
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: dist/*
+      - name: Make the release
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Circuitwright ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

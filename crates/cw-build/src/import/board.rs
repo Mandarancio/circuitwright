@@ -7,7 +7,7 @@ use cw_kicad::sexpr::Sexp;
 use cw_pcb::{Board, Footprint, Layer, copper};
 
 use super::circuit::{Circuit, wrapped};
-use super::{BOARD_VERSION, current, library, lists, number, of, some, string};
+use super::{BOARD_VERSION, current, library, rules, lists, number, of, some, string};
 use crate::edit;
 
 type Point = [f64; 2];
@@ -20,7 +20,7 @@ pub(crate) struct Layout {
     pub board: Board,
     /// The expression of each of its footprints.
     pub footprints: Vec<Vec<Sexp>>,
-    items: Vec<Sexp>,
+    pub items: Vec<Sexp>,
 }
 
 impl Layout {
@@ -68,6 +68,7 @@ pub(crate) fn code(
     circuit: &Circuit,
     name: &str,
     class: &serde_json::Value,
+    classes: &[rules::Class],
     notes: &mut Vec<String>,
 ) -> Vec<String> {
     let board = &layout.board;
@@ -87,7 +88,7 @@ pub(crate) fn code(
         _ if board.copper().len() > 2 => add(format!("layers {}", board.copper().len())),
         _ => {}
     }
-    let width = rules(board, class, &mut add, notes);
+    let (clearance, width, via) = design_rules(board, class, &mut add, notes);
     add(String::new());
 
     holes(layout, circuit, &moved, &mut add, notes);
@@ -129,20 +130,31 @@ pub(crate) fn code(
         let all = bars.iter().all(|(_, bars)| *bars);
         let what: Vec<&str> = bars.iter().filter(|(_, bars)| *bars && !all).map(|(what, _)| *what).collect();
         let what = if what.is_empty() { String::new() } else { format!("{} ", what.join(", ")) };
-        let copper = board.copper();
-        let on: Vec<String> = copper.iter().filter(|layer| area.on(**layer)).map(|layer| edit::layer(*layer)).collect();
-        let on = if on.len() == copper.len() { String::new() } else { format!(" on {}", on.join(", ")) };
-        add(corners(&format!("keepout {what}"), &moved.all(&area.polygon), &on));
+        add(corners(&format!("keepout {what}"), &moved.all(&area.polygon), &on_layers(board, &area.layers)));
+    }
+    for area in &board.areas {
+        let name = match area.name.chars().all(|one| one.is_ascii_alphanumeric() || one == '_') && !area.name.starts_with(|one: char| one.is_ascii_digit()) {
+            true => area.name.clone(),
+            false => format!("\"{}\"", area.name.replace(['"', '\\'], "_")),
+        };
+        add(corners(&format!("area {name} "), &moved.all(&area.polygon), &on_layers(board, &area.layers)));
     }
     add(String::new());
-    tracks(board, circuit, &nets, &moved, width, &mut add, notes);
-    if board.segments.is_empty() && board.vias.is_empty() {
+    let laid = !board.segments.is_empty() || !board.vias.is_empty();
+    rules::lines(classes, board, circuit, &nets, laid, (clearance, via), notes).into_iter().for_each(&mut add);
+    // The width of a net in a class is that of the class, so it is told.
+    let classed: Vec<usize> = classes.iter().flat_map(|class| &class.nets).copied().collect();
+    tracks(board, circuit, &nets, &moved, (width, &classed), &mut add, notes);
+    if !laid {
         add("# There are no tracks in KiCad yet. This line has them laid:".into());
         add("# route all".into());
     }
-    let keepouts = lists(&layout.items, "zone").filter(|zone| lists(zone, "keepout").next().is_some()).count();
-    if keepouts > board.keepouts.len() {
-        let left = keepouts - board.keepouts.len();
+    let only_parts = |bars: &[Sexp]| {
+        let bars = |what: &str| lists(bars, what).any(|bar| string(bar, 1) == Some("not_allowed"));
+        (bars("pads") || bars("footprints")) && !(bars("tracks") || bars("vias") || bars("copperpour"))
+    };
+    let left = lists(&layout.items, "zone").filter(|zone| lists(zone, "keepout").any(only_parts)).count();
+    if left > 0 {
         notes.push(format!("Areas to keep free of parts or pads, which the language has not: {left}"));
     }
     lines.push("}".into());
@@ -150,6 +162,13 @@ pub(crate) fn code(
     let mut lines: Vec<String> = lines.into_iter().map(|line| line.trim_end().to_string()).collect();
     lines.dedup_by(|a, b| a.is_empty() && b.is_empty());
     lines
+}
+
+/// The end of a line for what is not on all layers.
+fn on_layers(board: &Board, layers: &[Layer]) -> String {
+    let copper = board.copper();
+    let on: Vec<String> = copper.iter().filter(|layer| layers.is_empty() || layers.contains(layer)).map(|layer| edit::layer(*layer)).collect();
+    if on.len() == copper.len() { String::new() } else { format!(" on {}", on.join(", ")) }
 }
 
 /// The line for one that the user has for all projects.
@@ -205,8 +224,8 @@ fn usual_via(board: &Board) -> Option<Point> {
 }
 
 /// The rules, by the default class of nets and by the vias there are.
-/// Returns the usual width of a track.
-fn rules(board: &Board, class: &serde_json::Value, add: &mut impl FnMut(String), notes: &mut Vec<String>) -> f64 {
+/// Returns the usual distance between nets, width of a track and via.
+fn design_rules(board: &Board, class: &serde_json::Value, add: &mut impl FnMut(String), notes: &mut Vec<String>) -> (f64, f64, Point) {
     let said = |name: &str| class[name].as_f64().filter(|size| *size > 0.0);
     let usual = cw_pcb::Rules::default();
     let via = usual_via(board).unwrap_or([said("via_diameter").unwrap_or(usual.via_size), said("via_drill").unwrap_or(usual.via_drill)]);
@@ -221,7 +240,7 @@ fn rules(board: &Board, class: &serde_json::Value, add: &mut impl FnMut(String),
     add(format!("    track_width {}mm", edit::number(width)));
     add(format!("    via         {}mm {}mm", edit::number(via[0]), edit::number(via[1])));
     add("}".into());
-    width
+    (clearance, width, via)
 }
 
 /// The holes of the board, and what else of it is no part of the circuit.
@@ -323,7 +342,8 @@ fn tracks(
     circuit: &Circuit,
     nets: &HashMap<usize, usize>,
     moved: &Moved,
-    usual: f64,
+    // The usual width, and the nets whose class has one of its own.
+    (usual, classed): (f64, &[usize]),
     add: &mut impl FnMut(String),
     notes: &mut Vec<String>,
 ) {
@@ -374,7 +394,7 @@ fn tracks(
         }
         for run in &runs {
             let corners: Vec<_> = run.corners.iter().map(|(at, layer)| (*at, *layer, None)).collect();
-            let width = Some(run.width).filter(|width| (width - usual).abs() > 1e-6);
+            let width = Some(run.width).filter(|width| classed.contains(&net) || (width - usual).abs() > 1e-6);
             let line = edit::track(name, &corners, None, width);
             let steps: Vec<String> = line.split(" to ").map(String::from).collect();
             add(wrapped("", &steps, " to ", "").replace("\n    ", "\n        "));

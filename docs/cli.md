@@ -22,6 +22,7 @@ folder of code begins with its `main.ecl`.
 ```sh
 circuitwright-cli new blinker                      # a folder with a circuit to start from
 circuitwright-cli --project blinker check          # errors, design rules, missing tracks
+circuitwright-cli --project blinker check --strict --kicad   # and KiCad's own checks
 circuitwright-cli --project blinker sim            # operating point, curves, heat, tests
 circuitwright-cli --project blinker sim --csv out  # and the curves as tables in out/
 circuitwright-cli --project blinker test           # only the tests; exit code 1 if one fails
@@ -36,8 +37,13 @@ circuitwright-cli stackups                         # the makers' stackups, the p
 
 - `check` fails with `problems` when the code has errors, and with
   `design_rules` when the board breaks its rules. Connections that have no track
-  yet are counted in `board.unrouted`, and are no failure. `board.layers` is
+  yet are counted in `board.unrouted`, and are no failure without `--strict`, which
+  fails with `unrouted`. `board.layers` is
   how many layers of copper it has. `board.outline_in_code` is false when the code gives no size: the edge is then only a guess.
+- `check --kicad` also has KiCad check the schematic (ERC), the board (DRC) and
+  whether the two agree. `kicad.findings` has what it finds, with the lines of the code it is
+  about in `places`. Errors fail with `kicad_rules`; warnings do not. It needs
+  `kicad-cli`, from KiCad 10. See [KiCad's checks](#kicads-checks).
 - The tracks of a board that takes a while are kept in `.elec/routes`, and only
   what has changed is routed again. Delete the file to route all of it anew.
 - `sim` lists the parts it left out for want of a model in `left_out`.
@@ -70,14 +76,69 @@ in the KiCad project. It needs `kicad-cli`, from KiCad 10.
   schematic is made anew.
 - A sheet that is used several times becomes a file for each use.
 
+- The net classes become `route` and `pair` lines with their `class`. On a board that has
+  its tracks they end with `off`, so that the router adds nothing.
+- The design rules (`.kicad_dru`), the severities and the exclusions come along, as told below.
+
 In the application both are in the File menu, and the import in the welcome dialog.
+
+## KiCad's checks
+
+`check --kicad`, or **Check with KiCad** in the Problems view, goes by two files
+beside `main.ecl`, both optional. An import makes them, and `export` passes them on.
+For a project that you already have, **File > Checks and KiCad rules…** takes them from a
+`.kicad_pro` or `.kicad_dru`. The same dialog makes connections without a track count as
+errors in the application, as `check --strict` does here.
+
+- `kicad.kicad_dru`: design rules in KiCad's own language. The autorouter also
+  goes by the simple ones: see [the language guide](language.md).
+- `kicad.toml`: how much each check counts, and findings that are meant to be so:
+
+```toml
+[board]                      # `error`, `warning` or `ignore`
+silk_overlap = "ignore"
+
+[schematic]
+pin_to_pin = "error"
+
+[[excluded]]
+check = "courtyards_overlap"
+of = ["J1", "U3"]            # the parts and nets that it is about
+why = "The shield goes over the connector"
+```
+
+`# allow: courtyards_overlap` on the line of a part does the same as an exclusion. KiCad
+knows its exclusions by the exact place on the board, so `export` does not write
+them: in KiCad itself such findings show again.
+
+`kicad.open_pins` counts pins without a connection, which the linter's own rule
+`unconnected` looks at.
 
 ## In CI
 
 To check a project on each change:
 
 ```sh
-circuitwright-cli --project board check && circuitwright-cli --project board test
+circuitwright-cli --project board check --strict --kicad
+circuitwright-cli --project board test
+```
+
+The first fails on errors, broken rules, connections without a track and what KiCad
+takes for an error. Leave `--kicad` out where KiCad 10 is not installed. As a job on GitHub:
+
+```yaml
+jobs:
+  board:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          sudo add-apt-repository --yes ppa:kicad/kicad-10.0-releases
+          sudo apt-get update
+          sudo apt-get install --yes kicad ngspice
+      - run: cargo install --locked --git https://github.com/Mandarancio/circuitwright cw-cli
+      - run: circuitwright-cli --project board check --strict --kicad
+      - run: circuitwright-cli --project board test
 ```
 
 ## Rules of the linter

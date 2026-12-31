@@ -224,6 +224,18 @@ pub fn draw(
         painter.add(PathShape::closed_line(area.polygon.iter().map(|corner| at(*corner)).collect(), stroke));
     }
 
+    // An area with a name is told by its edge alone.
+    for area in &board.areas {
+        let ink = theme::ACCENT.gamma_multiply(if area.on(layer) { 0.8 } else { 0.3 });
+        let corners: Vec<egui::Pos2> = area.polygon.iter().map(|corner| at(*corner)).collect();
+        let closed: Vec<egui::Pos2> = corners.iter().chain(corners.first()).copied().collect();
+        painter.extend(egui::Shape::dashed_line(&closed, egui::Stroke::new(1.0, ink), 6.0, 4.0));
+        if let Some(first) = corners.iter().min_by(|a, b| (a.y + a.x).total_cmp(&(b.y + b.x))) {
+            let font = egui::FontId::proportional(11.0);
+            painter.text(*first + egui::vec2(3.0, 2.0), egui::Align2::LEFT_TOP, &area.name, font, ink);
+        }
+    }
+
     let heat: std::collections::HashMap<&str, egui::Color32> =
         scene.thermal.map(theme::warm_parts).unwrap_or_default();
     for footprint in &board.footprints {

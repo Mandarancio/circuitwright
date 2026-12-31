@@ -76,8 +76,8 @@ pub(crate) fn lay(
     // Only now all of it is there.
     for (span, pieces) in laid {
         let near = pieces.iter().filter_map(|piece| {
-            let (what, gap) = nearest(board, piece.net, piece.line, piece.width, &piece.layers)?;
-            let least = if what == Obstacle::Edge { cw_pcb::EDGE } else { plan.rules.clearance };
+            let (what, gap, least) =
+                nearest(board, piece.net, piece.line, piece.width, &piece.layers, plan.rules.clearance)?;
             // As much as KiCad overlooks, too.
             (gap < least - 1e-3).then_some((what, gap, least))
         });

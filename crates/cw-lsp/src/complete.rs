@@ -60,6 +60,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("board", "label", "where a part's name is on the silkscreen, from the part: `label R1 at 0, -2`"),
     ("board", "plane", "fills a layer with a net: `plane GND on inner1`"),
     ("board", "keepout", "an area without copper: `keepout 40, 0 to 60, 12`, or `keepout planes 40, 0 to 60, 12 on top`"),
+    ("board", "area", "a part of the board with a name: `area HV 40, 0 to 60, 12 clearance 0.6mm`, for `route all 0.4mm at HV` too"),
     ("board", "size", "how large the board is, in mm: `size 100, 80 corner 3`"),
     ("board", "format", "a standard board or case: `format din_4`"),
     ("board", "outline", "the board's edge by its corners: `outline 0, 0 to 50, 0 to 50, 30`"),
@@ -101,6 +102,8 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("on board", "mirrored", "seen from behind: `mirrored`"),
     ("on board", "size", "how high the letters are, in mm: `size 1.5`"),
     ("on board", "off", "leaves it out: `route SDA off`, `label R1 off`"),
+    ("on board", "clearance", "what a net, or all in an area, keeps from other nets: `clearance 0.6mm`"),
+    ("on board", "class", "the class of nets it is in, as KiCad's rules call it: `class HV`"),
     ("on board", "gap", "what is between the tracks of a pair"),
     ("on board", "within", "how much lengths may differ, or the region of a plane"),
     ("on board", "to", "the next corner: `0, 0 to 50, 30`"),
@@ -268,9 +271,15 @@ impl Project {
                         Some(_) => Vec::new(),
                     },
                     // After the width: `route all 0.15mm at U3`.
-                    "route" if matches!(last, Some(Token::Number { .. })) => {
-                        words("on board").into_iter().filter(|word| word.label == "at").collect()
+                    "route" | "pair" | "area" if matches!(last, Some(Token::Number { .. })) => {
+                        let known: &[&str] = match first {
+                            "route" => &["clearance", "class", "at", "off"],
+                            "pair" => &["gap", "clearance", "class", "off"],
+                            _ => &["to", "on", "clearance"],
+                        };
+                        words("on board").into_iter().filter(|word| known.contains(&word.label.as_str())).collect()
                     }
+                    "area" => Vec::new(),
                     "route" if line.iter().any(|t| matches!(t, Token::Ident { name, .. } if name == "at")) => {
                         self.things(scope)
                     }

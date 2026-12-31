@@ -157,7 +157,6 @@ impl Field {
 
     /// Takes in the copper the fill has to keep off.
     fn keep_clear(&mut self, board: &Board, zone: &Zone) {
-        let room = zone.clearance + SPARE;
         let foreign = |net: usize| net != zone.net;
         if board.outline.len() >= 3 {
             self.keep_within(&board.outline, EDGE);
@@ -166,8 +165,12 @@ impl Field {
             self.keep_to(&area.polygon, SPARE, false);
         }
         // Another plane that lies over this one.
+        let space = |net: usize, from: [f64; 2], to: [f64; 2]| {
+            board.clearance([zone.net, net], (from, to), zone.layer, zone.clearance) + SPARE
+        };
         for other in &board.zones {
             if other.layer == zone.layer && other.priority > zone.priority && foreign(other.net) {
+                let room = zone.clearance.max(board.space(other.net, 0.0)).max(board.space(zone.net, 0.0)) + SPARE;
                 self.keep_to(&other.polygon, room, false);
             }
         }
@@ -175,6 +178,7 @@ impl Field {
             let centre = footprint.pad_centre(pad);
             let half = pad.reach();
             if foreign(pad.net) {
+                let room = space(pad.net, centre, centre);
                 self.keep(centre, centre, half + room, |at| line_to_pad(at, at, pad, centre) - room);
                 continue;
             }
@@ -186,11 +190,11 @@ impl Field {
             });
         }
         for track in board.segments.iter().filter(|t| foreign(t.net) && t.layer == zone.layer) {
-            let room = room + track.width / 2.0;
+            let room = space(track.net, track.start, track.end) + track.width / 2.0;
             self.keep(track.start, track.end, room, |at| to_line(at, track.start, track.end) - room);
         }
         for via in board.vias.iter().filter(|via| foreign(via.net) && via.on(zone.layer)) {
-            let room = room + via.size / 2.0;
+            let room = space(via.net, via.at, via.at) + via.size / 2.0;
             self.keep(via.at, via.at, room, |at| to_line(at, via.at, via.at) - room);
         }
     }
@@ -410,7 +414,8 @@ pub fn strips(polygon: &[[f64; 2]]) -> Vec<[[f64; 2]; 4]> {
         .map(|(a, b)| if a[1] < b[1] { (a, b) } else { (b, a) })
         .collect();
     sides.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
-    let (mut next, mut here): (usize, Vec<([f64; 2], [f64; 2])>) = (0, Vec::new());
+    type Side = ([f64; 2], [f64; 2]);
+    let (mut next, mut here): (usize, Vec<Side>) = (0, Vec::new());
     let mut strips = Vec::new();
     for two in levels.windows(2) {
         let (top, bottom) = (two[0], two[1]);

@@ -169,7 +169,7 @@ pub fn all_passed(outcomes: &[Outcome]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit {
     use super::*;
     use cw_lang::ast;
 

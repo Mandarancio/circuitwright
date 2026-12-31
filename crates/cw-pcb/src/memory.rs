@@ -108,8 +108,11 @@ fn nets(board: &Board, plan: &Plan) -> BTreeMap<usize, String> {
                 text += &format!("on {layer:?} {width:.4}\n");
             }
         }
+        if let Some((_, space)) = board.spacing.iter().find(|own| own.0 == net) {
+            text += &format!("space {space:.4}\n");
+        }
         for near in plan.near.iter().filter(|near| near.net == net) {
-            text += &format!("near {:.4?} {:.4}\n", near.area, near.width);
+            text += &format!("near {:.4?} {:?} {} {:.4}\n", near.polygon, near.layers, near.reach, near.width);
         }
         for pair in plan.pairs.iter().filter(|pair| pair.nets.contains(&net)) {
             let other = pair.nets[usize::from(pair.nets[0] == net)];
@@ -130,7 +133,12 @@ fn nets(board: &Board, plan: &Plan) -> BTreeMap<usize, String> {
 
 fn rules(board: &Board, plan: &Plan) -> String {
     let wider = plan.wider.as_ref().map(|wider| &wider.layers);
-    digest(&format!("{VERSION} {:?} {:?} {wider:?}", plan.rules, board.copper()))
+    let mut text = format!("{VERSION} {:?} {:?} {wider:?}", plan.rules, board.copper());
+    let areas: Vec<_> = board.areas.iter().filter(|area| area.clearance.is_some()).collect();
+    if !areas.is_empty() {
+        text += &format!(" {areas:.4?}");
+    }
+    digest(&text)
 }
 
 /// The number of the whole board.
@@ -219,23 +227,28 @@ impl Kept {
     /// pads, the edge and the planes of others.
     fn fits(&self, board: &Board, net: usize, clearance: f64) -> bool {
         let layers = board.copper();
+        // Nothing for two that are on no layer together.
+        let least = |other: usize, line: ([f64; 2], [f64; 2]), on: &dyn Fn(Layer) -> bool| {
+            let on = layers.iter().filter(|layer| on(**layer));
+            on.map(|layer| board.clearance([net, other], line, *layer, clearance)).fold(f64::NEG_INFINITY, f64::max)
+        };
         let clear = |from: [f64; 2], to: [f64; 2], width: f64, on: &dyn Fn(Layer) -> bool| {
             board.pads().all(|(part, pad)| {
                 pad.net == net
-                    || !layers.iter().any(|layer| on(*layer) && pad_on(pad, *layer))
-                    || line_to_pad(from, to, pad, part.pad_centre(pad)) - width / 2.0 >= clearance - 1e-6
+                    || line_to_pad(from, to, pad, part.pad_centre(pad)) - width / 2.0
+                        >= least(pad.net, (from, to), &|layer| on(layer) && pad_on(pad, layer)) - 1e-6
             })
         };
         // Clear of what is laid by hand.
         let clear = |from: [f64; 2], to: [f64; 2], width: f64, on: &dyn Fn(Layer) -> bool| {
-            let far = |line: ([f64; 2], [f64; 2]), other: f64| {
-                between_lines((from, to), line) - (width + other) / 2.0 >= clearance - 1e-6
+            let far = |line: ([f64; 2], [f64; 2]), other: f64, net: usize| {
+                between_lines((from, to), line) - (width + other) / 2.0 >= least(net, (from, to), on) - 1e-6
             };
             clear(from, to, width, on)
                 && board.segments.iter().all(|track| {
-                    track.net == net || !on(track.layer) || far((track.start, track.end), track.width)
+                    track.net == net || !on(track.layer) || far((track.start, track.end), track.width, track.net)
                 })
-                && board.vias.iter().all(|via| via.net == net || far((via.at, via.at), via.size))
+                && board.vias.iter().all(|via| via.net == net || far((via.at, via.at), via.size, via.net))
         };
         // On its own pads it may be as near to the edge as they are.
         let at_home = |at: [f64; 2]| {

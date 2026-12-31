@@ -10,6 +10,7 @@
 mod board;
 mod circuit;
 pub(crate) mod library;
+mod rules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -152,8 +153,12 @@ fn convert(source: &Source, copy: &Path, made: &Path) -> Result<Imported, String
     let layout = layout.filter(|layout| !layout.board.footprints.is_empty());
     let mut library = library::Library::new(made, &source.folder);
     circuit.name_kinds(&symbols, &mut library)?;
+    let project = settings(source);
+    let mut classes = Vec::new();
     if let Some(layout) = &layout {
         circuit.name_copper(&layout.board);
+        classes = rules::classes(&project, &layout.board, &mut notes);
+        circuit.name_classes(&classes, &layout.board);
         library.footprints(layout, &mut circuit, &mut notes)?;
     }
     library.missing(&circuit, &mut notes)?;
@@ -173,7 +178,7 @@ fn convert(source: &Source, copy: &Path, made: &Path) -> Result<Imported, String
     if let Some(layout) = &layout {
         let file = files.len();
         files.push(BOARD_FILE.into());
-        let text = board::code(layout, &circuit, &source.name, &rules(source), &mut notes);
+        let text = board::code(layout, &circuit, &source.name, &default_class(&project), &classes, &mut notes);
         lines.extend(text.into_iter().map(|text| Line { file, text }));
     }
 
@@ -184,6 +189,18 @@ fn convert(source: &Source, copy: &Path, made: &Path) -> Result<Imported, String
     let wrong: Vec<&str> = wrong.collect();
     if !wrong.is_empty() {
         notes.push(format!("These nets do not join the same pins as in KiCad: {}", some(&wrong)));
+    }
+    let said = std::fs::read_to_string(source.folder.join(format!("{}.kicad_dru", source.name))).ok();
+    let mut carried = rules::carried(&project, said, &sheets, layout.as_ref(), &circuit, &mut notes);
+    if let (Some(text), Some(layout)) = (&mut carried.rules, &layout) {
+        *text = rules::renamed(text, &layout.board, &crate::kicad::net_names(&lowered, &source.name));
+    }
+    carried.write(made)?;
+    if carried.rules.is_some() {
+        // The router tells which of the rules it does not go by.
+        let design = Design::open_unrouted(&made.join("main.ecl"));
+        let told = design.problems.iter().filter(|problem| problem.message.contains(crate::carried::RULES));
+        notes.extend(told.map(|problem| problem.message.clone()));
     }
     write(made, &files, &lines, &source.name, &notes)?;
     Ok(Imported {
@@ -339,10 +356,14 @@ fn current(path: &Path, kind: &str, least: f64) -> Option<Vec<Sexp>> {
     read()
 }
 
-/// The design rules of the project: those of its default class of nets.
-fn rules(source: &Source) -> serde_json::Value {
+/// The settings of the project.
+fn settings(source: &Source) -> serde_json::Value {
     let text = std::fs::read_to_string(source.folder.join(format!("{}.kicad_pro", source.name)));
-    let project: serde_json::Value = text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    text.ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// The design rules of the project: those of its default class of nets.
+fn default_class(project: &serde_json::Value) -> serde_json::Value {
     let classes = project["net_settings"]["classes"].as_array().cloned().unwrap_or_default();
     classes.into_iter().find(|class| class["name"] == "Default").unwrap_or_default()
 }

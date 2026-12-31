@@ -86,6 +86,9 @@ fn a_comment_allows_it() {
     assert_eq!(with("U1 = chip   # allow: decoupling"), [""; 0]);
     assert_eq!(with("U1 = chip   // allow: outputs, decoupling  the module has one"), [""; 0]);
     assert_eq!(with("# allow: decoupling\nU1 = chip"), [""; 0]);
+    // KiCad's own checks have names that the linter need not know.
+    let kicads = lint(&format!("U1 = chip   # allow: decoupling, courtyards_overlap\n{POWERED}"));
+    assert!(kicads.is_empty(), "{kicads:?}");
     // Another rule, another line.
     assert_eq!(with("U1 = chip   # allow: outputs"), ["decoupling"]);
     assert_eq!(with("# allow: decoupling\n\nU1 = chip"), ["decoupling"]);
