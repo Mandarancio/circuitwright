@@ -396,8 +396,8 @@ Then first steps and release:
 
 - [x] Clear first run without KiCad: make the blinker example work, or show one "install KiCad 10 first" message
 - [x] Add a strict option to `check` that fails on unrouted connections, and use it in the CI example (`docs/cli.md`)
-- [ ] Tag a release with an AppImage to download (the script and the workflow are there; the tag is not)
+- [x] Tag a release with an AppImage to download
 - [x] Automatic GitHub build and tests with KiCad 10 and ngspice
 - [x] Shorten the README: a one-line pitch, the video, install and first steps
 - [x] Move the feature list and detailed documentation to separate pages
-- [ ] Create a web page for the project (it is in `site/`; GitHub Pages has to be switched on)
+- [x] Create a web page for the project

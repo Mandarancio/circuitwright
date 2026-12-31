@@ -2,6 +2,10 @@
 
 **Write a circuit as code, and see its schematic, board and simulation as you type.**
 
+[Web page](https://mandarancio.github.io/circuitwright/) ·
+[Download](https://github.com/Mandarancio/circuitwright/releases/latest) ·
+[Documentation](#documentation)
+
 [![From an empty project to four inputs on a board, then the whole instrument with its stackup, Edit mode and 3D view](docs/images/showcase.webp)](docs/video/showcase.mp4)
 
 [The whole video](docs/video/showcase.mp4) (4:25, captions, no sound) goes from the first
@@ -42,16 +46,25 @@ writes KiCad 10 projects. [All features](docs/features.md)
 
 ## Install
 
-You need a recent stable [Rust](https://rustup.rs). From the root of this repository:
+Download the AppImage from the
+[latest release](https://github.com/Mandarancio/circuitwright/releases/latest), for Linux
+on x86-64, and start it:
+
+```sh
+chmod +x Circuitwright-*-x86_64.AppImage
+./Circuitwright-*-x86_64.AppImage             # the application
+./Circuitwright-*-x86_64.AppImage cli --help  # the command line
+```
+
+Or build it, with a recent stable [Rust](https://rustup.rs), from the root of this
+repository:
 
 ```sh
 cargo xtask install
 ```
 
 This installs `circuitwright` (the application, `cw` for short) and `circuitwright-cli`
-(`cw-cli`), and adds the application to your menu. From the first release on, the
-[releases](https://github.com/Mandarancio/circuitwright/releases) have an AppImage that
-needs no Rust.
+(`cw-cli`), and adds the application to your menu.
 
 Install [KiCad 10](https://www.kicad.org/download) with its libraries for the parts in
 them, the 3D view and Gerbers, and [ngspice](https://ngspice.sourceforge.io) for
