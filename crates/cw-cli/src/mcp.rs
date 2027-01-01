@@ -127,7 +127,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fpga_timing",
-        description: "How fast the designs of the project's FPGAs are, for Lattice's iCE40 and ECP5: the fastest clock against the one that the code asks for, and how much of the chip is used. Needs Yosys and nextpnr; may take minutes.",
+        description: "How fast the designs of the project's FPGAs are, for Lattice's iCE40 and ECP5, AMD's 7 series, the GateMate and Gowin: the fastest clock against the one that the code asks for, and how much of the chip is used. Needs Yosys and nextpnr; may take minutes.",
         effect: Effect::Reads,
         arguments: &[PROJECT],
     },

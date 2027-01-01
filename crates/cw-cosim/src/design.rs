@@ -19,9 +19,24 @@ const INOUTS: &str = "--pins-inout-enables";
 pub const PORTS: usize = Bits::BITS as usize;
 /// Our models of the cells that a maker's FPGA has, for designs that name them.
 const PRIMITIVES: &str = include_str!("primitives.v");
-/// Those of them that make a clock, for which the design needs a time of its
-/// own.
-const CLOCKS: [&str; 3] = ["SB_PLL40_", "SB_HFOSC", "SB_LFOSC"];
+/// Those of other makers than Lattice, which use the PLL of the others.
+const MAKERS: &str = include_str!("makers.v");
+/// Those of all that make a clock or wait, for which the design needs a time of
+/// its own.
+const CLOCKS: [&str; 16] = [
+    "SB_PLL40_CORE", "SB_PLL40_PAD", "SB_HFOSC", "SB_LFOSC", "MMCME2_ADV", "MMCME2_BASE", "PLLE2_ADV", "PLLE2_BASE", "CC_PLL", "CC_USR_RSTN",
+    "rPLL", "PLLVR", "OSC", "OSCH", "OSCZ", "OSCO",
+];
+
+/// Whether a text has one of these as a word.
+fn names_one(text: &str, words: &[&str]) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| words.contains(&word))
+}
+
+/// The modules that a file of ours has.
+fn modules(text: &str) -> Vec<&str> {
+    text.lines().filter_map(|line| line.strip_prefix("module ")?.split([' ', '(', '#']).next()).collect()
+}
 
 /// A port of a design that is on a net of the board.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -270,15 +285,20 @@ impl Design {
             command.current_dir(&scratch.0);
             command
         };
-        let timing = if CLOCKS.iter().any(|name| read.contains(name)) { "--timing" } else { "--no-timing" };
+        let timing = if names_one(&read, &CLOCKS) { "--timing" } else { "--no-timing" };
         std::fs::write(scratch.0.join("design.sv"), &read).map_err(made)?;
         std::fs::write(scratch.0.join("primitives.v"), PRIMITIVES).map_err(made)?;
+        std::fs::write(scratch.0.join("makers.v"), MAKERS).map_err(made)?;
         let mut options = vec!["--cc", "--exe", timing, "--timescale", "1ps/1ps", "-Wno-fatal", "--prefix", "Vdesign", "-Mdir", "made", "design.sv", "harness.cpp"];
-        if read.contains("SB_") {
+        let others = names_one(&read, &modules(MAKERS));
+        if others || read.contains("SB_") {
             options.extend(["-v", "primitives.v"]);
         }
+        if others {
+            options.extend(["-v", "makers.v"]);
+        }
         // An `input` of the design on the pin of a cell that goes both ways.
-        if read.contains("SB_IO") {
+        if read.contains("SB_IO") || names_one(&read, &["IOBUF", "CC_IOBUF"]) {
             options.push("-Wno-ASSIGNIN");
         }
         if let Some(top) = &top {

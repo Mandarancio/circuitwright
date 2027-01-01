@@ -156,8 +156,9 @@ What the trial showed, to be kept in mind:
 
 By the open tools: openXC7 and Project X-Ray for the 7 series, Project Peppercorn for the GateMate, Project Apicula for Gowin. Each with Yosys and nextpnr.
 
-- [ ] The files of pins: XDC, CCF and CST, with pulls, drive and clocks as far as each has words for them
-- [ ] Which pins are free, which take a clock, and which supply feeds the bank of each
-- [ ] The timing check
-- [ ] Models of the makers' cells, such as PLLs, that designs name
-- [ ] The tools in the settings, with their guide; the docs, an example of each for the tests
+- [x] The files of pins: XDC, CCF and CST, with pulls, drive and clocks as far as each has words for them
+- [x] Which pins are free, which take a clock, and which supply feeds the bank of each
+- [x] The timing check, tried on a Zynq 7020, a GateMate A1, a GW1NR-9C and a GW2A-18C
+- [x] Models of the makers' cells, such as PLLs, that designs name
+- [x] The tools in the settings, with their guide, and the docs
+- [ ] Later: bitstreams and loading them, `CC_PLL_ADV`, serialisers and fast pins, multipliers and memories of the chips by name, the GW5A's `PLLA`, and a guide that builds openXC7

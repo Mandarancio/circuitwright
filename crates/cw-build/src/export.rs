@@ -52,6 +52,12 @@ pub fn build(
             let path = dir.join(format!("{}.{}", fpga.reference, format.extension()));
             write(&path, text.as_bytes())?;
             files.push(path);
+            let clocks = cw_doc::fpga::clocks(fpga);
+            if format.clocks_apart() && !clocks.is_empty() {
+                let path = dir.join(format!("{}.sdc", fpga.reference));
+                write(&path, clocks.as_bytes())?;
+                files.push(path);
+            }
         }
     }
     let Some(board) = &lowered.board else { return Ok(files) };

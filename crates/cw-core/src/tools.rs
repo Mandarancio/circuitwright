@@ -38,6 +38,10 @@ pub const GHDL: &str = "ghdl";
 pub const YOSYS: &str = "yosys";
 pub const NEXTPNR_ICE40: &str = "nextpnr-ice40";
 pub const NEXTPNR_ECP5: &str = "nextpnr-ecp5";
+/// That of Cologne Chip's GateMate and of Gowin.
+pub const NEXTPNR_HIMBAECHEL: &str = "nextpnr-himbaechel";
+/// The same program, built for AMD's 7 series.
+pub const OPENXC7: &str = "openxc7";
 pub const MAKE: &str = "make";
 pub const COMPILER: &str = "cxx";
 pub const CMAKE: &str = "cmake";
@@ -53,7 +57,7 @@ pub const RUST_ANALYZER: &str = "rust-analyzer";
 pub const VERIBLE: &str = "verible";
 pub const VHDL_LS: &str = "vhdl-ls";
 
-pub const TOOLS: [Tool; 22] = [
+pub const TOOLS: [Tool; 24] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -103,6 +107,14 @@ pub const TOOLS: [Tool; 22] = [
         site: "https://github.com/YosysHQ/oss-cad-suite-build/releases",
         packages: &[("apt", "nextpnr-ecp5"), ("dnf", "nextpnr")],
         ..program(NEXTPNR_ECP5, "nextpnr for ECP5", "Finds how fast a design is on Lattice's ECP5", "nextpnr-ecp5")
+    },
+    Tool {
+        site: "https://github.com/YosysHQ/oss-cad-suite-build/releases",
+        ..program(NEXTPNR_HIMBAECHEL, "nextpnr for GateMate and Gowin", "Finds how fast a design is on Cologne Chip's GateMate and on Gowin's FPGAs", "nextpnr-himbaechel")
+    },
+    Tool {
+        site: "https://github.com/openXC7/toolchain-nix",
+        ..program(OPENXC7, "openXC7", "Finds how fast a design is on AMD's 7 series: a nextpnr-himbaechel built for these", "nextpnr-himbaechel")
     },
     Tool {
         site: "https://www.gnu.org/software/make/",
@@ -272,10 +284,10 @@ pub const GOALS: [Goal; 12] = [
     Goal {
         id: "timing",
         name: "FPGA timing",
-        about: "Whether a design is fast enough on its iCE40 or ECP5",
-        tools: &[VERILATOR, YOSYS, NEXTPNR_ICE40, NEXTPNR_ECP5],
-        either: &[NEXTPNR_ICE40, NEXTPNR_ECP5],
-        then: "\u{201c}Check the timing of the FPGA\u{201d} tells the fastest clock. Of the two nextpnr only the one for your FPGA is needed.",
+        about: "Whether a design is fast enough on its FPGA",
+        tools: &[VERILATOR, YOSYS, NEXTPNR_ICE40, NEXTPNR_ECP5, NEXTPNR_HIMBAECHEL, OPENXC7],
+        either: &[NEXTPNR_ICE40, NEXTPNR_ECP5, NEXTPNR_HIMBAECHEL, OPENXC7],
+        then: "\u{201c}Check the timing of the FPGA\u{201d} tells the fastest clock. Of the nextpnr only the one for your FPGA is needed.",
     },
     Goal {
         id: "languages",
@@ -348,17 +360,26 @@ pub fn expand(place: &str) -> PathBuf {
 /// A program by its name, where the system looks and where installers put
 /// them: a window started from a menu may not have the shell's `PATH`.
 fn on_path(name: &str) -> Option<PathBuf> {
+    all_on_path(name).next()
+}
+
+fn all_on_path(name: &str) -> impl Iterator<Item = PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
     folders.extend(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"].map(PathBuf::from));
     folders.extend(home().map(|home| home.join(".local/bin")));
     // As its guide unpacks it.
     folders.extend(home().map(|home| home.join("renode")).filter(|_| name == "renode"));
+    if name == "yosys" || name.starts_with("nextpnr-") {
+        folders.push("/opt/oss-cad-suite/bin".into());
+        folders.extend(home().map(|home| home.join("oss-cad-suite/bin")));
+    }
     folders.push("/Applications/KiCad/KiCad.app/Contents/MacOS".into());
     folders.push("C:\\Program Files\\KiCad\\10.0\\bin".into());
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     // Not one in the folder that we happen to be in.
-    folders.iter().filter(|folder| folder.is_absolute()).map(|folder| folder.join(&file)).find(|file| file.is_file())
+    let mut seen = std::collections::BTreeSet::new();
+    folders.into_iter().filter(|folder| folder.is_absolute()).map(move |folder| folder.join(&file)).filter(move |file| file.is_file() && seen.insert(file.clone()))
 }
 
 /// Where an installed simavr has its headers, within its folder.
@@ -406,8 +427,57 @@ pub fn place(id: &str) -> Option<PathBuf> {
             on_path(&name).or_else(|| on_path(tool.program).filter(|_| is_versioned))
         }
         (None, true) => usual_folder(tool),
+        (None, false) if tool.program == HIMBAECHEL => several(id).into_iter().next(),
         (None, false) => on_path(tool.program),
     }
+}
+
+const HIMBAECHEL: &str = "nextpnr-himbaechel";
+
+/// All of the kind of nextpnr that there are, of which each is built for some
+/// makers alone: that of the settings, or else first the one that openXC7 has.
+fn several(id: &str) -> Vec<PathBuf> {
+    if is_chosen(id) {
+        return place(id).into_iter().collect();
+    }
+    let own = home().map(|home| home.join("openxc7/bin").join(format!("{HIMBAECHEL}{}", std::env::consts::EXE_SUFFIX)));
+    let (first, last) = if id == OPENXC7 { (own, None) } else { (None, own) };
+    let (first, last) = [first, last].map(|one| one.filter(|file| file.is_file())).into();
+    let mut all: Vec<PathBuf> = first.into_iter().collect();
+    all.extend(all_on_path(HIMBAECHEL));
+    all.extend(last);
+    let mut seen = std::collections::BTreeSet::new();
+    all.retain(|file| seen.insert(file.clone()));
+    all
+}
+
+/// What keeps a program from starting, when it is that a library of the
+/// system is missing or of another version.
+fn lacks_library(text: &str) -> Option<String> {
+    let line = text.lines().find(|line| line.contains("error while loading shared libraries") || line.contains("Library not loaded"))?;
+    let what = line.split("libraries: ").nth(1).unwrap_or(line);
+    Some(format!("it does not start, for the system has changed since it was built: {}", what.trim()))
+}
+
+/// The nextpnr for the FPGAs of a `maker`, `xilinx`, `gatemate` or `gowin`, by
+/// the tool's id: the first that starts and knows these. Else why not.
+pub fn himbaechel(id: &str, maker: &str) -> Result<PathBuf, String> {
+    let name = tool(id).map_or(id, |tool| tool.name);
+    let mut why = None;
+    for place in several(id) {
+        let done = Command::new(&place).arg("--list-uarch").stdin(Stdio::null()).output();
+        let text = done.map(|done| [done.stdout, done.stderr].concat()).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        if text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == maker) {
+            return Ok(place);
+        }
+        let told = lacks_library(&text).unwrap_or_else(|| "it is built for other FPGAs".into());
+        why = why.or(Some(format!("{}: {told}", place.display())));
+    }
+    Err(match why {
+        Some(why) => format!("{name}, which the timing of an FPGA needs, does not run: {why}. See Settings, Tools"),
+        None => format!("{name}, which the timing of an FPGA needs, is not found: see Settings, Tools"),
+    })
 }
 
 /// A program that the settings name, by its path or as it is called.
@@ -518,6 +588,9 @@ fn version_of(tool: &Tool, place: &Path) -> Result<Option<String>, String> {
     }
     let text = [done.stdout, done.stderr].concat();
     let text = String::from_utf8_lossy(&text);
+    if let Some(why) = lacks_library(&text) {
+        return Err(why);
+    }
     // Its line with a number, not a frame of asterisks.
     Ok(text.lines().take(6).find_map(version_in))
 }
@@ -534,10 +607,19 @@ pub fn look(tool: &Tool) -> Standing {
     let Some(place) = place(tool.id) else {
         return chosen(tool.id).map_or(Standing::Missing, Standing::Astray);
     };
+    let place = match tool.id {
+        // Not one that is there but does not start, if another does.
+        NEXTPNR_HIMBAECHEL => himbaechel(tool.id, "gowin").unwrap_or(place),
+        OPENXC7 => himbaechel(tool.id, "xilinx").unwrap_or(place),
+        _ => place,
+    };
     let version = match version_of(tool, &place) {
         Ok(version) => version,
         Err(why) => return Standing::Unfit { place, why },
     };
+    if tool.id == OPENXC7 && himbaechel(tool.id, "xilinx").is_err() {
+        return Standing::Unfit { place, why: "it is built for other FPGAs than those of AMD".into() };
+    }
     if let (Some(least), Some(version)) = (tool.least, &version) {
         let mut parts = version.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
         let is = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
@@ -753,7 +835,7 @@ impl Plan {
 
 /// The guide to what a message says is missing.
 pub fn goal_of(message: &str) -> Option<&'static str> {
-    let lacks = ["see Settings, Tools", "not found", "No such file"].iter().any(|word| message.contains(word));
+    let lacks = ["see Settings, Tools", "See Settings, Tools", "not found", "No such file"].iter().any(|word| message.contains(word));
     // The first that fits: what needs more goes first.
     let words = [
         ("the timing of an FPGA", "timing"),
@@ -788,6 +870,14 @@ mod tests {
         assert_eq!(version_in("Verilator 5.054 2026-11-01 rev v5.054"), Some("5.054".into()));
         assert_eq!(version_in("arm-none-eabi-gcc (Arch Repository) 14.2.0"), Some("14.2.0".into()));
         assert_eq!(version_in("******"), None);
+    }
+
+    #[test]
+    fn a_library_that_is_gone_is_told() {
+        let text = "nextpnr: error while loading shared libraries: libboost_thread.so.1.92.0: cannot open shared object file: No such file or directory";
+        assert!(lacks_library(text).unwrap().ends_with("built: libboost_thread.so.1.92.0: cannot open shared object file: No such file or directory"));
+        assert_eq!(lacks_library("nextpnr-0.11"), None);
+        assert_eq!(goal_of("openXC7, which the timing of an FPGA needs, does not run: x. See Settings, Tools"), Some("timing"));
     }
 
     #[test]

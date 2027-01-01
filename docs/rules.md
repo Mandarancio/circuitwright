@@ -64,8 +64,8 @@ them `!` before a word leaves it out, `"!chip"`. In `symbol`, `name` and `net`,
 
 **`one_per_net = true`**: only one part may have such a pin on a net.
 
-**`bank_voltage = true`**: what is on the net of an FPGA's pin has the voltage that feeds the pin's bank. It is known for the iCE40, and for
-others from KiCad's symbols.
+**`bank_voltage = true`**: what is on the net of an FPGA's pin has the voltage that feeds the pin's bank. It is known for the iCE40, AMD's 7 series
+and the GateMate by the names of the pins, and for others from KiCad's symbols.
 
 **`clock_pin = true`**: a `clock` of an FPGA's design comes in on a pin whose name tells that it is for clocks, such as `IOT_46b_G0`, if
 any pin of the chip has such a name.

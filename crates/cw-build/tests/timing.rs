@@ -90,6 +90,62 @@ fn an_ecp5_has_its_timing_too() {
     assert!((1e7..150e6).contains(&timings[0].clocks[0].reached) && problems.len() == 1, "{timings:?} {problems:?}");
 }
 
+/// The same design on a part of one's own, whose pins are `all` and whose
+/// value is `name`.
+fn on_part(name: &str, all: &str, pins: [&str; 3], hertz: &str) -> PathBuf {
+    let folder = project(name, pins, hertz, " pull up");
+    let code = std::fs::read_to_string(folder.join("main.ecl")).unwrap();
+    let code = code.replace(&format!("U5 = \"{name}\""), &format!("part chip {{\n    left {all}\n}}\nU5 = chip \"{name}\"\nV3 = 3.3V"));
+    std::fs::write(folder.join("main.ecl"), code).unwrap();
+    folder
+}
+
+/// Whether there is a nextpnr that knows the FPGAs of a maker.
+fn knows(id: &str, maker: &str) -> bool {
+    [tools::VERILATOR, tools::YOSYS].iter().all(|id| tools::place(id).is_some()) && tools::himbaechel(id, maker).is_ok()
+}
+
+fn has_one_clock(found: Found, slowest: f64, fastest: f64) {
+    let (timings, problems) = found.unwrap();
+    let [clock] = &timings[0].clocks[..] else { panic!("{timings:?}") };
+    assert_eq!(clock.name, "clk", "{timings:?}");
+    assert!(clock.asked.is_some_and(|asked| (asked / 200e6 - 1.0).abs() < 1e-3), "{timings:?}");
+    assert!((slowest..fastest).contains(&clock.reached), "{timings:?}");
+    assert!(problems.len() == 1 && problems[0].message.contains("too slow: its clock `clk`"), "{problems:?}");
+    assert!(!timings[0].partial && timings[0].used.iter().all(|used| used.of > 0) && !timings[0].used.is_empty(), "{timings:?}");
+}
+
+#[test]
+fn a_gatemate_has_its_timing() {
+    if knows(tools::NEXTPNR_HIMBAECHEL, "gatemate") {
+        let all = "N14 IO_SB_A8, U13 IO_SB_B5, A10 IO_EB_B1, N11 VDD_SB";
+        has_one_clock(check(&on_part("CCGM1A1", all, ["IO_SB_A8", "IO_SB_B5", "IO_EB_B1"], "200MHz")), 1e7, 1e8);
+    }
+}
+
+#[test]
+fn a_gowin_has_its_timing() {
+    if knows(tools::NEXTPNR_HIMBAECHEL, "gowin") {
+        // The names of both are also those of an earlier revision.
+        let all = "52 IOR17A, 3 IOT2A, 10 IOL15A, 1 VCCIO1";
+        has_one_clock(check(&on_part("GW1NR-LV9QN88PC6/I5", all, ["IOR17A", "IOT2A", "IOL15A"], "200MHz")), 1e7, 1e8);
+        let all = "H11 IOT27A, T10 IOB45A, C13 IOT40A, 1 VCCIO1";
+        has_one_clock(check(&on_part("GW2A-LV18PG256C8/I7", all, ["IOT27A", "IOB45A", "IOT40A"], "200MHz")), 2e7, 1.9e8);
+    }
+}
+
+/// By openXC7, when that has the data of a Zynq 7020.
+#[test]
+fn an_amd_has_its_timing() {
+    if knows(tools::OPENXC7, "xilinx") {
+        let all = "M19 IO_L12P_T1_MRCC_34, K20 IO_L2P_T0_35, L19 IO_L12P_T1_MRCC_35, N18 VCCO_34";
+        let found = check(&on_part("XC7Z020-1CLG484C", all, ["IO_L12P_T1_MRCC_34", "IO_L2P_T0_35", "IO_L12P_T1_MRCC_35"], "200MHz"));
+        if !found.as_ref().is_err_and(|why| why.contains("chipdb")) {
+            has_one_clock(found, 3e7, 1.95e8);
+        }
+    }
+}
+
 /// What nothing is known of, and what is not to run here.
 #[test]
 fn others_are_refused() {

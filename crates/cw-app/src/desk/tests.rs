@@ -607,7 +607,8 @@ fn the_timing_is_checked_from_the_live_view() {
         window.frame(vec![]);
     }
     let shown = window.frame(vec![]);
-    assert!(find(&shown, "no timing check for this FPGA: `U9` is one that is not known here, and only Lattice's iCE40 and ECP5 have one").is_some());
+    let wanted = format!("no timing check for this FPGA: `U9` is one that is not known here, and only {} have one", cw_doc::fpga::SUPPORTED);
+    assert!(find(&shown, &wanted).is_some());
     std::fs::remove_dir_all(dir).unwrap();
 
     let mut window = Window::open();

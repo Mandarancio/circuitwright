@@ -149,9 +149,10 @@ pub fn run(goal: &str, settings: &Settings) -> Result<String, String> {
         "timing" => {
             let design = Design::open_unrouted(&design(&folder, false)?);
             let lowered = sound(&design)?;
-            // One of the two nextpnr does for the user's chip.
-            if tools::place(tools::NEXTPNR_ICE40).is_none() && tools::place(tools::NEXTPNR_ECP5).is_some() {
-                return Err("only the iCE40 has a trial, and its nextpnr is not there. For an ECP5 check the timing of your own design".into());
+            // One of the nextpnr does for the user's chip.
+            let others = [tools::NEXTPNR_ECP5, tools::NEXTPNR_HIMBAECHEL, tools::OPENXC7];
+            if tools::place(tools::NEXTPNR_ICE40).is_none() && others.iter().any(|id| tools::place(id).is_some()) {
+                return Err("only the iCE40 has a trial, and its nextpnr is not there. For another FPGA check the timing of your own design".into());
             }
             Ok(timing::check(lowered, &lowered.fpgas[0])?.told())
         }
@@ -226,7 +227,7 @@ mod tests {
         // the checks, and the build of firmware is not for every run.
         for goal in ["simulation", "avr", "stm32", "fpga", "vhdl", "timing"] {
             let set = tools::GOALS.iter().find(|known| known.id == goal).unwrap();
-            if set.tools.iter().filter(|id| **id != tools::NEXTPNR_ECP5).any(|id| tools::place(id).is_none()) {
+            if set.tools.iter().filter(|id| !set.either.contains(id) || **id == tools::NEXTPNR_ICE40).any(|id| tools::place(id).is_none()) {
                 continue;
             }
             assert!(has(goal));

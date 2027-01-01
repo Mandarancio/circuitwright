@@ -156,7 +156,7 @@ pub fn add(lowered: &Lowered, chip: &Chip, root: &Path, have: Option<&Path>) -> 
             (None, Micro::Stm32(kind)) => crate::stm32::firmware(lowered, chip, kind, folder("firmware"), root),
         },
         Takes::Gateware { family, format: None } => {
-            return Err(format!("{family} is not supported yet, only Lattice's iCE40 and ECP5"));
+            return Err(format!("{family} is not supported, only {}", fpga::SUPPORTED));
         }
         Takes::Gateware { format: Some(format), .. } => gateware(lowered, chip, format, folder("gateware"), root, have),
     };

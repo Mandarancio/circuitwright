@@ -53,7 +53,7 @@ What they are for:
 | [clangd](https://clangd.llvm.org/installation), [rust-analyzer](https://rust-analyzer.github.io/book/installation.html), [Verible](https://github.com/chipsalliance/verible/releases), [vhdl_ls](https://github.com/VHDL-LS/rust_hdl/releases) | [completion and errors](editors.md#other-languages) in C, Rust, Verilog and VHDL |
 | [Ollama](https://ollama.com) | the assistant, with a model on this computer |
 | [GHDL](https://github.com/ghdl/ghdl/releases) 3 | an FPGA's design in VHDL |
-| [Yosys and nextpnr](https://github.com/YosysHQ/oss-cad-suite-build/releases) for your FPGA, `nextpnr-ice40` or `nextpnr-ecp5` | the timing of an FPGA's design |
+| [Yosys and nextpnr](https://github.com/YosysHQ/oss-cad-suite-build/releases) for your FPGA: `nextpnr-ice40`, `nextpnr-ecp5`, or `nextpnr-himbaechel` for the GateMate and Gowin; [openXC7](#the-timing-of-amds-fpgas) for AMD | the timing of an FPGA's design |
 | CMake, the [Arm GNU toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) and the [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2 | building firmware; running it needs none |
 | [avr-gcc with avr-libc](https://www.nongnu.org/avr-libc/) | building firmware for the ATmega chips |
 | [simavr](https://github.com/buserror/simavr) 1.8 and a C++ compiler | running that firmware on the circuit |
@@ -139,7 +139,17 @@ sudo apt install yosys nextpnr-ice40 nextpnr-ecp5
 ```
 
 Arch has Yosys as a package, and nextpnr in the AUR. Or unpack the
-[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases), which has all of these, and say in **Settings > Tools** where each is.
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases), which has all of these and is found in `/opt/oss-cad-suite` and `~/oss-cad-suite`; for another folder say in **Settings > Tools** where each is.
+Its `nextpnr-himbaechel` is for the GateMate and Gowin.
+
+#### The timing of AMD's FPGAs
+
+[openXC7](https://github.com/openXC7) is a `nextpnr-himbaechel` built for AMD's 7 series, with the data of the chips from Project X-Ray. It is found in
+`~/openxc7/bin`, and on the path. The data of a chip are a file such as `chipdb-xc7z020.bin`, for which it looks in `chipdb` beside its folder `bin`, or where
+it was built to look. An XC7A35T needs those of the XC7A50T, `chipdb-xc7a50t.bin`.
+
+A nextpnr that you have built stops with "it does not start, for the system has changed since it was built" when an update of the system replaced a library, often Boost:
+build or install it again. Where there are several, the first that starts and knows your FPGA is used.
 
 ### The libraries
 

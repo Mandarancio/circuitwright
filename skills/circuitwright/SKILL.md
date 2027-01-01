@@ -92,8 +92,8 @@ have none.
 - When something says that a program is missing, `tools` (`… tools`) tells the command that installs it: give that to the user.
 - A project is electronics only or mixed. `programs` (`… program`) tells which chips take a program, and `add_program`
   (`… program add U1`) gives one: the line in the code, and files to start from. Convert a project only when the user wants that.
-  For an iCE40 or ECP5 it adds an `fpga` block, from which `build` writes the pins.
-- `fpga_timing` (`… program timing`) tells the fastest clock of an iCE40's or ECP5's design. Run it when the design or its clock changes; without
+  For an FPGA (iCE40, ECP5, AMD 7 series, GateMate, Gowin) it adds an `fpga` block, from which `build` writes the pins.
+- `fpga_timing` (`… program timing`) tells the fastest clock of an FPGA's design. Run it when the design or its clock changes; without
   the tools it says which is missing.
 - `circuitwright-cli … program debug` (no MCP tool, for it goes on until it is stopped) lets GDB look into the firmware on the circuit: start it in
   the background, take the line for GDB from its JSON, and call that with `-batch -ex …`. End it afterwards.

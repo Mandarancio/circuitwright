@@ -661,7 +661,9 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
     for (_, net) in named.iter().filter(|(name, _)| is_arduino && ["+5V", "5V"].contains(name)) {
         nets[*net].supply.get_or_insert(5.0);
     }
-    let is_io = |name: &str| ["IOVDD", "3V3", "VDDIO", "VDD_IO", "VIO", "VLOGIC"].contains(&name) || name.starts_with("VCCIO");
+    // `VDD_SB` of a GateMate.
+    let is_side = |name: &str| name.strip_prefix("VDD_").is_some_and(|side| side.len() == 2 && side.starts_with(['N', 'E', 'S', 'W']));
+    let is_io = |name: &str| ["IOVDD", "3V3", "VDDIO", "VDD_IO", "VIO", "VLOGIC"].contains(&name) || name.starts_with("VCCIO") || name.starts_with("VCCO") || is_side(name);
     let is_any = |name: &str| ["VDD", "VCC", "VS", "V+", "DVDD", "AVDD", "VIN", "VDD_3V3"].contains(&name);
     let supply = |is: &dyn Fn(&str) -> bool| {
         let supplies = named.iter().filter(|(name, _)| is(&plain(name))).filter_map(|(_, net)| nets[*net].supply);
@@ -676,7 +678,7 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
     };
     let is_reference = |name: &str| ["ADC_VREF", "ADC_AVDD", "VREF", "VREF+", "VDDA", "AREF"].contains(&name);
     let full = supply(&is_reference);
-    let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM"].iter().any(|known| plain(name).split('/').any(|word| word == *known)));
+    let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM", "PROGRAM_B_0", "RECONFIG_N"].iter().any(|known| plain(name).split('/').any(|word| word == *known)));
     let mut found: Vec<ChipPin> = Vec::new();
     if let Some(ports) = &site.ports {
         let on = ports.iter().enumerate().filter_map(|(index, port)| Some((index, port, *pins.get(port.pin.as_str())?)));

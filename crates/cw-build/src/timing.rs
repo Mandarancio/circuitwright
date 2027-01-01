@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use cw_cosim::design::{Scratch, read};
 use cw_core::tools;
-use cw_doc::fpga::{Format, constraints, maker, names};
+use cw_doc::fpga::{Format, SUPPORTED, clocks, constraints, maker, names};
 use cw_doc::{Fpga, Lowered};
 use cw_lang::Diagnostic;
 use serde::Serialize;
@@ -55,8 +55,40 @@ pub struct Timing {
 #[derive(Debug, Clone, PartialEq)]
 struct Chip {
     options: Vec<String>,
-    /// The kind for Yosys, of an iCE40.
+    /// The kind for Yosys, of an iCE40 or a Gowin.
     kind: &'static str,
+    /// What its data are called, of an AMD.
+    die: String,
+}
+
+/// `XC7A35T-1CSG324C` of AMD, or `XC7A35T-CSG324` as KiCad has it. nextpnr
+/// knows the slowest of its speeds alone.
+fn of_amd(name: &str) -> Option<Chip> {
+    let family = name.strip_prefix("XC7")?.chars().next().filter(|family| "AKSZ".contains(*family))?;
+    let rest = &name[4..];
+    let size: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let mut rest = &rest[size.len()..];
+    let mut device = format!("xc7{}{size}", family.to_ascii_lowercase());
+    let small = ["007", "012", "014"].contains(&size.as_str());
+    if let Some(after) = rest.strip_prefix(if "AK".contains(family) { 'T' } else { 'S' }).filter(|_| family != 'S' && (family != 'Z' || small)) {
+        device.push(if family == 'Z' { 's' } else { 't' });
+        rest = after;
+    }
+    let rest = rest.trim_start_matches('-').trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('-');
+    let letters: String = rest.chars().take_while(char::is_ascii_uppercase).collect();
+    let pins: String = rest[letters.len()..].chars().take_while(char::is_ascii_digit).collect();
+    if size.is_empty() || letters.is_empty() || pins.is_empty() {
+        return None;
+    }
+    // Smaller ones are larger ones of which less may be used.
+    let die = match device.as_str() {
+        "xc7a15t" | "xc7a35t" => "xc7a50t",
+        "xc7a75t" => "xc7a100t",
+        "xc7z007s" => "xc7z010",
+        "xc7z014s" => "xc7z020",
+        _ => &device,
+    };
+    Some(Chip { options: vec!["--device".into(), format!("{device}{}{pins}-1", letters.to_lowercase())], kind: "", die: die.to_string() })
 }
 
 /// Finds the chip by what the part is called, in capitals: `ICE40UP5K-SG48ITR`,
@@ -71,6 +103,17 @@ fn chip(names: &[String]) -> Option<Chip> {
         (!kind.is_empty() && !pins.is_empty()).then_some((kind, pins))
     };
     names.iter().find_map(|name| {
+        if name.starts_with("XC7") {
+            return of_amd(name);
+        }
+        if name.starts_with("CCGM1A") {
+            let device: String = name.chars().take_while(char::is_ascii_alphanumeric).collect();
+            return Some(Chip { options: vec!["--device".into(), device], kind: "", die: String::new() });
+        }
+        if let Some(kind) = [("GW1N", "gw1n"), ("GW2A", "gw2a"), ("GW5A", "gw5a")].iter().find(|known| name.starts_with(known.0)) {
+            // Its speed is a part of the name: `C6/I5`.
+            return name.contains('/').then(|| Chip { options: vec!["--device".into(), name.clone()], kind: kind.1, die: String::new() });
+        }
         let (chip, rest) = name.split_once('-')?;
         if let Some(size) = chip.strip_prefix("ICE40").or_else(|| chip.strip_prefix("ICE5LP").map(|_| &chip[4..])) {
             let (kind, pins) = package(rest)?;
@@ -84,7 +127,7 @@ fn chip(names: &[String]) -> Option<Chip> {
                 ("SWG", "16") => "swg16tr".into(),
                 _ => format!("{}{pins}", kind.to_lowercase()),
             };
-            return Some(Chip { options: vec![format!("--{size}"), "--package".into(), package], kind: kind_of });
+            return Some(Chip { options: vec![format!("--{size}"), "--package".into(), package], kind: kind_of, die: String::new() });
         }
         let model = chip.strip_prefix("LFE5")?;
         let (size, rest) = rest.split_once("F-")?;
@@ -101,7 +144,7 @@ fn chip(names: &[String]) -> Option<Chip> {
             _ => "",
         };
         let options = ["--".to_string() + model + size + "k", "--package".into(), package, "--speed".into(), speed];
-        Some(Chip { options: options.into(), kind: "" })
+        Some(Chip { options: options.into(), kind: "", die: String::new() })
     })
 }
 
@@ -114,7 +157,7 @@ fn step(command: &mut Command) -> Result<(), String> {
     }
     let text = [done.stderr, done.stdout].concat();
     let text = String::from_utf8_lossy(&text);
-    let errors: Vec<&str> = text.lines().filter(|line| line.contains("ERROR")).take(3).collect();
+    let errors: Vec<&str> = text.lines().filter(|line| line.contains("ERROR") || line.contains("error while loading")).take(3).collect();
     Err(if errors.is_empty() { format!("{name} failed") } else { errors.join("; ") })
 }
 
@@ -134,14 +177,26 @@ fn check_in(lowered: &Lowered, fpga: &Fpga, cache: &Path) -> Result<Timing, Stri
     let whose = maker(lowered, fpga);
     let Some((_, Some(format))) = whose else {
         let name = whose.map_or("one that is not known here".into(), |(family, _)| family.to_string());
-        return Err(format!("no timing check for this FPGA: `{part}` is {name}, and only Lattice's iCE40 and ECP5 have one"));
+        return Err(format!("no timing check for this FPGA: `{part}` is {name}, and only {SUPPORTED} have one"));
     };
     let chip = chip(&names(lowered, fpga)).ok_or_else(|| {
-        let such = if format == Format::Pcf { "ICE40UP5K-SG48" } else { "LFE5U-25F-6BG256C" };
+        let such = match format {
+            Format::Pcf => "ICE40UP5K-SG48",
+            Format::Lpf => "LFE5U-25F-6BG256C",
+            Format::Xdc => "XC7A35T-1CSG324C",
+            Format::Ccf => "CCGM1A1",
+            Format::Cst => "GW1NR-LV9QN88PC6/I5",
+        };
         format!("the chip and the package of `{part}` are not known: give it the maker's whole name as its value, such as {such}")
     })?;
     let yosys = needed(tools::YOSYS)?;
-    let nextpnr = needed(if format == Format::Pcf { tools::NEXTPNR_ICE40 } else { tools::NEXTPNR_ECP5 })?;
+    let nextpnr = match format {
+        Format::Pcf => needed(tools::NEXTPNR_ICE40),
+        Format::Lpf => needed(tools::NEXTPNR_ECP5),
+        Format::Xdc => tools::himbaechel(tools::OPENXC7, "xilinx"),
+        Format::Ccf => tools::himbaechel(tools::NEXTPNR_HIMBAECHEL, "gatemate"),
+        Format::Cst => tools::himbaechel(tools::NEXTPNR_HIMBAECHEL, "gowin"),
+    }?;
     let (_, pins) = constraints(lowered, fpga).ok_or("there is no file of the pins")?;
 
     let scratch = Scratch::new(cache)?;
@@ -153,6 +208,7 @@ fn check_in(lowered: &Lowered, fpga: &Fpga, cache: &Path) -> Result<Timing, Stri
     };
     write("design.sv", &text)?;
     write("pins", &pins)?;
+    write("clocks", &clocks(fpga))?;
     // The name goes into a script of Yosys.
     let plain = |name: &String| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let top = match top {
@@ -163,26 +219,85 @@ fn check_in(lowered: &Lowered, fpga: &Fpga, cache: &Path) -> Result<Timing, Stri
     let (design, cells) = (scratch.0.join("design.sv"), scratch.0.join("cells.json"));
     let synth = match (format, chip.kind) {
         (Format::Lpf, _) => "synth_ecp5".to_string(),
-        // Without `-dsp`: nextpnr does not know how long a multiplier takes.
+        (Format::Ccf, _) => "synth_gatemate -luttree -nomx8".to_string(),
+        // nextpnr does not know how long a multiplier of these takes.
+        (Format::Xdc, _) => "synth_xilinx -family xc7 -flatten -abc9 -nodsp".to_string(),
+        (Format::Cst, "gw1n") => "synth_gowin -nodsp".to_string(),
+        (Format::Cst, kind) => format!("synth_gowin -family {kind} -nodsp"),
+        // And here without `-dsp`.
         (_, kind) => format!("synth_ice40 -device {kind}"),
     };
     let script = format!("read_verilog -sv \"{}\"; {synth}{top} -json \"{}\"", design.display(), cells.display());
     // Where the files that the design reads are.
     step(Command::new(yosys).current_dir(folder).args(["-q", "-p", &script]))?;
-    let constrained = if format == Format::Pcf { "--pcf" } else { "--lpf" };
-    step(Command::new(nextpnr).current_dir(&scratch.0).args(&chip.options).args([
-        "--json", "cells.json", constrained, "pins", "--report", "report.json", "--timing-allow-fail", "--freq", ANY, "--quiet",
-    ]))?;
+    let mut options = chip.options.clone();
+    options.extend(match format {
+        Format::Pcf => ["--pcf", "pins"],
+        Format::Lpf => ["--lpf", "pins"],
+        Format::Xdc => ["--vopt", "xdc=pins"],
+        Format::Ccf => ["--vopt", "ccf=pins"],
+        Format::Cst => ["--vopt", "cst=pins"],
+    }.map(String::from));
+    if format.clocks_apart() {
+        options.extend(["--sdc", "clocks"].map(String::from));
+    }
+    // openXC7 has its data beside it, where the program itself does not look.
+    let own = nextpnr.parent().map(|folder| folder.join(format!("../chipdb/chipdb-{}.bin", chip.die)));
+    if let Some(own) = own.filter(|own| format == Format::Xdc && own.is_file()) {
+        options.extend(["--chipdb".to_string(), own.display().to_string()]);
+    }
+    let place = |more: &[String]| {
+        step(Command::new(&nextpnr).current_dir(&scratch.0).args(&options).args(more).args([
+            "--json", "cells.json", "--report", "report.json", "--timing-allow-fail", "--freq", ANY, "--quiet",
+        ]))
+    };
+    match place(&[]) {
+        // The name of some of Gowin's parts does not tell which of two it is.
+        Err(why) if format == Format::Cst && why.contains("--vopt family") => {
+            let words = why.split(|c: char| !c.is_ascii_alphanumeric() && !"-=/".contains(c));
+            let family = words.filter_map(|word| word.strip_prefix("family=").or(Some(word))).filter(|word| word.starts_with("GW") && !word.contains('/'));
+            // The later revision, which is the last, is the one that is sold.
+            let family = family.rev().find(|word| word.contains('-')).ok_or(why.clone())?;
+            place(&["--vopt".to_string(), format!("family={family}")])?;
+        }
+        done => done?,
+    }
     let report = std::fs::read_to_string(scratch.0.join("report.json")).map_err(|_| "nextpnr wrote no report".to_string())?;
     let report: Value = serde_json::from_str(&report).map_err(|error| format!("nextpnr's report: {error}"))?;
-    Ok(Timing { part, ..from_report(&report) })
+    let mut timing = Timing { part, ..from_report(&report) };
+    name_clocks(&mut timing.clocks, fpga);
+    Ok(timing)
+}
+
+/// Gives the clocks that lost their names on the way those of the ports, where
+/// there is no doubt which, and what the code asks of each.
+fn name_clocks(clocks: &mut [Clock], fpga: &Fpga) {
+    let ports: Vec<(&str, f64)> = fpga.ports.iter().filter_map(|port| Some((port.name.as_str(), port.clock?))).collect();
+    let known: Vec<&str> = ports.iter().map(|port| port.0).filter(|name| !clocks.iter().any(|clock| clock.name == *name)).collect();
+    let nameless = clocks.iter().filter(|clock| clock.name.starts_with('$')).count();
+    for clock in clocks.iter_mut() {
+        if clock.name.starts_with('$') {
+            let same = |port: &&(&str, f64)| known.contains(&port.0) && clock.asked.is_some_and(|asked| (asked / port.1 - 1.0).abs() < 1e-3);
+            let mut those = ports.iter().filter(same);
+            let only = (nameless == 1 && known.len() == 1 && clock.asked.is_none()).then(|| known[0]);
+            let found = match (those.next(), those.next()) {
+                (Some(port), None) => Some(port.0),
+                _ => only,
+            };
+            clock.name = found.map_or_else(|| "a clock of the design's own".into(), str::to_string);
+        }
+        if clock.asked.is_none() {
+            clock.asked = ports.iter().find(|port| port.0 == clock.name).map(|port| port.1);
+        }
+    }
 }
 
 /// A clock by the name that the design has for it: `clk` of
-/// `clk$SB_IO_IN_$glb_clk` and of `$glbnet$clk$TRELLIS_IO_IN`.
+/// `clk$SB_IO_IN_$glb_clk`, of `$glbnet$clk$TRELLIS_IO_IN`, of `clk_IBUF_I_O`
+/// and of `$iopadmap$clk`.
 fn named(net: &str) -> &str {
-    let name = net.strip_prefix("$glbnet$").unwrap_or(net);
-    let end = ["$SB_IO_IN", "$TRELLIS_IO_IN", "$glb"].iter().filter_map(|mark| name.find(mark)).min();
+    let name = net.strip_prefix("$glbnet$").or(net.strip_prefix("$iopadmap$")).unwrap_or(net);
+    let end = ["$SB_IO_IN", "$TRELLIS_IO_IN", "$glb", "_IBUF_I_O"].iter().filter_map(|mark| name.find(mark)).min();
     &name[..end.filter(|end| *end > 0).unwrap_or(name.len())]
 }
 
@@ -200,9 +315,15 @@ fn from_report(report: &Value) -> Timing {
     });
     let used = report["utilization"].as_object().into_iter().flatten();
     let used = used.filter_map(|(cell, found)| {
-        Some(Used { cell: cell.clone(), used: found["used"].as_u64().filter(|used| *used > 0)?, of: found["available"].as_u64()? })
+        // What only helps nextpnr is none of the chip's.
+        let of = found["available"].as_u64().filter(|of| *of > 0)?;
+        Some(Used { cell: cell.clone(), used: found["used"].as_u64().filter(|used| *used > 0)?, of })
     });
-    Timing { part: String::new(), clocks: clocks.collect(), used: used.collect(), partial }
+    let used: Vec<Used> = used.filter(|used| !["GND", "VCC", "GSR", "PSEUDO_GND", "PSEUDO_VCC", "CLKIN", "GLBOUT"].contains(&used.cell.as_str())).collect();
+    // Those that the design names, for Yosys makes none here. That of an ECP5 is
+    // counted.
+    let partial = partial || used.iter().any(|used| used.cell.starts_with("DSP48") || used.cell.starts_with("MULT") && used.cell != "MULT18X18D");
+    Timing { part: String::new(), clocks: clocks.collect(), used, partial }
 }
 
 fn mhz(hertz: f64) -> String {
@@ -219,8 +340,10 @@ impl Timing {
         });
         let clocks: Vec<String> = clocks.collect();
         let clocks = if clocks.is_empty() { "it has no clock".into() } else { clocks.join("; ") };
-        // The one that is nearest to its end.
-        let fullest = self.used.iter().filter(|used| used.of > 0).max_by(|a, b| {
+        // The one that is nearest to its end, but for the pins and the buffers
+        // of clocks, of which a small design has many too.
+        let is_logic = |cell: &str| !["IO", "PAD", "BUFG", "DCCA", "SB_GB", "CPLINES"].iter().any(|word| cell.contains(word));
+        let fullest = self.used.iter().filter(|used| used.of > 0 && is_logic(&used.cell)).max_by(|a, b| {
             (a.used as f64 / a.of as f64).total_cmp(&(b.used as f64 / b.of as f64))
         });
         let full = fullest.map_or(String::new(), |used| format!(" ({} of {} {})", used.used, used.of, used.cell));
@@ -278,6 +401,17 @@ mod tests {
         assert_eq!(of("LFE5UM5G-45F-8BG381C").as_deref(), Some("--um5g-45k --package CABGA381 --speed 8"));
         assert_eq!(of("LFE5U-25F-6MG285C").as_deref(), Some("--25k --package CSFBGA285 --speed 6"));
         assert_eq!(of("ICE40UP5K"), None);
+        assert_eq!(of("CCGM1A1").as_deref(), Some("--device CCGM1A1"));
+        assert_eq!(of("GW1NR-LV9QN88PC6/I5").as_deref(), Some("--device GW1NR-LV9QN88PC6/I5"));
+        assert_eq!(of("GW1NR-LV9QN88P"), None);
+        let amd = |name: &str| chip(&[name.into()]).map(|chip| (chip.options[1].clone(), chip.die));
+        let is = |device: &str, die: &str| Some((device.to_string(), die.to_string()));
+        assert_eq!(amd("XC7A35T-1CSG324C"), is("xc7a35tcsg324-1", "xc7a50t"));
+        assert_eq!(amd("XC7A100T-FTG256"), is("xc7a100tftg256-1", "xc7a100t"));
+        assert_eq!(amd("XC7Z020-2CLG484I"), is("xc7z020clg484-1", "xc7z020"));
+        assert_eq!(amd("XC7Z007S-CLG225"), is("xc7z007sclg225-1", "xc7z010"));
+        assert_eq!(amd("XC7S50CSGA324-1"), is("xc7s50csga324-1", "xc7s50"));
+        assert_eq!(amd("XC7Z020"), None);
     }
 
     #[test]

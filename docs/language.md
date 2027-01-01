@@ -348,8 +348,9 @@ fpga U5 {
 }
 ```
 
-It is a PCF file for Lattice's iCE40 and an LPF file for the ECP5, `build/U5.pcf`. Other
-makers' are not written yet. A design in Verilog or VHDL runs on the circuit, live and in timed
+It is a PCF file for Lattice's iCE40, `build/U5.pcf`, an LPF file for the ECP5, an XDC file for AMD's 7 series (XC7A, XC7K, XC7S, XC7Z),
+a CCF file for Cologne Chip's GateMate and a CST file for Gowin; the last two have their clocks in `build/U5.sdc`. The levels of AMD's
+and Gowin's pins go by the voltage of their bank, so wire its supply (`VCCO_35`, `VCCIO1`) and give that a voltage. A design in Verilog or VHDL runs on the circuit, live and in timed
 tests, with `level`, `console` for its `$display` and `running`; it needs Verilator, and GHDL for VHDL. The checks tell of a
 port without a pin, of a used pin without a port, and of what the format cannot say.
 `circuitwright-cli program timing` tells whether the design reaches its clock, with the warning `fpga-timing`.

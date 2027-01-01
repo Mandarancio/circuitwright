@@ -16,13 +16,17 @@
 // The heart of all PLLs: it takes the length of a period from all those since
 // it began, so that its edges stay with those of its reference.
 module cw_pll #(
-    parameter real FACTOR = 1.0
+    parameter real FACTOR = 1.0,
+    // How much later than the reference, and how long it is high, in parts of
+    // a period of its own.
+    parameter real PHASE = 0.0,
+    parameter real DUTY = 0.5,
+    // The longest it may take to lock, in picoseconds: 50 us.
+    parameter real LOCK = 50.0e6
 ) (
     input wire ref_clk, input wire run, input wire bypass,
     output wire clk, output wire half, output reg lock
 );
-    // The longest it may take, in picoseconds: 50 us.
-    localparam real LOCK = 50.0e6;
     reg fast = 0, slow = 0;
     real first = 0.0, last = 0.0, period = 0.0, count = 0.0, edges = 0.0, began = 0.0, next = 0.0;
     reg seen = 0;
@@ -54,9 +58,9 @@ module cw_pll #(
         wait (lock && run);
         // The rising edge that comes next, counted in halves of a period from
         // the first of the reference.
-        edges = 2.0 * ($floor(($realtime - first) * FACTOR / period) + 1.0);
+        edges = 2.0 * ($floor(($realtime - first) * FACTOR / period - PHASE) + 1.0);
         while (lock && run && $realtime - last < 3.0 * period) begin
-            next = first + edges * period / (2.0 * FACTOR);
+            next = first + ($floor(edges / 2.0) + (fast ? DUTY : 0.0) + PHASE) * period / FACTOR;
             if (next > $realtime) #(next - $realtime);
             fast = ~fast;
             if (fast) slow = ~slow;

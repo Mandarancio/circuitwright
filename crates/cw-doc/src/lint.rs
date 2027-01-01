@@ -342,16 +342,8 @@ impl<'a> Circuit<'a> {
         }
         supplies.retain(|net| !grounds.contains(net));
         let (board, stated, clocks) = (None, HashMap::new(), Vec::new());
-        let flags = schematic.items.iter().filter_map(|item| match item {
-            Item::Symbol(symbol) if symbol.lib_id.ends_with(":PWR_FLAG") => Some(symbol),
-            _ => None,
-        });
-        let volts = flags.filter_map(|flag| {
-            let property = |name: &str| flag.properties.iter().find(|property| property.name == name);
-            let name = &property("Value")?.value;
-            Some((nets.iter().position(|net| net.name == *name)?, property("Voltage")?.value.parse().ok()?))
-        });
-        let volts = volts.collect();
+        let stated_volts = voltages(schematic);
+        let volts = nets.iter().enumerate().filter_map(|(index, net)| Some((index, *stated_volts.get(&net.name)?))).collect();
         Self { parts, nets, supplies, rails, volts, grounds, board, rules, stated, clocks }
     }
 
@@ -719,4 +711,17 @@ fn by_net<'a, 'c>(subjects: &[Subject<'a, 'c>]) -> BTreeMap<usize, Vec<Subject<'
         }
     }
     nets
+}
+
+/// The voltages that the code states, by the names of the nets.
+pub(crate) fn voltages(schematic: &Schematic) -> HashMap<String, f64> {
+    let flags = schematic.items.iter().filter_map(|item| match item {
+        Item::Symbol(symbol) if symbol.lib_id.ends_with(":PWR_FLAG") => Some(symbol),
+        _ => None,
+    });
+    let volts = flags.filter_map(|flag| {
+        let property = |name: &str| flag.properties.iter().find(|property| property.name == name);
+        Some((property("Value")?.value.clone(), property("Voltage")?.value.parse().ok()?))
+    });
+    volts.collect()
 }

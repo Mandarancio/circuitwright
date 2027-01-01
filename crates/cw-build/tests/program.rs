@@ -197,6 +197,82 @@ fn a_pin_file_says_what_its_format_can() {
     assert!(!project.problems().iter().any(|problem| problem.contains("no word")));
 }
 
+/// The files of AMD's, Cologne Chip's and Gowin's FPGAs, with the levels by the
+/// voltage of each bank.
+#[test]
+fn each_maker_has_its_file_of_pins() {
+    let build = |value: &str, pins: &str, feeds: &str, [clock, key]: [&str; 2]| {
+        let code = format!(
+            "part chip {{\n    left {pins}\n}}\nU5 = chip \"{value}\"\nV1 = 1.8V\nV3 = 3.3V\n{feeds}J1 = connector 2\nCLK -- J1.1 -- U5.{clock}\nKEY -- J1.2 -- U5.{key}\n\
+             fpga U5 {{\n    source \"top.v\"\n    clock clk = CLK 25MHz\n    port \"d[0]\" = KEY pull up drive 5mA\n}}\n"
+        );
+        let project = Project::new(&code);
+        std::fs::write(project.0.join("top.v"), "module top; endmodule\n").unwrap();
+        let design = project.design();
+        let files = export::build(design.lowered.as_ref().unwrap(), &project.0.join("build"), "main", Extras::default()).unwrap();
+        let read = |kind: &str| files.iter().find(|file| file.ends_with(format!("U5.{kind}"))).map(|file| std::fs::read_to_string(file).unwrap());
+        let text = |kind: &str| read(kind).map(|text| text.lines().skip(1).map(|line| format!("{line}\n")).collect::<String>());
+        (text("xdc").or(text("ccf")).or(text("cst")).unwrap(), read("sdc"), project.problems())
+    };
+    let sdc = Some("create_clock -name {clk} -period 40.000 [get_ports {clk}]\n".to_string());
+
+    let (pins, clocks, problems) = build(
+        "XC7A35T-1CSG324C",
+        "E3 IO_L12P_T1_MRCC_35, D9 IO_L6N_T0_16, H1 VCCO_35, H2 VCCO_16",
+        "V3 -- U5.VCCO_35\nV1 -- U5.VCCO_16\n",
+        ["IO_L12P_T1_MRCC_35", "IO_L6N_T0_16"],
+    );
+    assert_eq!(
+        pins,
+        "set_property PACKAGE_PIN E3 [get_ports {clk}]\nset_property IOSTANDARD LVCMOS33 [get_ports {clk}]\ncreate_clock -period 40.000 [get_ports {clk}]\n\
+         set_property PACKAGE_PIN D9 [get_ports {d[0]}]\nset_property IOSTANDARD LVCMOS18 [get_ports {d[0]}]\n\
+         set_property PULLTYPE PULLUP [get_ports {d[0]}]\nset_property DRIVE 8 [get_ports {d[0]}]\n"
+    );
+    assert_eq!(clocks, None);
+    assert!(problems.iter().any(|problem| problem.contains("drives 4, 8, 12, 16 mA, not 5: 8 mA is taken")), "{problems:?}");
+    assert!(!problems.iter().any(|problem| problem.contains("LVCMOS33") || problem.contains("not supported")), "{problems:?}");
+
+    let (pins, _, problems) = build("XC7A35T-1CSG324C", "E3 IO_L12P_T1_MRCC_35, D9 IO_L6N_T0_16", "", ["IO_L12P_T1_MRCC_35", "IO_L6N_T0_16"]);
+    assert!(pins.matches("LVCMOS33").count() == 2, "{pins}");
+    assert!(problems.iter().any(|problem| problem.contains("the levels of `clk` and one other on `U5` are taken as LVCMOS33")), "{problems:?}");
+
+    let (pins, clocks, _) = build("CCGM1A1", "N14 IO_SB_A8, U13 IO_SB_B5, N11 VDD_SB", "V1 -- U5.VDD_SB\n", ["IO_SB_A8", "IO_SB_B5"]);
+    assert_eq!(pins, "Net \"clk\" Loc = \"IO_SB_A8\";\nNet \"d[0]\" Loc = \"IO_SB_B5\" | PULLUP=true | DRIVE=6;\n");
+    assert_eq!(clocks, sdc);
+
+    let (pins, clocks, _) = build("GW1NR-LV9QN88PC6/I5", "52 IOR17A, 3 IOT2A, 1 VCCIO1", "V3 -- U5.VCCIO1\n", ["IOR17A", "IOT2A"]);
+    assert_eq!(
+        pins,
+        "IO_LOC \"clk\" 52;\nIO_PORT \"clk\" IO_TYPE=LVCMOS33;\nIO_LOC \"d[0]\" 3;\nIO_PORT \"d[0]\" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;\n"
+    );
+    assert_eq!(clocks, sdc);
+}
+
+/// As KiCad draws them: the pins for clocks, the banks and those that load the
+/// design.
+#[test]
+fn the_symbols_of_kicad_are_understood() {
+    for (symbol, clock, other, feed) in [
+        ("FPGA_Xilinx_Artix7:XC7A35T-CPG236", "A16", "A14", "VCCO_16"),
+        ("FPGA_CologneChip_GateMate:CCGM1A1", "N14", "P11", "VDD_SB"),
+    ] {
+        if cw_kicad::installed::symbol(symbol).is_err() {
+            return;
+        }
+        let code = |pin: &str| {
+            format!(
+                "U5 = \"{symbol}\"\nV1 = 1.8V\nV3 = 3.3V\nV1 -- U5.{feed}\nJ1 = connector 1\nR1 = 10k\nV3 -- R1 -- CLK -- J1.1 -- U5.{pin}\n\
+                 fpga U5 {{\n    source \"top.v\"\n    clock clk = CLK 25MHz\n}}\n"
+            )
+        };
+        let good = Project::new(&code(clock)).problems();
+        assert!(!good.iter().any(|problem| problem.contains("the clock `clk` comes in there")), "{good:?}");
+        assert!(good.iter().any(|problem| problem.contains("its bank has 1.8 V") && problem.contains(feed)), "{good:?}");
+        let bad = Project::new(&code(other)).problems();
+        assert!(bad.iter().any(|problem| problem.contains("the clock `clk` comes in there")), "{bad:?}");
+    }
+}
+
 #[test]
 fn a_new_project_of_either_kind_is_sound() {
     for kind in [Kind::Electronics, Kind::Mixed] {

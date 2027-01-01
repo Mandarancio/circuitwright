@@ -231,9 +231,20 @@ a PWM.
 
 ## FPGAs
 
-For Lattice's iCE40 and ECP5 the Live view has **Add a design**. It adds a block [`fpga`](language.md#fpga) with a port for
-each named net on the chip, and a Verilog module with these ports. **Build** then writes the file of pins, PCF or LPF, for nextpnr:
-move a net to another pin, and the file follows. Other FPGAs are found, but no file of pins is written for them yet.
+For Lattice's iCE40 and ECP5, AMD's 7 series, Cologne Chip's GateMate and Gowin's FPGAs the Live view has **Add a design**. It adds a block [`fpga`](language.md#fpga) with a port for
+each named net on the chip, and a Verilog module with these ports. **Build** then writes the file of pins, for nextpnr and the
+maker's own tools: move a net to another pin, and the file follows. Other FPGAs are found, but no file of pins is written for them.
+
+| FPGA | Files | The part's whole name, as symbol or value |
+| --- | --- | --- |
+| Lattice iCE40 | `.pcf` | `ICE40UP5K-SG48` |
+| Lattice ECP5 | `.lpf` | `LFE5U-25F-6BG256C` |
+| AMD Artix-7, Kintex-7, Spartan-7 and Zynq-7000 | `.xdc` | `XC7A35T-1CSG324C`, or `XC7A35T-CSG324` as in KiCad's library |
+| Cologne Chip GateMate | `.ccf` and `.sdc` | `CCGM1A1` |
+| Gowin GW1N, GW2A and GW5A | `.cst` and `.sdc` | `GW1NR-LV9QN88PC6/I5` |
+
+KiCad has no symbols of Gowin's FPGAs, nor of a Zynq: [define the part](language.md#your-own-parts), with the number and the maker's name of each pin. A pin of a
+GateMate needs its maker's name, `IO_SB_A8`, for the file has that in place of the number.
 
 The design runs on the circuit as firmware does, live and in tests, and beside a microcontroller on the same nets. It needs
 [Verilator](installation.md#the-other-programs), and runs Verilog and SystemVerilog. For VHDL it also needs
@@ -247,8 +258,12 @@ of both languages the top is in VHDL. The Verilator of Ubuntu 24.04 is too old f
 - A microcontroller hears the first change on a wire from an FPGA up to 10 µs late after a quiet time, and the next ones within 1 µs.
 - Outputs change with the clock, without the delays of the chip: see below for whether the design is fast enough.
 - These cells of an iCE40 run: `SB_PLL40_CORE` and `SB_PLL40_PAD` with `FEEDBACK_PATH` "SIMPLE", which lock after 50 µs, `SB_HFOSC`,
-  `SB_LFOSC`, `SB_RGBA_DRV`, `SB_IO`, `SB_IO_OD`, `SB_GB` and `SB_SPRAM256KA`. Put those of other makers behind `` `ifndef VERILATOR ``.
-  A light is lit or not, whatever its current. The pull-up of an `SB_IO` is not seen: write `port … pull up`.
+  `SB_LFOSC`, `SB_RGBA_DRV`, `SB_IO`, `SB_IO_OD`, `SB_GB` and `SB_SPRAM256KA`. A light is lit or not, whatever its current.
+  The pull-up of an `SB_IO` is not seen: write `port … pull up`.
+- And these of the others: `MMCME2_BASE`, `MMCME2_ADV`, `PLLE2_BASE`, `PLLE2_ADV`, `IBUF`, `IBUFG`, `OBUF`, `OBUFT`, `IOBUF`, `BUFG`, `BUFH` and `BUFGCE` of
+  AMD; `CC_PLL`, `CC_USR_RSTN`, `CC_IBUF`, `CC_OBUF`, `CC_TOBUF`, `CC_IOBUF` and `CC_BUFG` of the GateMate; `rPLL`, `PLLVR`, `OSC`, `OSCH`, `OSCZ`, `OSCO`, `IBUF`,
+  `OBUF`, `TBUF`, `IOBUF` and `BUFG` of Gowin. AMD's PLLs lock after 100 µs, the others after 50. A phase or a speed that the design changes
+  while it runs is refused, and an output of AMD's that is divided by 1 stands still. Put all other cells behind `` `ifndef VERILATOR ``.
 - A design can have 128 ports on the board.
 - A design runs as a program on your computer. One that calls `$system`, `$c`, DPI, or writes files is refused.
 
@@ -260,12 +275,13 @@ The first run takes some seconds to compile. The result is kept in `~/.cache/cir
 clock and how much of the chip is used: `U5: clk runs at up to 24 MHz, 12 MHz asked for (2210 of 5280 ICESTORM_LC)`. A clock that is
 slower than its line `clock … 12MHz` asks is a warning there, `fpga-timing`, which `# allow: fpga-timing` on that line silences.
 
-It needs [Yosys and nextpnr](installation.md#the-other-programs), and the whole name of the chip with its package as the part's
-symbol or value, such as `ICE40UP5K-SG48` or `LFE5U-25F-6BG256C`. Other FPGAs than the iCE40 and the ECP5 have no such check.
+It needs [Yosys and nextpnr](installation.md#the-other-programs), and the whole name of the chip with its package, as in the table above.
 
 - Only ways from one edge of a clock to the next are judged, not those from a pin or to one.
-- Yosys makes the multipliers of an iCE40 of logic cells. nextpnr does not know how long an `SB_MAC16` without a clock takes: a
-  design with one gets a warning that its timing is not known.
+- Yosys makes the multipliers of an iCE40, an AMD and a Gowin of logic cells here. nextpnr does not know how long one of the chip's own takes, such as an
+  `SB_MAC16` without a clock: a design that names one gets a warning that its timing is not known.
+- An AMD is taken as one of the slowest speed, `-1`, whatever its name says, for nextpnr knows no other. Of a Gowin with two revisions of one name
+  it is the later one, such as the GW1NR-9C.
 - Your own build may place the cells in another way, and be some percent faster or slower.
 - What is behind `` `ifdef VERILATOR `` is left out here, and `SYNTHESIS` is set.
 

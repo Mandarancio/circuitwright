@@ -351,6 +351,66 @@ fn the_cells_of_an_ice40_run() {
     assert!(!has_sda || volts(&cosim, "n10") < 0.1 && volts(&cosim, "n11") < 0.1);
 }
 
+/// By how much of a period the rising edges of one net come after another's.
+fn behind(cosim: &Cosim, late: &str, first: &str) -> f64 {
+    let (late, first) = (edges(cosim, late), edges(cosim, first));
+    let at = late.iter().rev().find(|edge| edge.1).unwrap().0;
+    let from = first.iter().rev().find(|edge| edge.1 && edge.0 <= at + 1e-12).unwrap().0;
+    (at - from) / period(&first)
+}
+
+fn is(period: f64, hertz: f64) -> bool {
+    (period * hertz - 1.0).abs() < 1e-6
+}
+
+#[test]
+fn the_cells_of_an_amd_run() {
+    let has_sda = is_new();
+    let mut ports = on_pins(&["clk", "fast", "late", "lock", "pull", "sda"][..if has_sda { 6 } else { 5 }]);
+    ports[0].clock = Some(100e6);
+    let Some(mut cosim) = alone("makers.v", "amd", ports, "R1, R2 = 10k\nV3 -- R1 -- n5\nV3 -- R2 -- n6\n") else { return };
+    cosim.run(140 * US).unwrap();
+    assert!(is(period(&edges(&cosim, "n2")), 10e6) && is(period(&edges(&cosim, "n3")), 10e6));
+    assert!((behind(&cosim, "n3", "n2") - 0.25).abs() < 1e-3, "{}", behind(&cosim, "n3", "n2"));
+    let late = edges(&cosim, "n3");
+    let [.., (from, true), (to, false)] = late[..late.len() - usize::from(late[late.len() - 1].1)] else { panic!() };
+    assert!(((to - from) * 10e6 - 0.25).abs() < 1e-3, "{}", to - from);
+    let lock = edges(&cosim, "n4");
+    assert!(lock.len() == 2 && (100e-6..101e-6).contains(&lock[1].0), "{lock:?}");
+    assert!(!has_sda || cosim.circuit.volts(cosim.circuit.net("n6").unwrap()).unwrap() < 0.1);
+}
+
+#[test]
+fn the_cells_of_a_gatemate_run() {
+    let mut ports = on_pins(&["clk", "fast", "late", "lock", "begun"]);
+    ports[0].clock = Some(10e6);
+    let Some(mut cosim) = alone("makers.v", "gatemate", ports, "") else { return };
+    cosim.run(80 * US).unwrap();
+    assert!(is(period(&edges(&cosim, "n2")), 12.5e6), "{}", period(&edges(&cosim, "n2")));
+    assert!((behind(&cosim, "n3", "n2") - 0.25).abs() < 1e-3);
+    assert!(edges(&cosim, "n4").len() == 2);
+    let begun = edges(&cosim, "n5");
+    assert!(begun.len() == 2 && (1e-6..1.2e-6).contains(&begun[1].0), "{begun:?}");
+
+    let mut ports = on_pins(&["clk", "fast", "twice"]);
+    ports[0].clock = Some(10e6);
+    let mut cosim = alone("makers.v", "gatemate_new", ports, "").unwrap();
+    cosim.run(80 * US).unwrap();
+    assert!(is(period(&edges(&cosim, "n2")), 2.5e6) && is(period(&edges(&cosim, "n3")), 5e6));
+}
+
+#[test]
+fn the_cells_of_a_gowin_run() {
+    let mut ports = on_pins(&["clk", "fast", "late", "half", "third", "own"]);
+    ports[0].clock = Some(27e6);
+    let Some(mut cosim) = alone("makers.v", "gowin", ports, "") else { return };
+    cosim.run(80 * US).unwrap();
+    for (net, hertz) in [("n2", 15e6), ("n3", 15e6), ("n4", 7.5e6), ("n5", 5e6), ("n6", 2.5e6)] {
+        assert!(is(period(&edges(&cosim, net)), hertz), "{net}: {}", 1.0 / period(&edges(&cosim, net)));
+    }
+    assert!((behind(&cosim, "n3", "n2") - 0.25).abs() < 1e-3);
+}
+
 /// More than fit in one word, in and out at both ends of it.
 #[test]
 fn a_design_has_many_ports() {
