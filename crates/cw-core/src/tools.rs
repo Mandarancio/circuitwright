@@ -51,6 +51,8 @@ pub const AVR: &str = "avr";
 pub const SIMAVR: &str = "simavr";
 pub const RENODE: &str = "renode";
 pub const ESP_EMU: &str = "esp-emu";
+pub const ARDUINO: &str = "arduino-cli";
+pub const ARDUINO_ESP32: &str = "arduino-esp32";
 pub const OLLAMA: &str = "ollama";
 pub const CARGO: &str = "cargo";
 pub const CLANGD: &str = "clangd";
@@ -58,7 +60,7 @@ pub const RUST_ANALYZER: &str = "rust-analyzer";
 pub const VERIBLE: &str = "verible";
 pub const VHDL_LS: &str = "vhdl-ls";
 
-pub const TOOLS: [Tool; 25] = [
+pub const TOOLS: [Tool; 27] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -180,6 +182,19 @@ pub const TOOLS: [Tool; 25] = [
         ..program(ESP_EMU, "esp-emu", "Runs the programs of ESP32 chips", "esp-emu")
     },
     Tool {
+        least: Some((1, 0)),
+        site: "https://arduino.github.io/arduino-cli/latest/installation/",
+        packages: &[("pacman", "arduino-cli"), ("brew", "arduino-cli")],
+        ..program(ARDUINO, "Arduino CLI", "Builds sketches, as those for ESP32 chips", "arduino-cli")
+    },
+    Tool {
+        is_folder: true,
+        least: Some((3, 0)),
+        site: "https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html",
+        packages: &[],
+        ..program(ARDUINO_ESP32, "Arduino for ESP32", "Espressif's package for Arduino, with the compilers for its chips", "platform.txt")
+    },
+    Tool {
         site: "https://ollama.com/download",
         packages: &[("pacman", "ollama"), ("dnf", "ollama"), ("brew", "ollama"), ("winget", "Ollama.Ollama")],
         ..program(OLLAMA, "Ollama", "Runs language models on this computer, for the assistant", "ollama")
@@ -268,9 +283,9 @@ pub const GOALS: [Goal; 13] = [
         id: "esp32",
         name: "ESP32 firmware",
         about: "Programs for Espressif's ESP32 chips",
-        tools: &[ESP_EMU],
+        tools: &[ESP_EMU, ARDUINO, ARDUINO_ESP32],
         either: &[],
-        then: "The Live view and the tests run the program that a firmware line names: the merged image that Arduino and ESP-IDF make.",
+        then: "The Live view and the tests run the program that a firmware line names: the merged image, which Arduino builds of a sketch.",
     },
     Goal {
         id: "rust",
@@ -386,6 +401,7 @@ fn all_on_path(name: &str) -> impl Iterator<Item = PathBuf> {
     // As its guide unpacks it.
     folders.extend(home().map(|home| home.join("renode")).filter(|_| name == "renode"));
     folders.extend(home().map(|home| home.join("esp-emu")).filter(|_| name == "esp-emu"));
+    folders.extend(home().map(|home| home.join("arduino-cli")).filter(|_| name == "arduino-cli"));
     if name == "yosys" || name.starts_with("nextpnr-") {
         folders.push("/opt/oss-cad-suite/bin".into());
         folders.extend(home().map(|home| home.join("oss-cad-suite/bin")));
@@ -415,6 +431,16 @@ fn usual_folder(tool: &Tool) -> Option<PathBuf> {
         let named = std::env::var_os("SIMAVR_PATH").map(PathBuf::from);
         let places = [home.join("simavr"), "/usr".into(), "/usr/local".into(), "/opt/homebrew".into()];
         return named.into_iter().chain(places).find(|place| is_folder_of(tool, place));
+    }
+    if tool.id == ARDUINO_ESP32 {
+        let named = std::env::var_os("ARDUINO_DIRECTORIES_DATA").map(PathBuf::from);
+        let windows = std::env::var_os("LOCALAPPDATA").map(|folder| Path::new(&folder).join("Arduino15"));
+        let places = named.into_iter().chain([home.join(".arduino15"), home.join("Library/Arduino15")]).chain(windows);
+        // Each version has a folder of its own.
+        return places.into_iter().find_map(|place| {
+            let all = std::fs::read_dir(place.join("packages/esp32/hardware/esp32")).ok()?;
+            all.flatten().map(|entry| entry.path()).filter(|place| is_folder_of(tool, place)).max()
+        });
     }
     let mut places: Vec<PathBuf> = std::env::var_os("PICO_SDK_PATH").map(PathBuf::from).into_iter().collect();
     places.extend([home.join("pico-sdk"), home.join("pico/pico-sdk"), "/usr/share/pico-sdk".into(), "/opt/pico-sdk".into()]);
@@ -583,6 +609,10 @@ fn version_of(tool: &Tool, place: &Path) -> Result<Option<String>, String> {
     if tool.id == SIMAVR {
         return Ok(None);
     }
+    if tool.id == ARDUINO_ESP32 {
+        let text = std::fs::read_to_string(place.join(tool.program)).unwrap_or_default();
+        return Ok(text.lines().find_map(|line| line.strip_prefix("version=")).map(|version| version.trim().to_string()));
+    }
     if tool.is_folder {
         let text = std::fs::read_to_string(place.join("pico_sdk_version.cmake")).unwrap_or_default();
         let part = |name: &str| {
@@ -708,13 +738,49 @@ fn renode_file() -> Option<String> {
     cfg!(target_os = "linux").then_some(file)
 }
 
-/// Fetches and unpacks that into a new folder.
-fn renode_steps(file: &str, folder: &Path) -> [Vec<String>; 2] {
-    let (archive, folder) = (folder.join("renode.tar.gz").display().to_string(), folder.display().to_string());
+/// Espressif's emulator, ready as well.
+fn esp_emu_file() -> Option<String> {
+    let kind = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        _ => return None,
+    };
+    Some(format!("https://github.com/espressif/esp-emulator/releases/download/v1.7.0/esp-emu-1.7.0-{kind}.tar.gz"))
+}
+
+/// Arduino's own, for a Linux that has no package of it.
+fn arduino_file() -> Option<String> {
+    let kind = match std::env::consts::ARCH {
+        "x86_64" => "64bit",
+        "aarch64" => "ARM64",
+        _ => return None,
+    };
+    let file = format!("https://github.com/arduino/arduino-cli/releases/download/v1.6.1/arduino-cli_1.6.1_Linux_{kind}.tar.gz");
+    cfg!(target_os = "linux").then_some(file)
+}
+
+/// Where Arduino finds Espressif's package.
+const ESP32_INDEX: &str = "https://espressif.github.io/arduino-esp32/package_esp32_index.json";
+
+/// A program that is fetched ready: its file, the folder in the user's home,
+/// and how many folders there are around it in the archive.
+fn ready(id: &str) -> Option<(String, &'static str, usize)> {
+    match id {
+        RENODE => Some((renode_file()?, "renode", 1)),
+        ESP_EMU => Some((esp_emu_file()?, "esp-emu", 1)),
+        ARDUINO => Some((arduino_file()?, "arduino-cli", 0)),
+        _ => None,
+    }
+}
+
+/// Fetches and unpacks such a file into a new folder.
+fn ready_steps(file: &str, folder: &Path, around: usize) -> [Vec<String>; 2] {
+    let (archive, folder) = (folder.join("archive.tar.gz").display().to_string(), folder.display().to_string());
     let step = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
     [
         step(&["curl", "-fL", "--create-dirs", "-o", &archive, file]),
-        step(&["tar", "-xzf", &archive, "-C", &folder, "--strip-components=1"]),
+        step(&["tar", "-xzf", &archive, "-C", &folder, &format!("--strip-components={around}")]),
     ]
 }
 
@@ -729,10 +795,14 @@ fn command_with(tool: &Tool, manager: Option<Manager>) -> Option<String> {
     if tool.id == SIMAVR {
         return Some(format!("git clone --branch {SIMAVR_VERSION} {SIMAVR_SITE} ~/simavr && make -C ~/simavr/simavr RELEASE=1"));
     }
-    if tool.id == RENODE {
-        return Some(format!("mkdir ~/renode && curl -fL {} | tar -xz -C ~/renode --strip-components=1", renode_file()?));
+    if tool.id == ARDUINO_ESP32 {
+        return Some(format!("arduino-cli core install esp32:esp32 --additional-urls {ESP32_INDEX}"));
     }
-    Some(format!("{} {}", manager?.typed, packages(tool, manager)?))
+    if let Some(names) = packages(tool, manager) {
+        return Some(format!("{} {names}", manager?.typed));
+    }
+    let (file, name, around) = ready(tool.id)?;
+    Some(format!("mkdir ~/{name} && curl -fL {file} | tar -xz -C ~/{name} --strip-components={around}"))
 }
 
 /// What installs several tools at once.
@@ -756,16 +826,40 @@ pub fn plan(ids: &[&str]) -> Plan {
         })
     };
     let sources = (source(PICO_SDK, "pico-sdk"), source(SIMAVR, "simavr"));
-    let mut plan = plan_with(ids, manager(), on_path("pkexec").is_some(), on_path("git").is_some(), sources);
-    if ids.contains(&RENODE) {
-        let free = home().map(|home| home.join("renode")).filter(|folder| !folder.exists());
-        let can = ["curl", "tar"].iter().all(|name| on_path(name).is_some());
-        match (renode_file().filter(|_| can), free) {
-            (Some(file), Some(folder)) => plan.steps.extend(renode_steps(&file, &folder)),
-            _ => plan.by_hand.push(RENODE),
+    let can_ask = on_path("pkexec").is_some();
+    let mut plan = plan_with(ids, manager(), can_ask, on_path("git").is_some(), sources);
+    let can = ["curl", "tar"].iter().all(|name| on_path(name).is_some());
+    // By now a package has Arduino's program, or it is fetched below.
+    let mut arduino = Some("arduino-cli".to_string());
+    for tool in ids.iter().filter_map(|id| tool(id)).filter(|tool| READY.contains(&tool.id) && packages(tool, usable(manager(), can_ask)).is_none()) {
+        let fetched = ready(tool.id).filter(|_| can).and_then(|(file, name, around)| {
+            let folder = home().map(|home| home.join(name)).filter(|folder| !folder.exists())?;
+            Some((ready_steps(&file, &folder, around), folder))
+        });
+        if tool.id == ARDUINO {
+            arduino = fetched.as_ref().map(|(_, folder)| folder.join("arduino-cli").display().to_string());
+        }
+        match fetched {
+            Some((steps, _)) => plan.steps.extend(steps),
+            None => plan.by_hand.push(tool.id),
+        }
+    }
+    if ids.contains(&ARDUINO_ESP32) {
+        let arduino = place(ARDUINO).map(|place| place.display().to_string()).or(arduino.filter(|_| ids.contains(&ARDUINO)));
+        match arduino {
+            Some(program) => plan.steps.push([&program, "core", "install", "esp32:esp32", "--additional-urls", ESP32_INDEX].map(str::to_string).to_vec()),
+            None => plan.by_hand.push(ARDUINO_ESP32),
         }
     }
     plan
+}
+
+/// Those that `ready` may have.
+const READY: [&str; 3] = [RENODE, ESP_EMU, ARDUINO];
+
+/// One that needs the administrator only where the system can ask for them.
+fn usable(manager: Option<Manager>, can_ask: bool) -> Option<Manager> {
+    manager.filter(|manager| !manager.root || can_ask)
 }
 
 /// For what is fetched as its source: where it is, and a folder that it may go
@@ -775,13 +869,13 @@ type Source = Option<(Option<PathBuf>, Option<PathBuf>)>;
 /// The sources are those of the Pico SDK and of simavr.
 fn plan_with(ids: &[&str], manager: Option<Manager>, can_ask: bool, has_git: bool, (sdk, simavr): (Source, Source)) -> Plan {
     let mut plan = Plan::default();
-    let manager = manager.filter(|manager| !manager.root || can_ask);
+    let manager = usable(manager, can_ask);
     let mut words: Vec<&str> = Vec::new();
     for tool in ids.iter().filter_map(|id| tool(id)).filter(|tool| tool.id != PICO_SDK) {
         match packages(tool, manager) {
             Some(names) => words.extend(names.split(' ')),
-            // That is told below.
-            None if [SIMAVR, RENODE].contains(&tool.id) => {}
+            // These have steps of their own, which follow.
+            None if [SIMAVR, ARDUINO_ESP32].contains(&tool.id) || READY.contains(&tool.id) => {}
             None => plan.by_hand.push(tool.id),
         }
     }
@@ -856,6 +950,8 @@ pub fn goal_of(message: &str) -> Option<&'static str> {
     let words = [
         ("the timing of an FPGA", "timing"),
         ("Renode", "stm32"),
+        ("esp-emu", "esp32"),
+        ("Arduino", "esp32"),
         ("AVR", "avr"),
         ("avr-gcc", "avr"),
         ("GHDL", "vhdl"),
@@ -915,6 +1011,18 @@ mod tests {
     }
 
     #[test]
+    fn the_esp32_has_its_steps() {
+        let plan = plan(&[ESP_EMU, ARDUINO, ARDUINO_ESP32]);
+        // All of it is told, either as a step or as something to do by hand.
+        let told = |id: &str, word: &str| plan.by_hand.contains(&id) || plan.lines().iter().any(|line| line.contains(word));
+        assert!(told(ESP_EMU, "esp-emulator/releases") && told(ARDUINO, "arduino-cli") && told(ARDUINO_ESP32, "core install esp32:esp32"), "{plan:?}");
+        let steps = ready_steps("https://a.b/c.tar.gz", Path::new("/home/a/arduino-cli"), 0);
+        assert_eq!(steps[1].join(" "), "tar -xzf /home/a/arduino-cli/archive.tar.gz -C /home/a/arduino-cli --strip-components=0");
+        let there = "esp-emu, which runs the programs of ESP32 chips, is not found: see Settings, Tools";
+        assert_eq!(goal_of(there), Some("esp32"));
+    }
+
+    #[test]
     fn simavr_is_made_of_its_source() {
         let by = |name: &str| MANAGERS.into_iter().find(|manager| manager.name == name);
         let avr = [AVR, MAKE, COMPILER, SIMAVR];
@@ -932,10 +1040,10 @@ mod tests {
 
     #[test]
     fn renode_is_unpacked_into_a_folder_of_its_own() {
-        let steps = renode_steps("https://a/b.tar.gz", Path::new("/home/a/renode"));
+        let steps = ready_steps("https://a/b.tar.gz", Path::new("/home/a/renode"), 1);
         assert_eq!(Plan { steps: steps.into(), by_hand: vec![] }.lines(), [
-            "curl -fL --create-dirs -o /home/a/renode/renode.tar.gz https://a/b.tar.gz",
-            "tar -xzf /home/a/renode/renode.tar.gz -C /home/a/renode --strip-components=1",
+            "curl -fL --create-dirs -o /home/a/renode/archive.tar.gz https://a/b.tar.gz",
+            "tar -xzf /home/a/renode/archive.tar.gz -C /home/a/renode --strip-components=1",
         ]);
         assert_eq!(goal_of("Renode, which runs the programs of STM32 chips, is not found: see Settings, Tools"), Some("stm32"));
     }

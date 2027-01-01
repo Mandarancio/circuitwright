@@ -1,5 +1,5 @@
 //! Builds the firmware of a project, for the user who asks for it: with
-//! CMake, with Cargo or by a command of the user's settings.
+//! CMake, with Cargo, with Arduino or by a command of the user's settings.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,6 +14,8 @@ use crate::settings::Build;
 pub enum How {
     CMake,
     Cargo,
+    /// A sketch, whose `sketch.yaml` names the board.
+    Arduino,
     /// The command of the settings alone.
     Command,
 }
@@ -22,7 +24,7 @@ pub enum How {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipe {
     pub how: How,
-    /// The folder with its `CMakeLists.txt` or `Cargo.toml`.
+    /// The folder with its `CMakeLists.txt`, `Cargo.toml` or sketch.
     pub source: PathBuf,
     /// The folder that it is built in.
     pub build: PathBuf,
@@ -54,7 +56,7 @@ pub struct Problem {
 
 /// How to build a program, when it has its source beside it: a
 /// `CMakeLists.txt` in its folder or in one of the two above that, or a
-/// `Cargo.toml` up to where Cargo puts its programs.
+/// `Cargo.toml` up to where Cargo puts its programs, or a sketch of Arduino.
 pub fn recipe(program: &Path) -> Option<Recipe> {
     recipe_with(program, Build::default())
 }
@@ -68,6 +70,9 @@ pub fn recipe_with(program: &Path, with: Build) -> Option<Recipe> {
     // `target/thumbv6m-none-eabi/release/app` is four folders down.
     let cargo = folder.ancestors().take(5).find(|folder| folder.join("Cargo.toml").is_file());
     let cmake = folder.ancestors().take(3).find(|folder| folder.join("CMakeLists.txt").is_file());
+    // A sketch is called as its folder.
+    let is_sketch = |folder: &&Path| folder.file_name().is_some_and(|name| folder.join(name).with_added_extension("ino").is_file());
+    let sketch = folder.ancestors().take(3).find(is_sketch);
     let deeper = |a: &Path, b: &Path| a.components().count() > b.components().count();
     match (cmake, cargo) {
         (Some(source), cargo) if cargo.is_none_or(|cargo| !deeper(cargo, source) && !program.starts_with(cargo.join("target"))) => {
@@ -77,6 +82,7 @@ pub fn recipe_with(program: &Path, with: Build) -> Option<Recipe> {
             made(How::CMake, source, build)
         }
         (_, Some(source)) => made(How::Cargo, source, source.join("target")),
+        _ if sketch.is_some() => made(How::Arduino, sketch?, folder.to_path_buf()),
         _ if with.command.is_some() => {
             let source = folder.ancestors().take(3).find(|folder| folder.join("Makefile").is_file()).unwrap_or(folder);
             made(How::Command, source, folder.to_path_buf())
@@ -256,9 +262,10 @@ fn made(recipe: &Recipe, problems: &mut Vec<Problem>) -> Result<String, String> 
         (How::Cargo, _) => (&[tools::CARGO], "firmware in Rust"),
         (How::CMake, true) => (&[tools::CMAKE, tools::AVR], "the firmware of an AVR"),
         (How::CMake, false) => (&[tools::CMAKE, tools::ARM], "firmware"),
+        (How::Arduino, _) => (&[tools::ARDUINO], "a sketch of Arduino"),
         (How::Command, _) => (&[], ""),
     };
-    let needed = needed.iter().filter(|id| with.command.is_none() && (compiler.is_none() || [tools::CMAKE, tools::CARGO].contains(id)));
+    let needed = needed.iter().filter(|id| with.command.is_none() && (compiler.is_none() || [tools::CMAKE, tools::CARGO, tools::ARDUINO].contains(id)));
     if let Some(tool) = needed.filter_map(|id| tools::tool(id)).find(|tool| tools::place(tool.id).is_none()) {
         return Err(format!("{} is needed to build {what}, and is not found: see Settings, Tools", tool.name));
     }
@@ -331,6 +338,14 @@ fn made(recipe: &Recipe, problems: &mut Vec<Problem>) -> Result<String, String> 
         let mut build = tools::command(tools::CMAKE);
         build.arg("--build").arg(&recipe.build).arg("--parallel").arg(jobs.to_string());
         step(build, "CMake")?;
+    }
+    if recipe.how == How::Arduino && with.command.is_none() {
+        let mut command = tools::command(tools::ARDUINO);
+        command.args(["compile", "--no-color", "--output-dir"]).arg(&recipe.build).args(&options).arg(source);
+        step(command, "Arduino").map_err(|why| match why.contains("'esp32:esp32' not found") {
+            true => "Arduino for ESP32 is needed to build this firmware, and is not found: see Settings, Tools".to_string(),
+            false => why,
+        })?;
     }
     let name = recipe.program.file_name().unwrap_or_default();
     let mut made = vec![recipe.build.join(name)];

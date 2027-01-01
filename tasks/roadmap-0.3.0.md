@@ -167,7 +167,8 @@ What the trial showed, to be kept in mind:
 - [x] The fixed program, built with Arduino
 - [x] The ESP32, S2, S3, C5, C6 and H2, each passing the same program
 - [ ] The selects of SPI beside the first, which ESP-IDF gives to the second device on a bus
-- [ ] The tool with its guide, a program to start from, building it, and the merged image that the emulator takes
+- [x] The tools with their guide, a sketch to start from, and building it with Arduino
+- [ ] Building a project of ESP-IDF, and its merged image, without a command in the settings
 - [ ] GDB for the user
 
 ## R32: FPGAs of AMD Xilinx, Cologne Chip and Gowin

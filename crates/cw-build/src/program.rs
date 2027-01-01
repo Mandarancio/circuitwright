@@ -5,7 +5,7 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use cw_cosim::{Family, Micro, avr};
+use cw_cosim::{Family, Micro, avr, esp};
 use cw_doc::Lowered;
 use cw_doc::fpga::{self, Format};
 use cw_lang::ast::{ActionKind, Document, Item, Step, TestBlock, TestKind};
@@ -153,9 +153,7 @@ pub fn add(lowered: &Lowered, chip: &Chip, root: &Path, have: Option<&Path>) -> 
         Takes::Micro(kind) => match (have, kind) {
             (Some(have), _) => existing(lowered, chip, kind, root, have)?,
             (None, Micro::Avr(kind)) => avr_firmware(lowered, chip, kind, folder("firmware"), root),
-            (None, Micro::Esp(kind)) => {
-                return Err(format!("no program to start from is there for an {} yet: name one that Arduino or ESP-IDF has made, its merged image", kind.name()));
-            }
+            (None, Micro::Esp(kind)) => sketch(lowered, chip, kind, folder("firmware"), root),
             (None, Micro::Stm32(kind)) => crate::stm32::firmware(lowered, chip, kind, folder("firmware"), root),
         },
         Takes::Gateware { family, format: None } => {
@@ -278,6 +276,31 @@ fn avr_firmware(lowered: &Lowered, chip: &Chip, kind: avr::Chip, folder: PathBuf
         code: format!("firmware {} \"{shown}/build/app.elf\"{}", chip.name, stated(lowered, chip, Micro::Avr(kind))),
         files: vec![(folder.join("main.c"), main), (folder.join("pins.h"), header), (folder.join("CMakeLists.txt"), build)],
         told: format!("Build {shown} with avr-gcc; then {} runs it, live and in the tests", chip.name),
+    }
+}
+
+/// The same for an ESP32: a sketch for Arduino, which wants it called as its
+/// folder, and a file that tells the board.
+fn sketch(lowered: &Lowered, chip: &Chip, kind: esp::Chip, folder: PathBuf, root: &Path) -> Added {
+    let all = pins(lowered, chip, &|name: &str| kind.pin(name).map(|(number, _)| number));
+    let mut header = format!("// The pins of {} by the nets of the board. Written once, by Circuitwright.\n#pragma once\n\n", chip.name);
+    for (word, net, pin) in &all {
+        // Writing into a string cannot fail.
+        _ = writeln!(header, "#define {word} {pin}  // {net}");
+    }
+    // Unless the board has something else on the serial port.
+    let free = kind.console().is_some_and(|(sends, hears)| {
+        !all.iter().any(|(_, net, pin)| [sends, hears].contains(pin) && !net.to_uppercase().contains(['T', 'R']))
+    });
+    let say = if free { "    Serial.begin(115200);\n    Serial.println(\"ready\");\n" } else { "" };
+    let main = format!("#include \"pins.h\"\n\nvoid setup() {{\n{say}}}\n\nvoid loop() {{\n    delay(100);\n}}\n");
+    let board = format!("# The board, for Arduino. In this folder:\n#   arduino-cli compile --output-dir build\ndefault_fqbn: esp32:esp32:{}\n", kind.device());
+    let shown = written(&folder, root);
+    let name = format!("{}.ino", folder.file_name().unwrap_or_default().to_string_lossy());
+    Added {
+        code: format!("firmware {} \"{shown}/build/{name}.merged.bin\"", chip.name),
+        files: vec![(folder.join(name), main), (folder.join("pins.h"), header), (folder.join("sketch.yaml"), board)],
+        told: format!("Build {shown} with Arduino; then {} runs it, live and in the tests", chip.name),
     }
 }
 

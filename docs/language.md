@@ -298,7 +298,7 @@ needs `power=150mW`.
 
 ## Firmware
 
-The program of an RP2040, an RP2350, an ATmega or an STM32 runs on the circuit, unchanged, before the
+The program of an RP2040, an RP2350, an ATmega, an STM32 or an ESP32 runs on the circuit, unchanged, before the
 board is made: an ELF, HEX or UF2 file that your own tools have built.
 
 ```ecl
@@ -313,7 +313,7 @@ test "it starts and listens" {
 }
 ```
 
-An ATmega without a crystal needs its clock: `firmware U3 "build/app.elf" clock 8MHz`. On an STM32 that is the frequency of its crystal.
+An ATmega without a crystal needs its clock: `firmware U3 "build/app.elf" clock 8MHz`. On an STM32 that is the frequency of its crystal. For an ESP32 name the merged image, `firmware U4 "build/app.ino.merged.bin"`.
 
 Its pins are found by their names, `GPIO14` or `PB5`. All other steps and
 checks work as well: what the pins do is part of the simulation. Each `console`

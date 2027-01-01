@@ -25,7 +25,7 @@
   to go on with there.
 - **Simulation:** operating point, AC, transient and DC sweeps with ngspice,
   using the SPICE models of the makers, and an estimate of the heat on the board.
-- **Firmware:** the program of an RP2040, an RP2350, an ATmega, an Arduino Uno or an STM32 runs on the circuit, [live](firmware.md) with
+- **Firmware:** the program of an RP2040, an RP2350, an ATmega, an Arduino Uno, an STM32 or an ESP32 runs on the circuit, [live](firmware.md) with
   glowing LEDs, buttons to press and its console, and in tests, and [GDB](firmware.md#look-into-the-program) stops it with the whole board. Its ADC reads the [voltages of ngspice](firmware.md#nets-that-are-analog).
 - **Models of sensors:** a chip on I2C or SPI answers by [a small file](models.md) with its registers. What it measures
   has a slider, and tests set it. A language model can draft it from the data sheet, for you to compare and approve.

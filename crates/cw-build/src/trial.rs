@@ -88,12 +88,28 @@ U1.PB0 -- lamp -- R1 -- D1.A
 D1.K -- GND
 ";
 
+/// And that of an ESP32.
+const ESP32: &str = "part esp32c3 {
+    left   2 EN, 8 GPIO2, 12 GPIO8, 15 GPIO9
+    right  1 VDD, 33 GND, 27 U0RXD, 28 U0TXD
+}
+V3 = 3.3V
+U1 = esp32c3
+V3 -- U1.VDD
+V3 -- U1.EN
+U1.GND -- GND
+R1 = 1k
+D1 = led
+U1.GPIO2 -- lamp -- R1 -- D1.A
+D1.K -- GND
+";
+
 /// How long the slowest of them may take, with what is compiled first.
 const PATIENCE: Duration = Duration::from_secs(300);
 
 /// Whether there is a trial for a guide.
 pub fn has(goal: &str) -> bool {
-    ["simulation", "firmware", "avr", "stm32", "fpga", "vhdl", "timing", "kicad"].contains(&goal)
+    ["simulation", "firmware", "avr", "stm32", "esp32", "fpga", "vhdl", "timing", "kicad"].contains(&goal)
 }
 
 /// Tries what a guide sets up. Tells what has worked, or what has not.
@@ -123,8 +139,12 @@ pub fn run(goal: &str, settings: &Settings) -> Result<String, String> {
             says(&entry, "U1", "ready")?;
             Ok("Built the firmware of a lamp, and it ran on its circuit".into())
         }
-        "avr" | "stm32" => {
-            let (board, name) = if goal == "avr" { (AVR, "an ATmega328P") } else { (STM32, "an STM32F103") };
+        "avr" | "stm32" | "esp32" => {
+            let (board, name, program) = match goal {
+                "avr" => (AVR, "an ATmega328P", "app.elf"),
+                "stm32" => (STM32, "an STM32F103", "app.elf"),
+                _ => (ESP32, "an ESP32-C3", "firmware.ino.merged.bin"),
+            };
             let entry = folder.join("main.ecl");
             let failed = |error: std::io::Error| format!("cannot write in {}: {error}", folder.display());
             std::fs::create_dir_all(&folder).map_err(failed)?;
@@ -136,7 +156,7 @@ pub fn run(goal: &str, settings: &Settings) -> Result<String, String> {
             let added = crate::program::add(lowered, chip, &folder, None)?;
             crate::program::write(&folder, &added.files)?;
             std::fs::write(&entry, format!("{board}{}\n", added.code)).map_err(failed)?;
-            let recipe = toolchain::recipe(&folder.join("firmware/build/app.elf")).ok_or("there is nothing to build")?;
+            let recipe = toolchain::recipe(&folder.join("firmware/build").join(program)).ok_or("there is nothing to build")?;
             toolchain::build(&recipe).told?;
             says(&entry, "U1", "ready")?;
             Ok(format!("Built a small program for {name}, and it ran on its circuit"))
@@ -225,7 +245,7 @@ mod tests {
     fn what_is_set_up_passes_its_trial() {
         // KiCad's and that of the Pico SDK take long: their own tests have
         // the checks, and the build of firmware is not for every run.
-        for goal in ["simulation", "avr", "stm32", "fpga", "vhdl", "timing"] {
+        for goal in ["simulation", "avr", "stm32", "esp32", "fpga", "vhdl", "timing"] {
             let set = tools::GOALS.iter().find(|known| known.id == goal).unwrap();
             if set.tools.iter().filter(|id| !set.either.contains(id) || **id == tools::NEXTPNR_ICE40).any(|id| tools::place(id).is_none()) {
                 continue;

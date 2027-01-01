@@ -90,7 +90,7 @@ A project is electronics only until its code has such a line, or [the design of 
 bottom says which it is. When a chip that takes a program is found, an RP2040, an RP2350, a Raspberry Pi Pico, an ATmega, an Arduino Uno or an STM32, the **Live** view
 offers to convert the project:
 
-- **Add firmware** adds the line and a folder `firmware` for the Pico SDK, avr-gcc or the Arm compiler, with a program to start from and `pins.h`, which has the
+- **Add firmware** adds the line and a folder `firmware` for the Pico SDK, avr-gcc, the Arm compiler or Arduino, with a program to start from and `pins.h`, which has the
   pins by the names of their nets. It writes over nothing. `pins.h` is written once: change it when you move a net.
 - **Use a file…** takes a program that you have.
 - **Programs**, **Remove its program** makes it electronics only again. The files stay; tests that need the program fail.
@@ -113,7 +113,7 @@ A new project can begin with both, too. On the command line this is [`program`](
 - With several chips, each has its own console, with **Stop**, **Start** and **Reset** for it alone: the others go on. A chip that is
   stopped is held in reset, and its pins do nothing. **Side by side** shows all consoles at once.
 - **Traces** draws the voltage of nets. A net picked in the schematic has a button of its own there.
-- **Build** builds the firmware, where its `CMakeLists.txt` is beside it or in one of the two folders above; [Rust](#in-rust) and
+- **Build** builds the firmware, where its `CMakeLists.txt` or its sketch is beside it or in one of the two folders above; [Rust](#in-rust) and
   other builds work as well. It needs CMake, the Arm toolchain and the Pico SDK, or avr-gcc: [**Set up tools…**](installation.md#the-other-programs) leads to them. `Ctrl+F5` builds
   and runs. A build reads the disk: with unsaved files it asks whether to save them first, or always does if you tell it so. So do
   a live run and the tests for the design of an FPGA.
@@ -238,7 +238,9 @@ board. Name the merged image, which has the bootloader and the partitions too:
 firmware U1 "build/blink.ino.merged.bin"
 ```
 
-Arduino makes it with **Sketch > Export Compiled Binary**, or `arduino-cli compile --output-dir build`. ESP-IDF makes it with `idf.py merge-bin`, and for others there is
+**Add firmware** writes a sketch for Arduino, with `pins.h` and a `sketch.yaml` that names the board, and **Build** makes the image of it. It does so with a sketch of
+your own too: one that is called as its folder, with the image in its folder `build`. When it has no `sketch.yaml`, say the board in **Settings > Build**, in the
+options: `--fqbn esp32:esp32:esp32c3`. Arduino itself makes the image with **Sketch > Export Compiled Binary**. ESP-IDF makes it with `idf.py merge-bin`, and for others there is
 `esptool merge-bin`. The ELF file is not enough.
 
 - The pins, their pulls and open drains, PWM, the first serial port, I2C, SPI with a select of the program or of the controller, and the first converter are on the nets.

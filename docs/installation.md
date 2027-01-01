@@ -58,7 +58,8 @@ What they are for:
 | [avr-gcc with avr-libc](https://www.nongnu.org/avr-libc/) | building firmware for the ATmega chips |
 | [simavr](https://github.com/buserror/simavr) 1.8 and a C++ compiler | running that firmware on the circuit |
 | [Renode](https://renode.io) 1.17 | running the firmware of STM32 chips on the circuit |
-| [esp-emu](https://github.com/espressif/esp-emulator/releases) 1.7 | running the firmware of ESP32 chips on the circuit. Unpack it into `~/esp-emu`, or say in **Settings > Tools** where it is |
+| [esp-emu](https://github.com/espressif/esp-emulator/releases) 1.7 | running the firmware of [ESP32 chips](#for-esp32) on the circuit |
+| [Arduino CLI](https://arduino.github.io/arduino-cli/latest/installation/) 1 and Espressif's [package](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html) for it | building firmware for ESP32 chips |
 | GDB for the chip: `arm-none-eabi-gdb`, `avr-gdb` or `gdb-multiarch` | [looking into firmware](firmware.md#look-into-the-program) that runs on the circuit |
 
 On Ubuntu:
@@ -120,6 +121,21 @@ curl -fL https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.
 ```
 
 For macOS and Windows [its page](https://github.com/renode/renode/releases/latest) has installers. Anywhere else, name it in **Settings > Tools**.
+
+### For ESP32
+
+Arduino with Espressif's package builds programs for an ESP32, and [esp-emu](https://github.com/espressif/esp-emulator) 1.7 or later runs them on the circuit. The
+package has the compilers for all the chips and takes some gigabytes:
+
+```sh
+sudo pacman -S arduino-cli
+arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+mkdir ~/esp-emu
+curl -fL https://github.com/espressif/esp-emulator/releases/download/v1.7.0/esp-emu-1.7.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/esp-emu --strip-components=1
+```
+
+Other systems get `arduino-cli` from [its page](https://arduino.github.io/arduino-cli/latest/installation/); in `~/arduino-cli` it is found. There is no esp-emu for
+Windows. Anywhere else, name them in **Settings > Tools**.
 
 ### For FPGA designs
 

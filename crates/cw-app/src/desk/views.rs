@@ -718,7 +718,7 @@ fn programs(ui: &mut Ui, workbench: &mut Workbench) {
             } else if chip.is_supported() {
                 let (word, hint) = match gateware {
                     true => ("Add a design", "A Verilog module with a port for each net, and the file of its pins when you build"),
-                    false => ("Add firmware", "A program to start from, for the Pico SDK, which knows the pins by their nets"),
+                    false => ("Add firmware", "A program to start from, which knows the pins by their nets"),
                 };
                 if ui.button(word).on_hover_text(hint).clicked() {
                     workbench.add_program(&chip, None);

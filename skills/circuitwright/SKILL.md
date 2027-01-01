@@ -97,7 +97,7 @@ have none.
   the tools it says which is missing.
 - `circuitwright-cli … program debug` (no MCP tool, for it goes on until it is stopped) lets GDB look into the firmware on the circuit: start it in
   the background, take the line for GDB from its JSON, and call that with `-batch -ex …`. End it afterwards.
-- `firmware U1 "build/app.elf"` runs the program of an RP2040, an RP2350, an ATmega or an STM32 (with `clock 8MHz` after the file when no crystal tells it) in the tests: `console U1 contains "ready" within 1s`,
+- `firmware U1 "build/app.elf"` runs the program of an RP2040, an RP2350, an ATmega, an STM32 or an ESP32 (for that the merged image, `build/app.ino.merged.bin`). `clock 8MHz` after the file tells the clock of an ATmega or an STM32 that has no crystal. It runs in the tests: `console U1 contains "ready" within 1s`,
   `send U1 "text"`, `running U1`. Build the file first; `test` tells in `warnings` what the pins and the board disagree on.
 - `simulate { analog filtered }` has ngspice work out that net while the firmware runs, so that its ADC reads the real voltage of a
   filter. Without it the ADC sees a net without its capacitors.

@@ -389,6 +389,12 @@ impl Chip {
         self.kind.called
     }
 
+    /// The pins of its first serial port: that which sends, and that which
+    /// hears.
+    pub fn console(&self) -> Option<(u8, u8)> {
+        self.kind.uarts[0].own
+    }
+
     /// The number of a pin and what it is called, by its name in a symbol:
     /// `GPIO4`, `IO4`, `GPIO20/U0RXD`, `U0TXD`.
     pub fn pin(&self, name: &str) -> Option<(u8, String)> {
