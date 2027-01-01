@@ -208,3 +208,41 @@ fn a_new_project_of_either_kind_is_sound() {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
+
+/// nextpnr takes the file: a design with a clock, a pull-up and a bus. It and
+/// yosys are only for this test, which returns early without them.
+/// `CW_NEXTPNR` names another program than `nextpnr-ice40`.
+#[test]
+fn nextpnr_takes_the_file_of_pins() {
+    let nextpnr = std::env::var("CW_NEXTPNR").unwrap_or("nextpnr-ice40".into());
+    let is_there = |program: &str| std::process::Command::new(program).arg("--version").output().is_ok();
+    let symbol = "FPGA_Lattice:ICE40UP5K-SG48ITR";
+    if !is_there(&nextpnr) || !is_there("yosys") || cw_kicad::installed::symbol(symbol).is_err() {
+        return;
+    }
+    let project = Project::new(&format!(
+        "V3 = 3.3V\nU5 = \"{symbol}\"\nV3 -- (U5.VCCIO_0, U5.VCCIO_2)\nJ1 = connector 5\nCLK12 -- J1.1 -- U5.IOT_46b_G0\n\
+         KEY -- J1.2 -- U5.IOB_6a\nLED -- J1.3 -- U5.IOT_37a\nD0 -- J1.4 -- U5.IOT_38b\nD1 -- J1.5 -- U5.IOT_39a\n\
+         fpga U5 {{\n    source \"top.v\"\n    top top\n    clock clk = CLK12 12MHz\n    port key = KEY pull up\n    port led = LED\n\
+             port \"d[0]\" = D0\n    port \"d[1]\" = D1\n}}\n"
+    ));
+    let folder = &project.0;
+    let design = project.design();
+    let lowered = design.lowered.as_ref().unwrap();
+    std::fs::write(folder.join("U5.pcf"), cw_doc::fpga::constraints(lowered, &lowered.fpgas[0]).unwrap().1).unwrap();
+    let verilog = "module top(input clk, input key, output led, output [1:0] d);\n\
+        reg [7:0] n = 0;\n always @(posedge clk) n <= n + 1;\n assign led = n[7] & key;\n assign d = n[1:0];\nendmodule\n";
+    std::fs::write(folder.join("top.v"), verilog).unwrap();
+    let run = |program: &str, arguments: &[&str]| {
+        let output = std::process::Command::new(program).args(arguments).current_dir(folder).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{program}: {text}");
+        text
+    };
+    run("yosys", &["-q", "-p", "read_verilog top.v; synth_ice40 -top top -json top.json"]);
+    let told = run(&nextpnr, &["--up5k", "--package", "sg48", "--json", "top.json", "--pcf", "U5.pcf", "--asc", "top.asc"]);
+    for port in ["clk", "key", "led", "d[0]", "d[1]"] {
+        assert!(told.contains(&format!("constrained '{port}' to bel")), "{port}: {told}");
+    }
+    assert!(!told.contains("unmatched constraint"), "{told}");
+}

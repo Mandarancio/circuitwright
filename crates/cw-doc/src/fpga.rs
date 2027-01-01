@@ -70,13 +70,53 @@ pub fn family(lib_id: &str, value: &str) -> Option<(&'static str, Option<Format>
 
 /// Whether a pin is for signals of the design, and not for the supply or for
 /// loading the design.
-fn is_free(pin: &LibPin) -> bool {
+pub(crate) fn is_free(pin: &LibPin) -> bool {
     let name = pin.name.to_uppercase();
     let bank = |start: &str| name.strip_prefix(start).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
     let is_io = name.starts_with("IO") || ["PL", "PR", "PT", "PB", "RGB"].into_iter().any(bank);
     let power = matches!(pin.pin_type, PinType::PowerIn | PinType::PowerOut | PinType::NoConnect);
     let loads = name.contains("SPI") || ["_SS", "_SCK", "_SDO", "_SDI"].iter().any(|end| name.ends_with(end));
     is_io && !power && !loads
+}
+
+/// The name of the pin that feeds the bank of a pin, as far as it is known: by
+/// the name of the pin itself, by the units of KiCad's symbol, or for an iCE40
+/// by the side it is on.
+pub(crate) fn bank_feed(lib_id: &str, value: &str, pin: &LibPin, all: &[&LibPin]) -> Option<String> {
+    let (family, _) = family(lib_id, value)?;
+    let name = pin.name.to_uppercase();
+    let feed = |number: &str| {
+        let is = |name: &str| {
+            let digits = name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            cw_kicad::installed::feeds_bank(name) && &name[digits..] == number
+        };
+        all.iter().find(|pin| is(&pin.name.to_uppercase())).map(|pin| pin.name.clone())
+    };
+    // `IO_L6P_T0_16` of AMD is in bank 16.
+    if family == "AMD Xilinx" {
+        return feed(name.rsplit('_').next()?);
+    }
+    let drawn = cw_kicad::installed::symbol(lib_id).ok();
+    if let Some(feed) = drawn.and_then(|drawn| drawn.banks.get(&pin.number).cloned()) {
+        return Some(feed);
+    }
+    if family != "Lattice iCE40" {
+        return None;
+    }
+    let (side, rest) = name.split_once('_')?;
+    let place: u32 = rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()?;
+    let names = [lib_id.rsplit(':').next().unwrap_or_default().to_uppercase(), value.to_uppercase()];
+    // These have banks at the top and the bottom alone, two of them there.
+    let small = names.iter().any(|name| ["ICE40UP", "ICE5LP"].iter().any(|start| name.starts_with(start)));
+    feed(match side {
+        "IOT" => "0",
+        "IOB" if small && place < 10 => "2",
+        "IOB" if small => "1",
+        "IOR" => "1",
+        "IOB" => "2",
+        "IOL" => "3",
+        _ => return None,
+    })
 }
 
 /// The nets on the pins of a part, each with the numbers of its pins and

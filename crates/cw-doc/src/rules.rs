@@ -25,8 +25,8 @@ macro_rules! built_in {
 }
 
 /// The rules that come with the program, by name.
-const BUILT_IN: [(&str, &str); 7] = built_in![
-    "decoupling", "unconnected", "outputs", "pull-up", "i2c-pull-up", "usb-esd", "crystal-load"
+const BUILT_IN: [(&str, &str); 8] = built_in![
+    "decoupling", "unconnected", "outputs", "pull-up", "i2c-pull-up", "usb-esd", "crystal-load", "fpga-bank"
 ];
 
 pub(crate) const ROLES: [&str; 5] = ["supply", "ground", "input", "output", "open-collector"];
@@ -197,6 +197,8 @@ struct RuleFile {
     connected: bool,
     #[serde(default)]
     one_per_net: bool,
+    #[serde(default)]
+    bank_voltage: bool,
     needs: Option<Needs>,
 }
 
@@ -207,6 +209,8 @@ pub(crate) enum Asks {
     Connected,
     /// To be of one part only on their net.
     OnePerNet,
+    /// Of an FPGA's pins: that what is on their net has the voltage of their bank.
+    BankVoltage,
     Needs(Needs),
 }
 
@@ -370,11 +374,12 @@ impl Rules {
         let mut asks = Vec::new();
         asks.extend(file.connected.then_some(Asks::Connected));
         asks.extend(file.one_per_net.then_some(Asks::OnePerNet));
+        asks.extend(file.bank_voltage.then_some(Asks::BankVoltage));
         asks.extend(file.needs.map(Asks::Needs));
         let asks = match (asks.pop(), asks.is_empty()) {
             (Some(asks), true) => asks,
             (None, _) if file.off => Asks::Connected,
-            _ => return Err("a rule has one of `[needs]`, `connected = true` and `one_per_net = true`".into()),
+            _ => return Err("a rule has one of `[needs]`, `connected = true`, `one_per_net = true` and `bank_voltage = true`".into()),
         };
         if !file.off {
             if file.pin.is_empty() {

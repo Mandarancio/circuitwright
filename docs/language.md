@@ -102,6 +102,7 @@ What looks like a mistake is a warning with the name of its rule:
 - `i2c-pull-up`: the same for an I2C line
 - `usb-esd`: USB data at a connector without ESD protection
 - `crystal-load`: a crystal without a capacitor to ground on each side
+- `fpga-bank`: a pin of an FPGA on a net with another voltage than its bank
 
 If it is meant, say so on the part's line or above it:
 `U6 = converter   # allow: unconnected  open is on`. The rules of KiCad's own checks

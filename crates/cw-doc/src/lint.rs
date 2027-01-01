@@ -117,6 +117,8 @@ pub(crate) struct Circuit<'a> {
     pub supplies: HashSet<usize>,
     /// Those of them that the code gives a voltage.
     rails: HashSet<usize>,
+    /// The voltages that the code gives, by the net.
+    volts: HashMap<usize, f64>,
     pub grounds: HashSet<usize>,
     board: Option<&'a Board>,
     rules: &'a Rules,
@@ -331,7 +333,17 @@ impl<'a> Circuit<'a> {
         }
         supplies.retain(|net| !grounds.contains(net));
         let (board, stated) = (None, HashMap::new());
-        Self { parts, nets, supplies, rails, grounds, board, rules, stated }
+        let flags = schematic.items.iter().filter_map(|item| match item {
+            Item::Symbol(symbol) if symbol.lib_id.ends_with(":PWR_FLAG") => Some(symbol),
+            _ => None,
+        });
+        let volts = flags.filter_map(|flag| {
+            let property = |name: &str| flag.properties.iter().find(|property| property.name == name);
+            let name = &property("Value")?.value;
+            Some((nets.iter().position(|net| net.name == *name)?, property("Voltage")?.value.parse().ok()?))
+        });
+        let volts = volts.collect();
+        Self { parts, nets, supplies, rails, volts, grounds, board, rules, stated }
     }
 
     /// What is wrong with the interfaces that the code states.
@@ -423,8 +435,72 @@ impl<'a> Circuit<'a> {
                     }
                 }
             }
+            Asks::BankVoltage => {
+                for subject in &subjects {
+                    if let Some(why) = self.bank_voltage(subject) {
+                        let message = rule.message.replace("{pins}", &format!("`{}`", name(subject.pin)));
+                        self.warn(found, rule, subject.part, &format!("{message}: {why}"));
+                    }
+                }
+            }
             Asks::Needs(needs) => self.needs(found, rule, needs, &subjects),
         }
+    }
+
+    /// The voltage of the bank that a pin of an FPGA is in, and what feeds it.
+    fn bank(&self, part: &Part, pin: &LibPin) -> Option<(String, f64)> {
+        let all: Vec<&LibPin> = part.pins.iter().map(|pin| pin.0).collect();
+        let feed = crate::fpga::bank_feed(part.lib_id, part.value, pin, &all)?;
+        let mut feeds = part.pins.iter().filter(|pin| pin.0.name == feed);
+        let volts = feeds.find_map(|pin| self.volts.get(&pin.2?))?;
+        Some((feed, *volts))
+    }
+
+    /// Why what is on the net of an FPGA's pin does not go with its bank, as
+    /// far as the code tells the voltages.
+    fn bank_voltage(&self, subject: &Subject) -> Option<String> {
+        let (net, pin) = (subject.net?, subject.pin);
+        // Those only pull down, and stand more.
+        if !crate::fpga::is_free(pin) || pin.name.starts_with("RGB") {
+            return None;
+        }
+        let (feed, bank) = self.bank(subject.part, pin)?;
+        let same = |volts: f64| (volts - bank).abs() <= bank * 0.1;
+        let but = |what: String, volts: f64| Some(format!("its bank has {bank} V by `{feed}`, but {what} {volts} V"));
+        if let Some(volts) = self.volts.get(&net).filter(|volts| !same(**volts)) {
+            return but(format!("`{}` is", self.nets[net].name), *volts);
+        }
+        let on = || self.parts.iter().filter(|part| !std::ptr::eq(*part, subject.part) && part.touches(net));
+        let behind = |part: &Part| match part.pins[..] {
+            [(_, _, Some(a)), (_, _, Some(b))] if part.kinds.contains("resistor") => Some(if a == net { b } else { a }),
+            _ => None,
+        };
+        let pulls: Vec<_> = on().filter_map(|part| Some((part, *self.volts.get(&behind(part)?)?))).collect();
+        // With one to ground too it is a divider.
+        let divided = on().filter_map(behind).any(|net| self.grounds.contains(&net));
+        if let Some((part, volts)) = pulls.iter().find(|pull| !divided && !same(pull.1)) {
+            return but(format!("`{}` pulls the net to", part.reference), *volts);
+        }
+        for part in on().filter(|part| part.kinds.contains(CHIP)) {
+            let (other, role, _) = part.pins.iter().find(|pin| pin.2 == Some(net))?;
+            let rails: Option<Vec<f64>> = match self.bank(part, other) {
+                Some((_, volts)) => Some(vec![volts]),
+                None => part.on(Role::Supply).map(|(_, net)| self.volts.get(&net?).copied()).collect(),
+            };
+            let rails = rails.unwrap_or_default();
+            // Any of several may be that of this pin.
+            let Some(volts) = rails.iter().copied().reduce(f64::max).filter(|_| !rails.iter().any(|volts| same(*volts))) else {
+                continue;
+            };
+            // An input takes a signal that is lower, by its threshold, and what
+            // is pulled up to the bank is left to the resistor.
+            let listens = matches!(role, Role::Input | Role::OpenCollector);
+            let pulled = other.pin_type != PinType::Output && !pulls.is_empty();
+            if volts < bank || !(listens || pulled) {
+                return but(format!("`{}` on the net runs at", part.reference), volts);
+            }
+        }
+        None
     }
 
     /// The rule's message for each part, with all of its pins.

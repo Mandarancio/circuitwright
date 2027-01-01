@@ -48,7 +48,7 @@ Each is one text or several, `["SDA", "SCL"]`, of which one has to fit. In all o
 them `!` before a word leaves it out, `"!chip"`. In `symbol`, `name` and `net`,
 `*` is any text and `?` one letter; capitals make no difference.
 
-## What of them: one of three
+## What of them: one of four
 
 **`[needs]`**: a part has to be on the same net.
 
@@ -63,6 +63,9 @@ them `!` before a word leaves it out, `"!chip"`. In `symbol`, `name` and `net`,
 **`connected = true`**: the pin has to be connected to something.
 
 **`one_per_net = true`**: only one part may have such a pin on a net.
+
+**`bank_voltage = true`**: what is on the net of an FPGA's pin has the voltage that feeds the pin's bank. It is known for the iCE40, and for
+others from KiCad's symbols.
 
 `per = "net"` warns once for a net, at the first part, and not at each part on it.
 

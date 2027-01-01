@@ -132,7 +132,7 @@ by PWM.
 - [x] The block `fpga`, with ports by net (made with the kinds of project)
 - [x] PCF and LPF; what a format cannot say is told
 - [x] A port without a pin and a used pin without a port are told
-- [ ] The rule `fpga-bank`, where the banks are known
+- [x] The rule `fpga-bank`, where the banks are known
 
 Done when an iCE40 example's file is accepted by nextpnr.
 

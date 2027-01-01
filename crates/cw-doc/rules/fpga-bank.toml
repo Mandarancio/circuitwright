@@ -1,0 +1,8 @@
+about = "a pin of an FPGA on a net with another voltage than its bank"
+why = "A pin gives and takes the voltage that feeds its bank. A higher one harms it, a lower one may not be read as high."
+message = "{pins} and its net have different voltages"
+bank_voltage = true
+
+[[pin]]
+part = "chip"
+on = ["signal", "supply"]

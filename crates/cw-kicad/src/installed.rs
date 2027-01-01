@@ -355,6 +355,27 @@ pub struct Found {
     pub info: SymbolInfo,
     /// Whether KiCad draws it the same: of one unit, and no pin for several.
     pub plain: bool,
+    /// The pins of an FPGA that share a bank, each with the name of the pin
+    /// that feeds it: what is drawn in one unit with only that.
+    pub banks: HashMap<String, String>,
+}
+
+/// Whether a pin feeds a bank of an FPGA, by its name: `VCCIO_2`, `VCCO_14`.
+pub fn feeds_bank(name: &str) -> bool {
+    name.contains("VCCIO") || name.contains("VCCO_")
+}
+
+fn banks(symbol: &LibSymbol) -> HashMap<String, String> {
+    let mut banks = HashMap::new();
+    let units: std::collections::BTreeSet<u32> = symbol.pins.iter().map(|pin| pin.unit).collect();
+    for unit in units {
+        let pins = || symbol.pins.iter().filter(|pin| pin.unit == unit);
+        let feeds: std::collections::BTreeSet<&str> = pins().map(|pin| pin.name.as_str()).filter(|name| feeds_bank(name)).collect();
+        if let (1, Some(feed)) = (feeds.len(), feeds.first()) {
+            banks.extend(pins().map(|pin| (pin.number.clone(), feed.to_string())));
+        }
+    }
+    banks
 }
 
 /// The symbol `id`, `Timer:NE555P`, from the nearest library that has it; or
@@ -423,13 +444,13 @@ pub fn symbol_in(library: &str, name: &str, text: &str) -> Option<Found> {
         pins.collect::<Vec<_>>()
     };
     let units = |symbol: &LibSymbol| symbol.pins.iter().map(|pin| pin.unit).max().unwrap_or(0);
-    let (before, one) = (pins(&theirs), units(&theirs) <= 1);
+    let (before, one, banks) = (pins(&theirs), units(&theirs) <= 1, banks(&theirs));
     let mut symbol = whole(theirs);
     let plain = one && before == pins(&symbol);
     symbol.lib_id = format!("{library}:{name}");
     let file = format!("(lib {drawn} {})", if parent.is_some() { entry } else { "" });
     let info = index_symbols(library, &file).pop()?;
-    Some(Found { symbol, info, plain })
+    Some(Found { symbol, info, plain, banks })
 }
 
 /// The expression of the symbol `id` as a sheet of KiCad's has it, by its
@@ -701,7 +722,7 @@ mod tests {
 
     #[test]
     fn the_units_of_a_symbol_become_one_part_without_touching() {
-        let Found { symbol, info, plain } = symbol_in("My", "AMP2", LIB).unwrap();
+        let Found { symbol, info, plain, .. } = symbol_in("My", "AMP2", LIB).unwrap();
         assert_eq!((symbol.lib_id.as_str(), info.description.as_str()), ("My:AMP2", "Another"));
         assert_eq!(symbol.pins.len(), 4, "the other style is left out");
         assert!(!plain && symbol_in("My", "VDD", LIB).unwrap().plain, "KiCad has two units");

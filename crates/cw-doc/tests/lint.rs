@@ -250,3 +250,61 @@ fn a_project_has_rules_of_its_own() {
     assert_eq!(found[0].rule.as_deref(), Some("usb-cc"), "{found:?}");
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// An FPGA by its pins alone, its bank 2 at 1.8 V and bank 0 at 3.3 V.
+const FPGA: &str = "part ice40up5k { left 1 IOB_0a, 2 IOB_2a, 3 IOT_37a\n right 5 VCCIO_0, 7 VCCIO_2\n bottom 6 GND }
+V3 = 3.3V\nV1 = 1.8V\nU5 = ice40up5k\nC1, C2, C3 = 100nF\nV3 -- U5.VCCIO_0\nV1 -- U5.VCCIO_2\nU5.GND -- GND
+V3 -- C1 -- GND\nV1 -- C2 -- GND\nVCC -- C3 -- GND\n";
+
+fn banks(code: &str) -> Vec<String> {
+    let found = told(&format!("{FPGA}{code}")).into_iter();
+    found.filter(|told| told.0 == "fpga-bank").map(|told| told.1).collect()
+}
+
+#[test]
+fn a_bank_has_the_voltage_of_its_nets() {
+    // By a pull-up.
+    let pulled = |pin: &str, rail: &str| banks(&format!("R1 = 10k\n{rail} -- R1 -- key -- U5.{pin}\n"));
+    assert_eq!(pulled("IOT_37a", "V3"), [""; 0]);
+    assert_eq!(pulled("IOB_0a", "V1"), [""; 0]);
+    let wrong = pulled("IOB_0a", "V3");
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    for word in ["`U5`", "`IOB_0a`", "1.8 V by `VCCIO_2`", "`R1` pulls the net to 3.3 V"] {
+        assert!(wrong[0].contains(word), "{word}: {wrong:?}");
+    }
+    // A divider is meant to change it.
+    assert_eq!(banks("R1, R2 = 10k\nV3 -- R1 -- key -- R2 -- GND\nkey -- U5.IOB_0a\n"), [""; 0]);
+    // By another chip, here at 5 V, and by what is tied to a supply.
+    let chip = |pin: &str| banks(&format!("U1 = chip\nVCC -- U1.VCC\nU1.GND -- GND\nU1.OUT -- a -- U5.{pin}\n"));
+    assert!(chip("IOT_37a")[0].contains("`U1` on the net runs at 5 V"));
+    assert!(banks("U5.IOB_2a -- V3\n")[0].contains("`V3` is 3.3 V"));
+    assert_eq!(banks("U5.IOB_2a -- GND\n"), [""; 0]);
+    // It is silenced as the others are.
+    let silent = format!("{FPGA}R1 = 10k\nV3 -- R1 -- key -- U5.IOB_0a\n").replace("U5 = ice40up5k", "U5 = ice40up5k  # allow: fpga-bank");
+    assert!(!rules(&silent).contains(&"fpga-bank".to_string()));
+}
+
+/// The units of KiCad's symbols are the banks.
+#[test]
+fn the_banks_of_kicads_symbols() {
+    if !has("FPGA_Lattice:ICE40UP5K-SG48ITR") {
+        return;
+    }
+    let bank = |symbol: &str, pin: &str, feeds: &[&str]| {
+        let mut code = format!("V3 = 3.3V\nV1 = 1.8V\nU5 = \"{symbol}\"\nR1 = 10k\nV3 -- R1 -- key -- U5.{pin}\n");
+        feeds.iter().for_each(|feed| code += &format!("V1 -- U5.{feed}\n"));
+        told(&code).into_iter().filter(|told| told.0 == "fpga-bank").map(|told| told.1).collect::<Vec<_>>()
+    };
+    for (symbol, pin, feed) in [
+        ("FPGA_Lattice:ICE40UP5K-SG48ITR", "IOB_9b", "VCCIO_2"),
+        ("FPGA_Lattice:ICE40UP5K-SG48ITR", "IOB_13b", "SPI_VCCIO1"),
+        ("FPGA_Lattice:ICE40UP5K-SG48ITR", "IOT_37a", "VCCIO_0"),
+        ("FPGA_Lattice:ICE40HX1K-TQ144", "IOL_1A", "VCCIO_3"),
+        ("FPGA_Lattice:LFE5U-85F-8BG381x", "PL35A", "VCCIO7"),
+        ("FPGA_Xilinx_Artix7:XC7A35T-CPG236", "IO_L6P_T0_16", "VCCO_16"),
+    ] {
+        let found = bank(symbol, pin, &[feed]);
+        assert!(found.len() == 1 && found[0].contains(feed), "{symbol} {pin}: {found:?}");
+    }
+    assert_eq!(bank("FPGA_Lattice:ICE40UP5K-SG48ITR", "IOB_9b", &["VCCIO_0", "SPI_VCCIO1"]), [""; 0]);
+}
