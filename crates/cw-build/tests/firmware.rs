@@ -253,6 +253,13 @@ fn the_firmware_runs_live() {
     assert!(trace.iter().any(|(_, volts)| volts.is_some_and(|volts| volts > 3.0)), "{trace:?}");
     assert_eq!(live.state().volts["GND"], Some(0.0));
 
+    // Stopped, the chip drives nothing, and it starts anew.
+    live.power("U1", false);
+    until("the dark", || live.state().off.contains("U1") && live.state().lamps["D1"] < 1e-6);
+    live.take_said();
+    live.power("U1", true);
+    until("the start", || said("ready") && live.state().off.is_empty());
+
     // At its own speed, or not at all.
     live.speed(Some(0.0));
     std::thread::sleep(std::time::Duration::from_millis(60));

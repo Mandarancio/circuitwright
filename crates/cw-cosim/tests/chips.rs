@@ -154,11 +154,15 @@ fn a_crash_is_told() {
 
 /// Two chips, whose supplies and grounds are there.
 fn two(first: &str, second: &str, code: &str) -> Cosim {
+    both("echo", first, second, code)
+}
+
+fn both(program: &str, first: &str, second: &str, code: &str) -> Cosim {
     let code = format!("{CHIP}U2 = mcu\nV3 -- U2.IOVDD\nU2.GND -- GND\n{code}");
     let lowered = cw_doc::lower(&cw_lang::parse(&code).0).unwrap();
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &["U1".into(), "U2".into()]).unwrap();
     let program = |reference: &str, chip: &str| {
-        let path = format!("{}/tests/firmware/{chip}/echo.elf", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/tests/firmware/{chip}/{program}.elf", env!("CARGO_MANIFEST_DIR"));
         Program { reference: reference.into(), runs: Runs::Firmware(Image::read(path.as_ref()).unwrap()) }
     };
     Cosim::new(circuit, &[program("U1", first), program("U2", second)], None, true).unwrap()
@@ -193,6 +197,25 @@ fn chips_talk_over_a_wire() {
             }
         }
     }
+}
+
+/// Each chip is stopped, started and reset by itself.
+#[test]
+fn a_chip_is_stopped_alone() {
+    let mut cosim = both("blink", "rp2040", "rp2350", "U1.GPIO25 -- first\nU2.GPIO25 -- second\n");
+    cosim.run(250 * MS).unwrap();
+    cosim.power("U1", false);
+    cosim.run(750 * MS).unwrap();
+    let after = |cosim: &Cosim, net: &str, from: f64| edges(cosim, net).iter().filter(|(at, _)| *at > from).count();
+    assert_eq!(after(&cosim, "first", 0.2501), 0);
+    assert!(after(&cosim, "second", 0.2501) >= 4);
+    cosim.power("U1", true);
+    cosim.run(1000 * MS).unwrap();
+    assert!(after(&cosim, "first", 0.7501) >= 2);
+    let before = after(&cosim, "second", 1.0);
+    cosim.reset_one("U1");
+    cosim.run(1500 * MS).unwrap();
+    assert!(after(&cosim, "second", 1.0) >= before + 4);
 }
 
 #[test]

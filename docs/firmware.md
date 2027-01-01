@@ -102,6 +102,8 @@ A new project can begin with both, too. On the command line this is [`program`](
   and SPI, where the microcontroller asks and an FPGA answers.
 - A sensor or a converter answers on I2C or SPI by [a model](models.md), which the line `behaviour` names. What it measures has a slider.
   A tab beside the console, **U2 bus**, lists the bytes of each transfer.
+- With several chips, each has its own console, with **Stop**, **Start** and **Reset** for it alone: the others go on. A chip that is
+  stopped is held in reset, and its pins do nothing. **Side by side** shows all consoles at once.
 - **Traces** draws the voltage of nets. A net picked in the schematic has a button of its own there.
 - **Build** builds the firmware, where its `CMakeLists.txt` is beside it or in one of the two folders above. It needs CMake, the Arm
   toolchain and the Pico SDK, or avr-gcc: [**Set up tools…**](installation.md#the-other-programs) leads to them. `Ctrl+F5` builds

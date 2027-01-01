@@ -43,9 +43,11 @@ pub struct LiveState {
     launch: Option<Result<String, String>>,
     traced: BTreeSet<String>,
     span: f64,
-    /// The chip whose console is shown, and the line for it.
+    /// The chip whose console is shown, whether all are, and the lines for
+    /// them.
     chip: String,
-    line: String,
+    together: bool,
+    lines: BTreeMap<String, String>,
     /// The button that the mouse holds down.
     held: Option<String>,
     /// The colours of the lights that name one.
@@ -70,7 +72,8 @@ impl Default for LiveState {
             traced: BTreeSet::new(),
             span: 1.0,
             chip: String::new(),
-            line: String::new(),
+            together: false,
+            lines: BTreeMap::new(),
             held: None,
             colours: BTreeMap::new(),
             chips: BTreeSet::new(),
@@ -369,7 +372,7 @@ pub fn paint_glow(painter: &egui::Painter, body: egui::Rect, colour: Color32, br
 /// What can be set for the run, in the head of its view.
 pub fn controls(ui: &mut Ui, state: &mut LiveState) {
     let Some(live) = &state.live else { return };
-    if ui.button("Reset").on_hover_text("Reset the chips, as their reset pins do").clicked() {
+    if ui.button("Reset").on_hover_text("Reset all chips, as their reset pins do").clicked() {
         live.reset();
     }
     let name = SPEEDS.iter().find(|speed| speed.0 == state.speed).map_or("", |speed| speed.1);
@@ -441,7 +444,7 @@ pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>, root: Option<
     let mut orders: Vec<(String, bool)> = Vec::new();
     let mut turned: Option<(String, f64)> = None;
     let mut felt: Option<(String, String, f64)> = None;
-    let (chips, nets, traces) = {
+    let (nets, traces) = {
         let shown = live.state();
         if shown.building {
             ui.horizontal(|ui| {
@@ -486,11 +489,9 @@ pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>, root: Option<
             }
         });
         let nets: Vec<String> = shown.volts.keys().filter(|net| *net != "GND").cloned().collect();
-        let chips: Vec<(String, bool)> =
-            shown.lamps.keys().chain(shown.said.keys()).filter(|name| shown.said.contains_key(*name)).map(|name| (name.clone(), shown.stopped.contains(name))).collect();
         let first = shown.time - state.span;
         let traces: Vec<Series> = shown.traces.iter().map(|(net, trace)| series(net, trace, first.max(0.0), shown.time)).collect();
-        (chips, nets, traces)
+        (nets, traces)
     };
     for (part, stays) in orders {
         let closed = live.state().contacts.get(&part) == Some(&true);
@@ -552,31 +553,73 @@ pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>, root: Option<
         });
         ui.separator();
     }
-    console(ui, live, &chips, &mut state.chip, &mut state.line);
+    consoles(ui, live, &mut state.chip, &mut state.together, &mut state.lines);
 }
 
 /// What follows a chip's name for what goes over its bus.
 const BUS: &str = " bus";
 
-fn console(ui: &mut Ui, live: &Live, chips: &[(String, bool)], chip: &mut String, line: &mut String) {
-    let mut all = live.chips().to_vec();
+/// What each chip says, with what there is to do to it alone.
+fn consoles(ui: &mut Ui, live: &Live, chip: &mut String, together: &mut bool, lines: &mut BTreeMap<String, String>) {
+    let chips = live.chips();
+    let mut all = chips.to_vec();
     all.extend(live.state().passed.keys().map(|name| format!("{name}{BUS}")));
     if !all.contains(chip) {
         *chip = all.first().cloned().unwrap_or_default();
     }
     ui.horizontal(|ui| {
         ui.label("Console");
-        for name in all {
-            let tab = ui.selectable_value(chip, name.clone(), &name);
-            if name.ends_with(BUS) {
-                tab.on_hover_text("What goes over I2C and SPI, a line for each transfer");
+        for name in &all {
+            let tab = ui.selectable_label(*name == *chip && !*together, name);
+            let tab = if name.ends_with(BUS) { tab.on_hover_text("What goes over I2C and SPI, a line for each transfer") } else { tab };
+            if tab.clicked() {
+                (*chip, *together) = (name.clone(), false);
             }
         }
-        if chips.iter().any(|(name, stopped)| name == chip && *stopped) {
-            ui.colored_label(theme::BAD, "crashed");
+        if chips.len() > 1 {
+            ui.toggle_value(together, "Side by side").on_hover_text("The consoles of all chips at once");
         }
     });
+    if *together && chips.len() > 1 {
+        ui.columns(chips.len(), |columns| {
+            for (ui, chip) in columns.iter_mut().zip(chips) {
+                ui.push_id(chip, |ui| console(ui, live, chip, lines));
+            }
+        });
+    } else {
+        console(ui, live, chip, lines);
+    }
+}
+
+/// What can be done to one chip, while the others go on.
+fn chip_bar(ui: &mut Ui, live: &Live, chip: &str) {
+    let (is_off, crashed) = {
+        let state = live.state();
+        (state.off.contains(chip), state.stopped.iter().any(|name| name == chip))
+    };
+    ui.horizontal(|ui| {
+        ui.strong(chip);
+        let (word, hint) = if is_off { ("Start", "Start this chip anew") } else { ("Stop", "Hold this chip in reset, while the others go on") };
+        if ui.small_button(word).on_hover_text(hint).clicked() {
+            live.power(chip, is_off);
+        }
+        if ui.add_enabled(!is_off, egui::Button::new("Reset").small()).on_hover_text("Reset this chip, while the others go on").clicked() {
+            live.reset_one(chip);
+        }
+        match (is_off, crashed) {
+            (true, _) => drop(ui.weak("stopped")),
+            (_, true) => drop(ui.colored_label(theme::BAD, "crashed")),
+            _ => {}
+        }
+    });
+}
+
+fn console(ui: &mut Ui, live: &Live, chip: &str, lines: &mut BTreeMap<String, String>) {
     let bus = chip.strip_suffix(BUS);
+    // With one chip the head of the view does all that.
+    if bus.is_none() && live.chips().len() > 1 {
+        chip_bar(ui, live, chip);
+    }
     let height = (ui.available_height() - if bus.is_some() { 0.0 } else { 34.0 }).max(40.0);
     egui::Frame::NONE.fill(theme::CANVAS).inner_margin(6.0).show(ui, |ui| {
         let scroll = egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink(false);
@@ -596,6 +639,7 @@ fn console(ui: &mut Ui, live: &Live, chips: &[(String, bool)], chip: &mut String
     if bus.is_some() {
         return;
     }
+    let line = lines.entry(chip.to_string()).or_default();
     ui.horizontal(|ui| {
         let width = ui.available_width() - 60.0;
         let hint = format!("A line for {chip}");

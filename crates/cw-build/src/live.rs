@@ -1,7 +1,7 @@
 //! The firmware of a design as it runs, on a thread of its own: as fast as
 //! the real chip where the computer can, and never skipping anything.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -53,6 +53,8 @@ pub struct State {
     pub troubles: Vec<String>,
     /// The chips that have crashed.
     pub stopped: Vec<String>,
+    /// Those that the user has stopped.
+    pub off: BTreeSet<String>,
     /// How often a program was loaded anew.
     pub loads: usize,
     /// Whether the design of an FPGA is being built.
@@ -92,6 +94,8 @@ enum Order {
     /// How fast to go, or as fast as it can.
     Speed(Option<f64>),
     Reset,
+    ResetOne(String),
+    Power(String, bool),
     /// Whether debuggers may look into the chips, from which port on.
     Debug(Option<u16>),
 }
@@ -187,6 +191,16 @@ impl Live {
         self.order(Order::Debug(port));
     }
 
+    /// Resets one chip, while the others go on.
+    pub fn reset_one(&self, reference: &str) {
+        self.order(Order::ResetOne(reference.into()));
+    }
+
+    /// Stops a chip, or starts it anew, while the others go on.
+    pub fn power(&self, reference: &str, on: bool) {
+        self.order(Order::Power(reference.into(), on));
+    }
+
     /// Resets the chips.
     pub fn reset(&self) {
         self.order(Order::Reset);
@@ -206,6 +220,7 @@ struct Bench {
     contacts: BTreeMap<String, bool>,
     settings: BTreeMap<String, f64>,
     senses: BTreeMap<(String, String), f64>,
+    off: BTreeSet<String>,
     /// The time that ran before the last load.
     before: f64,
     servers: Vec<Server>,
@@ -221,6 +236,7 @@ impl Bench {
             contacts: BTreeMap::new(),
             settings: BTreeMap::new(),
             senses: BTreeMap::new(),
+            off: BTreeSet::new(),
             before: 0.0,
             servers: Vec::new(),
         }
@@ -245,6 +261,7 @@ impl Bench {
         lock(&self.shown).senses = senses;
         self.contacts.iter().for_each(|(part, closed)| cosim.contact(part, *closed));
         self.settings.iter().for_each(|(part, to)| cosim.set(part, *to));
+        self.off.iter().for_each(|chip| cosim.power(chip, false));
         Ok(cosim)
     }
 
@@ -423,6 +440,17 @@ impl Bench {
             }
             Order::Speed(most) => self.most = most,
             Order::Debug(port) => self.serve(port, cosim),
+            Order::ResetOne(chip) => {
+                cosim.reset_one(&chip);
+                lock(&self.shown).stopped.retain(|stopped| *stopped != chip);
+            }
+            Order::Power(chip, on) => {
+                cosim.power(&chip, on);
+                if on { self.off.remove(&chip) } else { self.off.insert(chip.clone()) };
+                let mut state = lock(&self.shown);
+                state.stopped.retain(|stopped| *stopped != chip);
+                state.off = self.off.clone();
+            }
             Order::Reset => {
                 cosim.reset();
                 lock(&self.shown).stopped.clear();

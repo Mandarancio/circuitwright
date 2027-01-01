@@ -97,6 +97,8 @@ pub struct Trouble {
 struct Running {
     engine: Box<dyn Engine>,
     held: bool,
+    /// Whether the user has stopped it, which holds it in reset too.
+    off: bool,
     inputs: (Bits, Bits),
     stopped: bool,
     /// Whether a debugger has set where it stops.
@@ -177,7 +179,7 @@ impl Cosim {
                 }
             };
             engine.wire(circuit.chips[index].pins.iter().fold(0, |all, pin| all | 1 << pin.gpio));
-            chips.push(Running { engine, held: false, inputs: (0, 0), stopped: false, watched: false, changed: None, shown: Pins::default() });
+            chips.push(Running { engine, held: false, off: false, inputs: (0, 0), stopped: false, watched: false, changed: None, shown: Pins::default() });
         }
         let volts = Rc::new(RefCell::new(Volts::new(&circuit, marked)?));
         for (chip, running) in circuit.chips.iter().zip(&mut chips) {
@@ -473,6 +475,7 @@ impl Cosim {
     fn hold(&mut self, chip: usize, at: Time) {
         let known = &self.circuit.chips[chip];
         let low = known.reset.and_then(|net| self.circuit.volts(net)).is_some_and(|volts| volts < LOW * known.volts);
+        let low = low || self.chips[chip].off;
         if low == self.chips[chip].held {
             return;
         }
@@ -635,11 +638,28 @@ impl Cosim {
 
     /// Resets all chips, as their reset pins do.
     pub fn reset(&mut self) {
-        for chip in 0..self.chips.len() {
-            self.chips[chip].engine.reset();
-            self.chips[chip].stopped = false;
-            self.pins_changed(chip, self.now);
-            self.inputs(chip, self.now, true);
+        (0..self.chips.len()).for_each(|chip| self.begin(chip));
+    }
+
+    /// Resets one chip, and the others go on.
+    pub fn reset_one(&mut self, reference: &str) {
+        if let Some(chip) = self.chip(reference) {
+            self.begin(chip);
+        }
+    }
+
+    fn begin(&mut self, chip: usize) {
+        self.chips[chip].engine.reset();
+        self.chips[chip].stopped = false;
+        self.pins_changed(chip, self.now);
+        self.inputs(chip, self.now, true);
+    }
+
+    /// Stops a chip, whose pins then do nothing, or starts it anew.
+    pub fn power(&mut self, reference: &str, on: bool) {
+        if let Some(chip) = self.chip(reference) {
+            self.chips[chip].off = !on;
+            self.hold(chip, self.now);
         }
     }
 
