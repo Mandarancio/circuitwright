@@ -40,7 +40,7 @@ jobs:
     name: test (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v6
-      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add thumbv6m-none-eabi
+      - run: rustup toolchain install stable --profile minimal --component rust-analyzer --component rust-src && rustup default stable && rustup target add thumbv6m-none-eabi
       - name: Install KiCad 10, ngspice, poppler and Verilator
         run: |
           sudo add-apt-repository --yes ppa:kicad/kicad-10.0-releases

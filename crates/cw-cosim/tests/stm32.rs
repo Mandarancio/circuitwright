@@ -90,7 +90,7 @@ const PINS: [&str; 17] = ["PA0", "PA2", "PA4", "PA5", "PA6", "PA7", "PA9", "PA10
 /// The addresses in LR and PC.
 fn place(cosim: &mut Cosim) -> Vec<u32> {
     let all = cosim.inspect("U1").and_then(|inside| inside.registers(0).ok()).unwrap_or_default();
-    all.chunks_exact(4).map(|four| u32::from_le_bytes(four.try_into().unwrap())).skip(14).take(2).collect()
+    all.as_chunks().0.iter().map(|four| u32::from_le_bytes(*four)).skip(14).take(2).collect()
 }
 
 /// Where a chip has something else than most.

@@ -663,7 +663,7 @@ impl Setup {
             new.uart[n] = Port {
                 sends: giver(uart.sends, uart.own.map(|own| (own.0, 0))),
                 hears: hearer(uart.hears, uart.own.map(|own| (own.1, 0))),
-                baud: if by == 0 || source == 0 { 115_200 } else { source * 16 / by },
+                baud: (source * 16).checked_div(by).filter(|baud| *baud > 0).unwrap_or(115_200),
                 flags: parity | stops,
                 bits: 5 + (form >> 2 & 3) as u8,
             };

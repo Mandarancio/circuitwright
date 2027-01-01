@@ -227,7 +227,11 @@ fn check_in(lowered: &Lowered, fpga: &Fpga, cache: &Path) -> Result<Timing, Stri
         // And here without `-dsp`.
         (_, kind) => format!("synth_ice40 -device {kind}"),
     };
-    let script = format!("read_verilog -sv \"{}\"; {synth}{top} -json \"{}\"", design.display(), cells.display());
+    let (design, cells) = (design.display(), cells.display());
+    // What `$display` and `assert` leave is nothing for a chip, and nextpnr 0.6
+    // stops at it.
+    let bare = format!("delete t:$print t:$check; opt_clean; write_json \"{cells}\"");
+    let script = format!("read_verilog -sv \"{design}\"; {synth}{top} -json \"{cells}\"; {bare}");
     // Where the files that the design reads are.
     step(Command::new(yosys).current_dir(folder).args(["-q", "-p", &script]))?;
     let mut options = chip.options.clone();

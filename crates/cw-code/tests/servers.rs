@@ -18,7 +18,9 @@ fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn is_there(program: &str) -> bool {
-    let found = std::process::Command::new(program).arg("--version").output().is_ok();
+    let found = std::process::Command::new(program).arg("--version").output();
+    // That of rustup is there without the server too, and only fails.
+    let found = found.is_ok_and(|output| output.status.success());
     if !found {
         eprintln!("{program} is not there: nothing tested");
     }
