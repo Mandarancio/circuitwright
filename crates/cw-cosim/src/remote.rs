@@ -164,6 +164,8 @@ pub(crate) struct Remote {
     /// What is typed to it, and when the next byte is through.
     typed: VecDeque<u8>,
     typed_at: Time,
+    /// Whether the program spoke last over USB, where an answer then goes.
+    by_usb: bool,
     trouble: String,
 }
 
@@ -212,6 +214,7 @@ impl Remote {
             said: Default::default(),
             typed: VecDeque::new(),
             typed_at: 0,
+            by_usb: false,
             trouble: String::new(),
         };
         new.ask(b's', 0)?;
@@ -317,6 +320,7 @@ impl Remote {
             b'U' => {
                 let byte = word.value as u8;
                 self.said[n].push(byte);
+                self.by_usb = n == usize::from(crate::esp::USB) && self.link.name == "esp-emu";
                 if self.told.uart[n].pin(0) & self.wired != 0 {
                     let (frame, bit) = self.uart(n);
                     self.ports[n].0.send(byte, frame, bit, self.now);
@@ -847,6 +851,9 @@ impl Engine for Remote {
     }
 
     fn send(&mut self, bytes: &[u8]) {
+        if self.by_usb {
+            return bytes.iter().for_each(|byte| self.tell(b'u', crate::esp::USB.into(), (*byte).into(), 0));
+        }
         if self.typed.is_empty() {
             self.typed_at = self.typed_at.max(self.now);
         }

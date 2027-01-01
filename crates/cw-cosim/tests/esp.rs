@@ -13,18 +13,18 @@ const REGISTERS: &str = "[spi]\nselect = \"CS\"\nclock = \"SCK\"\nin = \"SDI\"\n
     [register.0x10]\nwrite = true\n[register.0x20]\nstart = 0x12\n[register.0x21]\nread = \"register(0x10) + 1\"\n";
 /// The chips, with the pins of `esp.ino` by the names there, and those of the
 /// first serial port.
-const CHIPS: [(&str, [u8; 12]); 7] = [
-    ("c3", [4, 5, 3, 6, 7, 10, 1, 0, 8, 9, 21, 20]),
-    ("esp32", [4, 13, 34, 21, 22, 23, 19, 18, 27, 33, 1, 3]),
-    ("s2", [4, 5, 3, 8, 9, 11, 13, 12, 38, 40, 43, 44]),
-    ("s3", [4, 5, 3, 8, 9, 11, 13, 12, 38, 40, 43, 44]),
-    ("c5", [4, 5, 3, 0, 1, 8, 9, 10, 6, 7, 11, 12]),
-    ("c6", [4, 5, 3, 6, 7, 19, 20, 21, 18, 10, 16, 17]),
-    ("h2", [4, 5, 3, 12, 22, 25, 11, 10, 0, 2, 24, 23]),
+const CHIPS: [(&str, [u8; 14]); 7] = [
+    ("c3", [4, 5, 3, 6, 7, 10, 1, 0, 8, 9, 21, 20, 2, 255]),
+    ("esp32", [4, 13, 34, 21, 22, 23, 19, 18, 27, 33, 1, 3, 25, 26]),
+    ("s2", [4, 5, 3, 8, 9, 11, 13, 12, 38, 40, 43, 44, 17, 18]),
+    ("s3", [4, 5, 3, 8, 9, 11, 13, 12, 38, 40, 43, 44, 17, 18]),
+    ("c5", [4, 5, 3, 0, 1, 8, 9, 10, 6, 7, 11, 12, 23, 24]),
+    ("c6", [4, 5, 3, 6, 7, 19, 20, 21, 18, 10, 16, 17, 22, 23]),
+    ("h2", [4, 5, 3, 12, 22, 25, 11, 10, 0, 2, 24, 23, 1, 14]),
 ];
-const NAMES: [&str; 12] = ["LED", "KEY", "SENSE", "DATA", "CLOCK", "OUT", "BACK", "BEAT", "SELECT", "DIM", "TX", "RX"];
+const NAMES: [&str; 14] = ["LED", "KEY", "SENSE", "DATA", "CLOCK", "OUT", "BACK", "BEAT", "SELECT", "DIM", "TX", "RX", "TALK", "HEAR"];
 const BOARD: &str = "part mcu {
-    left   1 LED, 2 KEY, 3 SENSE, 4 DATA, 5 CLOCK, 6 OUT, 7 BACK, 8 BEAT, 9 SELECT, 10 DIM, 21 TX, 22 RX
+    left   1 LED, 2 KEY, 3 SENSE, 4 DATA, 5 CLOCK, 6 OUT, 7 BACK, 8 BEAT, 9 SELECT, 10 DIM, 21 TX, 22 RX, 23 TALK, 24 HEAR
     right  40 VDD, 42 GND, 43 EN
 }
 part sensor {
@@ -61,6 +61,9 @@ SW1 = button
 U1.KEY -- key -- SW1 -- GND
 R7, R8 = 100k
 U1.TX -- tx -- R7 -- GND
+U1.TALK -- loop -- U1.HEAR
+R11 = 10k
+V3 -- R11 -- loop
 R10 = 10k
 V3 -- R10 -- en -- U1.EN
 SW2 = button
@@ -80,6 +83,10 @@ fn board(program: &str) -> Option<Cosim> {
                 code = code.replace(&format!("{before}{name}{after}"), &format!("{before}IO{pin}{after}"));
             }
         }
+    }
+    // It hears at the key.
+    if program == "c3" {
+        code += "loop -- key\n";
     }
     let (document, errors, _) = cw_lang::parse(&code);
     assert!(errors.is_empty(), "{errors:?}");
@@ -143,8 +150,8 @@ fn passes(chip: &str) {
     cosim.run(BOOT).unwrap();
     eprintln!("{chip}: {} ms in {:.2} s", BOOT / MS, begun.elapsed().as_secs_f64());
     let said = text(&mut cosim);
-    // The emulator keeps to itself what the ROMs of these two say.
-    assert!(said.contains("entry 0x") || ["esp32", "s3"].contains(&chip), "{said}");
+    // The emulator keeps to itself what the ROM of this one says.
+    assert!(said.contains("entry 0x") || chip == "esp32", "{said}");
     assert!(said.ends_with("ready\r\n"), "{said}");
 
     let blinks = edges(&cosim, "blink");
@@ -169,6 +176,20 @@ fn passes(chip: &str) {
     assert_eq!(ask(&mut cosim, "k"), "key 1 pressed 0\n");
     cosim.contact("SW1", true);
     assert_eq!(ask(&mut cosim, "k"), "key 0 pressed 1\n");
+    cosim.contact("SW1", false);
+    // What the second port says is told too.
+    assert_eq!(ask(&mut cosim, "u"), "loopsecond loop\n");
+    let bits = edges(&cosim, if chip == "c3" { "key" } else { "loop" });
+    let mut long: Vec<f64> = bits.windows(2).filter(|pair| pair[0].0 > 0.47).map(|pair| pair[1].0 - pair[0].0).collect();
+    long.sort_by(f64::total_cmp);
+    // The pin may be low for a moment before it is the port's.
+    let least = long.iter().nth(usize::from(long[0] < 15e-6)).unwrap();
+    assert!((least - 1.0 / 57600.0).abs() < 1e-7, "{long:?}");
+    if !["esp32", "s2"].contains(&chip) {
+        assert_eq!(ask(&mut cosim, "j"), "by usb\r\n");
+        // What is typed then goes there.
+        assert_eq!(ask(&mut cosim, "x"), "heard x\n");
+    }
     eprintln!("{chip}: {} ms in {:.2} s", cosim.now() / MS, begun.elapsed().as_secs_f64());
     assert_eq!(cosim.troubles(), []);
 }

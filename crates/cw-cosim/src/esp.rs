@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use cw_core::tools;
 
 use crate::design::Scratch;
+use crate::usb::Echo;
 use crate::engine::{Bits, Time};
 use crate::image::Image;
 use crate::remote::{Link, PARTS, Process, Remote, UARTS};
@@ -22,6 +23,10 @@ use crate::remote::{Link, PARTS, Process, Remote, UARTS};
 const STEP: Time = 10_000_000;
 /// The least that it runs at all.
 const LEAST: Time = 1_000_000;
+/// The number of the USB port, after those of the serial ports.
+pub(crate) const USB: u8 = 2;
+/// So much later a serial port may say what came over USB: 5 ms.
+const USB_ALONE: Time = 5_000_000_000;
 /// How far it runs at a time while its program sets up pins, and for how long
 /// after: it may use them at once.
 const SHORT: Time = 2_000_000;
@@ -201,7 +206,7 @@ const S3: Kind = Kind {
     bus: (0x600c_0060, 10),
     matrix: 1 << 7,
     signals: 0x1ff,
-    uarts: [own(0x6000_0000, 12, Some((43, 44))), own(0x6001_0000, 15, None)],
+    uarts: [own(0x6000_0000, 12, Some((43, 44))), own(0x6001_0000, 15, Some((17, 18)))],
     i2c: &[I2c { at: 0x6001_3000, clock: 89, data: 90 }, I2c { at: 0x6002_7000, clock: 91, data: 92 }],
     spi: &[
         Spi { bus: 2, at: 0x6002_4000, signals: [103, 102, 101, 110], own: [11, 13, 12, 10], function: 4 },
@@ -257,7 +262,7 @@ const KINDS: [Kind; 7] = [
         bus: (0x3f4c_008c, 10),
         gpio: 0x3f40_4000,
         mux: 0x3f40_9004,
-        uarts: [own(0x3f40_0000, 14, Some((43, 44))), own(0x3f41_0000, 17, None)],
+        uarts: [own(0x3f40_0000, 14, Some((43, 44))), own(0x3f41_0000, 17, Some((17, 18)))],
         i2c: &[I2c { at: 0x3f41_3000, clock: 29, data: 30 }, I2c { at: 0x3f42_7000, clock: 95, data: 96 }],
         spi: &[
             Spi { bus: 2, at: 0x3f42_4000, signals: [110, 109, 108, 117], own: [11, 13, 12, 10], function: 4 },
@@ -662,13 +667,15 @@ impl Setup {
             };
             let source = sources[(clock >> 20 & 3) as usize];
             let whole = divider & if kind.clocks == Clocks::Old { 0xf_ffff } else { 0xfff };
+            // The function of a pin by which it has the port without the matrix.
+            let direct = if n == 0 { 0 } else { 2 };
             // In sixteenths.
             let by = (u64::from(whole) * 16 + u64::from(divider >> 20 & 0xf)) * (u64::from(clock >> 12 & 0xff) + 1);
             let parity = if form & 2 == 0 { 0 } else { 4 | (form as u8 & 1) << 3 };
             let stops = if form >> 4 & 3 > 1 { 16 } else { 0 };
             new.uart[n] = Port {
-                sends: giver(uart.sends, uart.own.map(|own| (own.0, 0))),
-                hears: hearer(uart.hears, uart.own.map(|own| (own.1, 0))),
+                sends: giver(uart.sends, uart.own.map(|own| (own.0, direct))),
+                hears: hearer(uart.hears, uart.own.map(|own| (own.1, direct))),
                 baud: (source * 16).checked_div(by).filter(|baud| *baud > 0).unwrap_or(115_200),
                 flags: parity | stops,
                 bits: 5 + (form >> 2 & 3) as u8,
@@ -729,6 +736,11 @@ impl Setup {
 struct Side {
     kind: &'static Kind,
     bus: BufReader<TcpStream>,
+    /// The same for the second serial port, for the emulator gives one to each
+    /// connection. It holds the clock too, so that what it says has its order.
+    second: BufReader<TcpStream>,
+    usb: Option<Cable>,
+    echo: Echo,
     gdb: BufReader<TcpStream>,
     _scratch: Scratch,
     answer: VecDeque<u8>,
@@ -770,25 +782,108 @@ fn broken(why: impl Into<String>) -> std::io::Error {
     std::io::Error::other(why.into())
 }
 
+fn send_to(bus: &mut BufReader<TcpStream>, message: &[u8]) -> std::io::Result<()> {
+    let mut frame = (message.len() as u32).to_le_bytes().to_vec();
+    frame.extend(message);
+    bus.get_mut().write_all(&frame)
+}
+
+fn hear_from(bus: &mut BufReader<TcpStream>) -> std::io::Result<Vec<u8>> {
+    let mut length = [0; 4];
+    bus.read_exact(&mut length)?;
+    let length = u32::from_le_bytes(length) as usize;
+    if !(2..1 << 24).contains(&length) {
+        return Err(broken("it speaks otherwise than we know"));
+    }
+    let mut frame = vec![0; length];
+    bus.read_exact(&mut frame)?;
+    let topic = usize::from(u16::from_le_bytes([frame[0], frame[1]]));
+    Ok(frame.split_off((2 + topic).min(length)))
+}
+
 impl Side {
     fn send(&mut self, message: &[u8]) -> std::io::Result<()> {
-        let mut frame = (message.len() as u32).to_le_bytes().to_vec();
-        frame.extend(message);
-        self.bus.get_mut().write_all(&frame)
+        send_to(&mut self.bus, message)
     }
 
     /// A message from the emulator, without its topic.
     fn hear(&mut self) -> std::io::Result<Vec<u8>> {
-        let mut length = [0; 4];
-        self.bus.read_exact(&mut length)?;
-        let length = u32::from_le_bytes(length) as usize;
-        if !(2..1 << 24).contains(&length) {
-            return Err(broken("it speaks otherwise than we know"));
+        hear_from(&mut self.bus)
+    }
+
+    /// Lets the chip run so much further. It goes as far as both have said.
+    fn grant(&mut self, time: Time) -> std::io::Result<()> {
+        self.granted += time;
+        let message = inner(40, &number(1, time / NANO));
+        send_to(&mut self.bus, &message)?;
+        send_to(&mut self.second, &message)
+    }
+
+    /// Takes what the second serial port has said, up to where the chip stands
+    /// still; that it does is told on each connection.
+    fn pass_second(&mut self) -> std::io::Result<()> {
+        loop {
+            let heard = hear_from(&mut self.second)?;
+            let all = fields(&heard);
+            if in_field(&all, 41).is_some() {
+                return Ok(());
+            }
+            if let Some(said) = in_field(&all, 10) {
+                let bytes = in_field(&fields(said), 2).unwrap_or_default().to_vec();
+                // It was before the chip came to its stop.
+                let at = self.stopped.1.saturating_sub(self.stopped.0.saturating_sub(of_field(&all, 1)) * NANO);
+                let after = self.events.partition_point(|(other, _)| *other <= at);
+                self.events.insert(after, (at, Event::Said(1, bytes)));
+            }
         }
-        let mut frame = vec![0; length];
-        self.bus.read_exact(&mut frame)?;
-        let topic = usize::from(u16::from_le_bytes([frame[0], frame[1]]));
-        Ok(frame.split_off((2 + topic).min(length)))
+    }
+
+    /// The second connection says which pins its port has.
+    fn register_second(&mut self) -> std::io::Result<()> {
+        let mut claims = inner(3, &inner(23, &[]));
+        if let Some((sends, hears)) = self.line(1) {
+            claims.extend(inner(3, &inner(4, &[number(1, sends.into()), number(2, hears.into())].concat())));
+        }
+        send_to(&mut self.second, &inner(4, &[number(1, 1), inner(2, b"circuitwright second"), claims].concat()))?;
+        loop {
+            let heard = hear_from(&mut self.second)?;
+            if let Some(told) = in_field(&fields(&heard), 5) {
+                let told = fields(told);
+                if of_field(&told, 5) == 0 {
+                    return Err(broken("it does not take the pins of the second serial port"));
+                }
+                return self.pass_second();
+            }
+        }
+    }
+
+    /// The pins of a serial port for the emulator, which wants both: for one
+    /// that the program does not use, a pad of the flash stands in.
+    fn line(&self, n: usize) -> Option<(u8, u8)> {
+        let port = self.setup.uart[n];
+        // Not one that stands for a select.
+        let may = |pin: &u8| self.kind.flash >> pin & 1 == 1 && !self.kind.spares.contains(pin);
+        let spare = (0..self.kind.pins).filter(may).nth(n).unwrap_or(NO);
+        match (port.sends, port.hears) {
+            (NO, NO) => None,
+            (NO, hears) => Some((spare, hears)),
+            (sends, NO) => Some((sends, spare)),
+            (sends, hears) => (sends != hears).then_some((sends, hears)),
+        }
+    }
+
+    /// Takes what has come over USB, as far as no serial port says it too.
+    fn listen(&mut self) {
+        let mut heard = Vec::new();
+        let mut piece = [0; 1024];
+        // Nothing more is there, or it has ended, which is seen elsewhere.
+        while let Some(count) = self.usb.as_mut().and_then(|usb| usb.read(&mut piece).ok()).filter(|count| *count > 0) {
+            heard.extend(&piece[..count]);
+        }
+        let told = self.echo.usb(&heard, self.granted, USB_ALONE);
+        if !told.is_empty() {
+            self.events.push_back((self.granted, Event::Said(USB, told)));
+        }
     }
 
     fn order(&mut self, packet: &str) -> std::io::Result<()> {
@@ -825,9 +920,8 @@ impl Side {
             claims.extend(inner(5, &number(1, (*pin).into())));
         }
         let is = |pins: &[u8]| pins.iter().all(|pin| *pin != NO);
-        let [port, _] = setup.uart;
-        if is(&[port.sends, port.hears]) && port.sends != port.hears {
-            claims.extend(inner(4, &[number(1, port.sends.into()), number(2, port.hears.into())].concat()));
+        if let Some((sends, hears)) = self.line(0) {
+            claims.extend(inner(4, &[number(1, sends.into()), number(2, hears.into())].concat()));
         }
         for (data, clock, _) in setup.i2c {
             if is(&[data, clock]) {
@@ -947,6 +1041,10 @@ impl Side {
         loop {
             let heard = self.hear()?;
             if let Some(stands) = self.take(&fields(&heard)) {
+                if stands {
+                    self.pass_second()?;
+                    self.listen();
+                }
                 return Ok(stands);
             }
         }
@@ -967,8 +1065,7 @@ impl Side {
             let (at, length) = self.looks[n];
             self.order(&format!("m{at:x},{length:x}"))?;
         }
-        self.granted += step;
-        self.send(&inner(40, &number(1, step / NANO)))?;
+        self.grant(step)?;
         let stands = self.pass()?;
         let mut changed = false;
         self.stirred = false;
@@ -998,11 +1095,14 @@ impl Side {
     /// Goes after the program when it has given a bus other pins.
     fn follow(&mut self) -> std::io::Result<()> {
         let setup = &self.setup;
-        let pins = [setup.uart[0].sends, setup.uart[0].hears].into_iter().chain(setup.i2c.iter().flat_map(|i2c| [i2c.0, i2c.1]));
+        let pins = setup.uart.iter().flat_map(|uart| [uart.sends, uart.hears]).chain(setup.i2c.iter().flat_map(|i2c| [i2c.0, i2c.1]));
         let now: Vec<u8> = pins.chain(setup.spi.iter().flat_map(|spi| [spi.pins[2], spi.pins[3]])).collect();
         if self.claimed.as_ref() != Some(&now) {
             self.claimed = Some(now);
+            // Both while it stands at one place: what each grants counts from
+            // there, and only who has granted least is told of a stop.
             self.register()?;
+            self.register_second()?;
             for n in (0..self.kind.spi.len()).filter(|n| self.setup.spi[*n].pins[2] != NO).collect::<Vec<_>>() {
                 let spare = self.kind.spares[n];
                 self.put(self.kind.mux(spare), self.kind.plain << 12)?;
@@ -1026,8 +1126,7 @@ impl Side {
 
     /// Lets it do what was `put`, and takes the answers.
     fn settle(&mut self, answers: usize) -> std::io::Result<()> {
-        self.granted += LEAST;
-        self.send(&inner(40, &number(1, LEAST / NANO)))?;
+        self.grant(LEAST)?;
         self.pass()?;
         for _ in 0..answers {
             self.answered()?;
@@ -1110,7 +1209,11 @@ impl Side {
             match news[0] {
                 b'u' => {
                     let bytes = inner(11, &inner(1, &[value as u8]));
-                    self.send(&bytes)?;
+                    match (news[1], &mut self.usb) {
+                        (USB, Some(usb)) => usb.write_all(&[value as u8])?,
+                        (1, _) => send_to(&mut self.second, &bytes)?,
+                        _ => self.send(&bytes)?,
+                    }
                 }
                 b'a' if news[1] == 0 => {
                     let pin = self.measures.unwrap_or(0);
@@ -1145,7 +1248,12 @@ impl Side {
                         let bit = 1 << (pin & 127);
                         self.levels = if high { self.levels | bit } else { self.levels & !bit };
                     }
-                    Event::Said(port, bytes) => bytes.iter().for_each(|byte| self.tell(b'U', port, (*byte).into(), 0)),
+                    Event::Said(port, bytes) => {
+                        if port != USB {
+                            self.echo.uart(&bytes);
+                        }
+                        bytes.iter().for_each(|byte| self.tell(b'U', port, (*byte).into(), 0));
+                    }
                     Event::Reset => {
                         (self.levels, self.selected) = (Bits::MAX, [false; 2]);
                         (self.claimed, self.open) = (None, None);
@@ -1240,8 +1348,7 @@ impl Side {
         };
         let setup = &self.setup;
         for n in 0..UARTS {
-            // Only the first is claimed.
-            match setup.uart.get(n).filter(|_| n == 0) {
+            match setup.uart.get(n) {
                 Some(port) if port.sends != NO || port.hears != NO => {
                     let flags = port.flags | u8::from(port.sends != NO) | u8::from(port.hears != NO) << 1;
                     bus(bit(port.baud), flags, port.bits, [port.sends, port.hears, NO]);
@@ -1310,8 +1417,7 @@ impl Side {
         }
         for level in [0, 1] {
             self.send(&[number(1, self.stopped.0), inner(34, &number(1, level))].concat())?;
-            self.granted += LEAST;
-            self.send(&inner(40, &number(1, LEAST / NANO)))?;
+            self.grant(LEAST)?;
             while !self.pass()? {
                 self.events.clear();
             }
@@ -1368,6 +1474,27 @@ impl Read for End {
     }
 }
 
+/// The console at the USB port of the chip, which the emulator has as its own.
+/// Read like this it never waits.
+#[cfg(unix)]
+type Cable = std::os::unix::net::UnixStream;
+#[cfg(not(unix))]
+type Cable = TcpStream;
+
+#[cfg(unix)]
+fn cable(command: &mut std::process::Command) -> std::io::Result<Option<Cable>> {
+    let (ours, theirs) = Cable::pair()?;
+    ours.set_nonblocking(true)?;
+    command.stdin(std::os::fd::OwnedFd::from(theirs.try_clone()?)).stdout(std::os::fd::OwnedFd::from(theirs));
+    Ok(Some(ours))
+}
+
+#[cfg(not(unix))]
+fn cable(command: &mut std::process::Command) -> std::io::Result<Option<Cable>> {
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    Ok(None)
+}
+
 #[cfg(target_os = "linux")]
 fn ends_with_us(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
@@ -1406,7 +1533,8 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
     // The program must not reach the user's network, nor a server for names.
     command.args(["--net", "user,restrict=yes,dns=192.0.2.1,net=10.0.2.0/24"]);
     command.env("ESP_EMU_DISABLE_AUTOUPDATES", "1").env("NO_COLOR", "1");
-    command.current_dir(&scratch.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.current_dir(&scratch.0).stderr(Stdio::null());
+    let usb = cable(&mut command).map_err(io)?;
     ends_with_us(&mut command);
     let process = command.spawn().map_err(|error| format!("esp-emu cannot run: {error}"))?;
     let mut process = Process(process);
@@ -1426,11 +1554,14 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
         }
     };
     // First to its port for GDB, which takes one caller.
-    let (gdb, bus) = (call(gdb)?, call(bus)?);
+    let (gdb, second, bus) = (call(gdb)?, call(bus)?, call(bus)?);
     let kind = board.chip.kind;
     let mut side = Side {
         kind,
         bus,
+        second,
+        usb,
+        echo: Echo::default(),
         gdb,
         _scratch: scratch,
         answer: VecDeque::new(),
@@ -1486,7 +1617,8 @@ impl Side {
     /// only once it has been let go.
     fn register_first(&mut self) -> std::io::Result<()> {
         self.order("c")?;
-        self.register()
+        self.register()?;
+        self.register_second()
     }
 }
 

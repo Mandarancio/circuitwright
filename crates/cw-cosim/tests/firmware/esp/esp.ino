@@ -1,5 +1,6 @@
 // The fixed program of the ESP32s, by Arduino: each thing at the pins once, by
 // the letter that comes on the serial port. `esp.sh` builds it.
+#include <HWCDC.h>
 #include <SPI.h>
 #include <Wire.h>
 
@@ -16,6 +17,26 @@ enum { LED = 4, KEY = 5, SENSE = 3, DATA = 6, CLOCK = 7, OUT = 19, BACK = 20, BE
 enum { LED = 4, KEY = 5, SENSE = 3, DATA = 12, CLOCK = 22, OUT = 25, BACK = 11, BEAT = 10, SELECT = 0, DIM = 2 };
 #else
 enum { LED = 4, KEY = 5, SENSE = 3, DATA = 6, CLOCK = 7, OUT = 10, BACK = 1, BEAT = 0, SELECT = 8, DIM = 9 };
+#endif
+
+// The second serial port is on two other pins, which the board joins. The C3
+// has only one more: it hears at the key.
+#if CONFIG_IDF_TARGET_ESP32
+enum { TALK = 25, HEAR = 26 };
+#elif CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
+enum { TALK = 17, HEAR = 18 };
+#elif CONFIG_IDF_TARGET_ESP32C5
+enum { TALK = 23, HEAR = 24 };
+#elif CONFIG_IDF_TARGET_ESP32C6
+enum { TALK = 22, HEAR = 23 };
+#elif CONFIG_IDF_TARGET_ESP32H2
+enum { TALK = 1, HEAR = 14 };
+#else
+enum { TALK = 2, HEAR = KEY };
+#endif
+
+#if SOC_USB_SERIAL_JTAG_SUPPORTED
+static HWCDC usb;
 #endif
 
 static volatile int presses = 0;
@@ -86,6 +107,29 @@ void loop() {
     }
     case 'a': Serial.printf("mv %d\n", (int)analogReadMilliVolts(SENSE)); break;
     case 'k': Serial.printf("key %d pressed %d\n", digitalRead(KEY), presses); break;
+    case 'u': {
+        // What goes out comes back by the wire on the board.
+        Serial1.begin(57600, SERIAL_8N1, HEAR, TALK);
+        delay(1);
+        Serial1.print("loop");
+        delay(3);
+        char back[8] = {};
+        for (int n = 0; n < 7 && Serial1.available(); n++) back[n] = Serial1.read();
+        Serial1.end();
+        Serial.printf("second %s\n", back);
+        break;
+    }
+#if SOC_USB_SERIAL_JTAG_SUPPORTED
+    case 'j': {
+        // The console at the USB port of the chip itself.
+        usb.begin();
+        usb.println("by usb");
+        unsigned long end = millis() + 20;
+        while (!usb.available() && millis() < end) delay(1);
+        Serial.printf("heard %c\n", usb.available() ? usb.read() : '-');
+        break;
+    }
+#endif
     case 'f': pinMode(LED, INPUT); delay(1); Serial.println("free"); delay(5); pinMode(LED, OUTPUT); break;
     }
 }

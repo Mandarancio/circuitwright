@@ -158,12 +158,16 @@ What the trial showed, to be kept in mind:
 - On the ESP32 a select by a pin of the program reaches no claim. Routing the controller's own select (`CS0`) to the pad of the flash does, on all chips.
 - The ESP32's driver reads the last byte on I2C by a request of its own, as others do from the 32nd on. So whether a byte is refused is known only later.
 - The ESP32 has the pulls of its RTC pins elsewhere (`RTC_IO`), and the older ones run their bus at the crystal's 40 MHz until the bootloader is through.
-- It has no third serial port, and on the ESP32 and S3 it keeps what the ROM says to itself.
+- It has no third serial port, and on the ESP32 it keeps what the ROM says to itself.
+- It gives one serial port to each connection, so there are two. Both hold the clock, and both register while it stands at one place: what each grants
+  counts from there, and only who has granted least is told of a stop.
+- With `--console usb-jtag` its own input and output are the console at the USB port, written before it tells that it stands still.
 - `EnDrive` low and high is the reset; the emulator's time then starts at 0 again.
 
 - [x] The engine: clock, pins, pulls and the serial port, for the ESP32-C3
 - [x] I2C, SPI and ADC on the nets
-- [ ] The second serial port, the console on USB, and being a device on I2C and SPI
+- [x] The second serial port, and the console at the USB port of the chip
+- [ ] Being a device on I2C and SPI
 - [x] The fixed program, built with Arduino
 - [x] The ESP32, S2, S3, C5, C6 and H2, each passing the same program
 - [ ] The selects of SPI beside the first, which ESP-IDF gives to the second device on a bus

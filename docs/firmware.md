@@ -243,14 +243,16 @@ your own too: one that is called as its folder, with the image in its folder `bu
 options: `--fqbn esp32:esp32:esp32c3`. Arduino itself makes the image with **Sketch > Export Compiled Binary**. ESP-IDF makes it with `idf.py merge-bin`, and for others there is
 `esptool merge-bin`. The ELF file is not enough.
 
-- The pins, their pulls and open drains, PWM, the first serial port, I2C, SPI with a select of the program or of the controller, and the first converter are on the nets.
+- The pins, their pulls and open drains, PWM, two serial ports, I2C, SPI with a select of the program or of the controller, and the first converter are on the nets.
   Chips with two controllers of I2C or SPI have both.
-- It begins some 40 to 80 ms after the start: the chip reads its program out of the flash first. What the boot ROM says is on the console, but not on the ESP32 and the S3.
+- It begins some 40 to 80 ms after the start: the chip reads its program out of the flash first. What the boot ROM says is on the console, but not on the ESP32.
+- The console at the chip's own USB port works on the S3, C3, C5, C6 and H2 (`USB CDC On Boot` in Arduino, `USB-Serial/JTAG` in ESP-IDF). What you type goes to
+  the port that the program spoke on last. The S2, and an S3 that is a USB device by its program (TinyUSB), have no console over USB here.
 - It hears a change at a pin up to 10 µs late.
 - When the program changes the speed or the mode of SPI less than 10 µs before a transfer, that one still goes as before.
 - Of the selects that an SPI controller gives by itself, only its first one works. A select that the program gives by a pin always does.
 - Wi-Fi and Bluetooth lead nowhere: a program on the circuit does not get at your network.
-- The other serial ports, the USB port, the DACs and a look into it with GDB are still to come. So are the C2, C61 and P4.
+- The third serial port of the ESP32 and the S3, the DACs and a look into it with GDB are still to come. So are the C2, C61 and P4.
 
 ## FPGAs
 
