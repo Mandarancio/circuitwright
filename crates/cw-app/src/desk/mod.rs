@@ -1517,7 +1517,9 @@ impl Desk {
                 };
                 let ranked = files.into_iter().filter_map(|path| {
                     let shown = self.within(&path);
-                    let score = score(&shown.to_string_lossy())?;
+                    // By its name alone too, or the letters are found in the
+                    // folder's: `main.c` in `firmware/main.c`.
+                    let score = score(&shown.to_string_lossy())?.max(score(&file_name(&path)).unwrap_or(i64::MIN));
                     // Of two as good, not the one deep in a folder.
                     let depth = if palette.query.is_empty() { 0 } else { shown.components().count() };
                     Some(((-score, depth), Found::File(path)))

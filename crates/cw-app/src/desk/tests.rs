@@ -927,6 +927,17 @@ fn files_are_opened_and_switched_by_the_keyboard() {
 }
 
 #[test]
+fn a_file_is_found_by_its_name_before_its_folder() {
+    let mut window = Window::open();
+    std::fs::create_dir(window.dir.join("firmware")).unwrap();
+    std::fs::write(window.dir.join("firmware/main.c"), "int main() {}\n").unwrap();
+    window.press(Modifiers::COMMAND, EguiKey::E);
+    window.frame(vec![Event::Text("main.c".into())]);
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    assert_eq!(file_name(window.desk.workbench.open_file.as_ref().unwrap()), "main.c");
+}
+
+#[test]
 fn helix_picks_a_file_after_a_space() {
     let mut window = with_modes(crate::settings::Editing::Helix);
     std::fs::write(window.dir.join("notes.ecl"), "# notes\n").unwrap();
