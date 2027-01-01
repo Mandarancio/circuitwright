@@ -519,6 +519,13 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 }
                 switch((char)what)
                 {
+                case 'G':
+                case 'P':
+                case 'm':
+                case 'M':
+                case 'b':
+                    Inside((char)what, until, news);
+                    continue;
                 case 's':
                     // It is held in its reset, where nothing happens.
                     offset += (long)until - Math.Min((long)until, (long)Now + offset);
@@ -558,6 +565,129 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 deadline = At(here, () => { deadline = null; isDue = true; });
                 return;
             }
+        }
+
+        // What a debugger asks, by the order's letter, its number and its words.
+        private void Inside(char what, ulong number, (char what, int unit, ushort value, uint more)[] words)
+        {
+            var given = new MemoryStream();
+            var to = new BinaryWriter(given);
+            foreach(var word in words)
+            {
+                to.Write((byte)word.what);
+                to.Write((byte)word.unit);
+                to.Write(word.value);
+                to.Write(word.more);
+            }
+            var bytes = given.ToArray();
+            var at = (ulong)(uint)number;
+            var length = (int)(number >> 32);
+            // R0 to R14; PC, xPSR, MSP and PSP come apart, and then the floats.
+            var floats = Family == "f4" ? 16 : 0;
+            var answer = new MemoryStream();
+            var told = new BinaryWriter(answer);
+            switch(what)
+            {
+            case 'G':
+                for(var n = 0; n < 15; n++)
+                {
+                    told.Write((uint)Cpu.GetRegister(n).RawValue);
+                }
+                told.Write((uint)(haltedAt ?? Cpu.PC.RawValue));
+                told.Write(Cpu.XProgramStatusRegister);
+                told.Write((uint)Cpu.GetRegister(MainStack).RawValue);
+                told.Write((uint)Cpu.GetRegister(ProcessStack).RawValue);
+                for(var n = 0; n < floats; n++)
+                {
+                    told.Write(Cpu.GetRegister(Floats + n).RawValue);
+                }
+                if(floats > 0)
+                {
+                    told.Write((uint)Cpu.GetRegister(FloatStatus).RawValue);
+                }
+                break;
+            case 'P':
+                for(var n = 0; n < 16; n++)
+                {
+                    var value = BitConverter.ToUInt32(bytes, 4 * n);
+                    // Only what is new, for PC may not be set where it is.
+                    if(n < 15 ? (uint)Cpu.GetRegister(n).RawValue != value : (uint)(haltedAt ?? Cpu.PC.RawValue) != value)
+                    {
+                        Cpu.SetRegister(n, RegisterValue.Create(value, 32));
+                        haltedAt = n < 15 ? haltedAt : value;
+                    }
+                }
+                for(var n = 0; n < floats; n++)
+                {
+                    Cpu.SetRegister(Floats + n, RegisterValue.Create(BitConverter.ToUInt64(bytes, 76 + 8 * n), 64));
+                }
+                break;
+            case 'm':
+                // Of the memory alone: to look at a part may change it.
+                told.Write(Bus.ReadBytes(at, length, true));
+                break;
+            case 'M':
+                Bus.WriteBytes(bytes.Take(length).ToArray(), at, true);
+                break;
+            case 'b':
+                foreach(var old in breaks)
+                {
+                    Cpu.RemoveHook(old, OnBreak);
+                }
+                breaks = Enumerable.Range(0, (int)at).Select(n => (ulong)BitConverter.ToUInt32(bytes, 4 * n)).ToArray();
+                foreach(var fresh in breaks)
+                {
+                    Cpu.AddHook(fresh, OnBreak);
+                }
+                Cpu.ActivateNewHooks();
+                // A step is a block of one instruction, which is slow: not
+                // for longer than a debugger wants something.
+                var isDebugged = breaks.Length > 0 || length != 0;
+                if(isDebugged != (usualBlock != null))
+                {
+                    var usual = usualBlock;
+                    usualBlock = isDebugged ? Cpu.MaximumBlockSize : (int?)null;
+                    Cpu.MaximumBlockSize = usual ?? 1;
+                }
+                steppedFrom = haltedAt ?? Cpu.PC.RawValue;
+                if(isStepping != (length != 0))
+                {
+                    isStepping = length != 0;
+                    Cpu.SetHookAtBlockBegin(isStepping ? OnBlock : (Action<ulong, uint>)null);
+                }
+                break;
+            }
+            answers.Write((uint)answer.Length);
+            answers.Write(answer.ToArray());
+            answers.Flush();
+        }
+
+        private void OnBreak(ICpuSupportingGdb cpu, ulong at) => Halt(at);
+
+        private void OnBlock(ulong at, uint size)
+        {
+            // It begins where it is, unless that is over already.
+            if(steppedFrom == at)
+            {
+                steppedFrom = null;
+                return;
+            }
+            Halt(at);
+        }
+
+        // Waits for the debugger, before the instruction at an address.
+        private void Halt(ulong at)
+        {
+            // A reset that is asked for comes a little later.
+            if(!running || settling || byOrder)
+            {
+                return;
+            }
+            Sync();
+            haltedAt = at;
+            isHit = isDue = true;
+            Settle();
+            haltedAt = null;
         }
 
         private void Hear((char what, int unit, ushort value, uint more) word)
@@ -659,6 +789,11 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             var pc = running ? Cpu.PC.RawValue : 0;
             to.Write((uint)pc);
             var state = Condition((uint)pc, out var at);
+            if(isHit)
+            {
+                state = 9;
+                isHit = false;
+            }
             to.Write(state);
             var told = trouble ?? "";
             if(state == 7 && told == "")
@@ -796,6 +931,14 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         private (UInt128, UInt128, UInt128, UInt128) pins;
         private Alarm deadline;
         private bool isDue;
+        // For a debugger: its breakpoints, where it has stopped, whether that is
+        // still to be told, and the instruction that is the one step.
+        private ulong[] breaks = new ulong[0];
+        private bool isStepping, isHit;
+        private int? usualBlock;
+        private ulong? haltedAt, steppedFrom;
+        // Renode's numbers of these registers.
+        private const int MainStack = 107, ProcessStack = 108, Floats = 42, FloatStatus = 74;
         private bool running;
         private bool waking;
         private bool settling;

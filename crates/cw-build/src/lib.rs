@@ -14,6 +14,7 @@ pub mod firmware;
 pub mod carried;
 pub mod checks;
 pub mod datasheet;
+pub mod debug;
 pub mod draft;
 pub mod edit;
 pub mod reuse;

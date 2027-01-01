@@ -9,6 +9,7 @@ use std::process::Child;
 
 use rp2350_emu::{I2cReply, SpiFrame, UartFrame};
 
+use crate::debug::{Arch, Inspect, Stops};
 use crate::analog::Probe;
 use crate::engine::{Bits, Condition, Engine, Pins, SECOND, Time};
 use crate::serial::{Hearer, Sender};
@@ -83,6 +84,12 @@ const SLEEPING: u8 = 3;
 /// It sleeps with its interrupts off.
 const DONE: u8 = 6;
 const CRASHED: u8 = 7;
+/// And one of ours: it has come to where a debugger wants it.
+const HIT: u8 = 9;
+/// It runs.
+const RUNS: u8 = 1;
+/// As much of the memory as is asked for and told at once.
+const CHUNK: usize = 1024;
 
 /// How one speaks to the other side, and what has to be known of it here.
 pub(crate) struct Link {
@@ -97,6 +104,8 @@ pub(crate) struct Link {
     /// The pin of each channel of the converter. Without any the other side
     /// speaks of pins.
     pub analog: Vec<Option<u8>>,
+    /// Whose registers a debugger sees.
+    pub arch: Arch,
 }
 
 /// A chip that runs in a process of its own.
@@ -233,6 +242,27 @@ impl Remote {
             });
         }
         Ok(())
+    }
+
+    /// Asks for what only a debugger wants to know: `what` with a number, and
+    /// bytes for it.
+    fn ask_inside(&mut self, what: u8, number: u64, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let mut order = vec![what];
+        order.extend(number.to_le_bytes());
+        order.extend([0; 16]);
+        order.push(bytes.len().div_ceil(8) as u8);
+        order.extend(bytes);
+        // In whole words, as all orders have them.
+        order.extend(std::iter::repeat_n(0, bytes.len().next_multiple_of(8) - bytes.len()));
+        let mut told = || {
+            self.link.orders.write_all(&order)?;
+            let mut length = [0; 4];
+            self.link.answers.read_exact(&mut length)?;
+            let mut answer = vec![0; u32::from_le_bytes(length) as usize];
+            self.link.answers.read_exact(&mut answer)?;
+            Ok(answer)
+        };
+        told().map_err(|error: std::io::Error| format!("{} broke off: {error}", self.link.name))
     }
 
     fn uart(&self, n: usize) -> (UartFrame, Time) {
@@ -519,6 +549,56 @@ impl Drop for Process {
     }
 }
 
+impl Inspect for Remote {
+    fn arch(&self) -> Arch {
+        self.link.arch
+    }
+
+    fn registers(&mut self, _: usize) -> Result<Vec<u8>, String> {
+        let all = self.ask_inside(b'G', 0, &[])?;
+        let wanted: usize = self.link.arch.registers().iter().sum();
+        if all.len() == wanted { Ok(all) } else { Err("these are not all registers".into()) }
+    }
+
+    fn set_registers(&mut self, _: usize, all: &[u8]) -> Result<(), String> {
+        self.ask_inside(b'P', 0, all).map(drop)
+    }
+
+    fn read(&mut self, at: u32, length: usize) -> Result<Vec<u8>, String> {
+        let mut found = Vec::new();
+        while found.len() < length {
+            let more = (length - found.len()).min(CHUNK);
+            let part = self.ask_inside(b'm', (u64::from(at) + found.len() as u64) | (more as u64) << 32, &[])?;
+            found.extend(&part);
+            if part.len() < more {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    fn write(&mut self, at: u32, bytes: &[u8]) -> Result<(), String> {
+        for (part, at) in bytes.chunks(CHUNK).zip((u64::from(at)..).step_by(CHUNK)) {
+            self.ask_inside(b'M', at | (part.len() as u64) << 32, part)?;
+        }
+        Ok(())
+    }
+
+    fn stops(&mut self, stops: &Stops) -> Result<(), String> {
+        if self.told.state == HIT {
+            self.told.state = RUNS;
+        }
+        // As many as an order holds.
+        let at: Vec<u8> = stops.at.iter().take(500).flat_map(|at| at.to_le_bytes()).collect();
+        let number = (at.len() / 4) as u64 | u64::from(stops.step.is_some()) << 32;
+        self.ask_inside(b'b', number, &at).map(drop)
+    }
+
+    fn hit(&self) -> Option<usize> {
+        (self.told.state == HIT).then_some(0)
+    }
+}
+
 impl Engine for Remote {
     fn now(&self) -> Time {
         self.now
@@ -548,7 +628,7 @@ impl Engine for Remote {
 
     fn run(&mut self, until: Time) -> Result<(), String> {
         loop {
-            if self.talk(until) || self.now >= until {
+            if self.talk(until) || self.now >= until || self.told.state == HIT {
                 return Ok(());
             }
             let to = self.news_at().map_or(until, |at| at.min(until)).max(self.now + 1);
@@ -597,6 +677,10 @@ impl Engine for Remote {
             self.typed_at = self.typed_at.max(self.now);
         }
         self.typed.extend(bytes);
+    }
+
+    fn inspect(&mut self) -> Option<&mut dyn Inspect> {
+        Some(self)
     }
 
     fn condition(&self) -> Condition {

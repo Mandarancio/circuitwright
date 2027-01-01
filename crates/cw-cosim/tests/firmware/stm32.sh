@@ -17,13 +17,15 @@ build() {
     drivers=
     # Not each has all of these.
     [ "$source" = stm32.c ] && drivers=$(ls "$CUBE/$family-hal/Src/"*.c | grep -E 'hal(_(rcc|gpio|dma|uart|i2c|spi|adc|tim|cortex|flash|pwr)(_ex)?)?\.c$')
-    arm-none-eabi-gcc -mcpu=$core -mthumb -Os -Wall -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    size=-Os
+    [ "$source" = debug.c ] && size="-Og -g -ffile-prefix-map=$PWD=. -ffile-prefix-map=$CUBE=cube"
+    arm-none-eabi-gcc -mcpu=$core -mthumb $size -Wall -ffunction-sections -fdata-sections -Wl,--gc-sections \
         --specs=nano.specs --specs=nosys.specs -Wl,--no-warn-rwx-segments \
         -DUSE_HAL_DRIVER -DSTM32$upper -DHSE_VALUE=8000000U -D$chip -I"$work" -I"$CUBE/$family-hal/Inc" -I"$CUBE/$family-dev/Include" \
         -I"$CUBE/core/CMSIS/Core/Include" -Wl,--defsym=FLASH_SIZE=${flash}K -Wl,--defsym=RAM_SIZE=${ram}K -T stm32.ld \
         "$CUBE/$family-dev/Source/Templates/gcc/startup_$(echo "$chip" | tr A-Z a-z).s" \
         "$CUBE/$family-dev/Source/Templates/system_stm32${family}xx.c" $drivers "$source" -lc -lnosys -o "stm32/$to.elf"
-    arm-none-eabi-strip "stm32/$to.elf"
+    [ "$source" = debug.c ] || arm-none-eabi-strip "stm32/$to.elf"
 }
 build f0 STM32F030x8 cortex-m0 64 8 stm32.c f030c8 &
 build f0 STM32F031x6 cortex-m0 32 4 stm32.c f031k6 &
@@ -47,4 +49,6 @@ build f4 STM32F401xC cortex-m4 256 64 stm32-sleep.c sleep-f4 &
 build g0 STM32G031xx cortex-m0plus 64 8 stm32-sleep.c sleep-g0 &
 build f1 STM32F103xB cortex-m3 64 20 stm32-crash.c crash-f1 &
 build f0 STM32F030x8 cortex-m0 64 8 stm32-crash.c crash-f0 &
+build f4 STM32F401xC cortex-m4 256 64 debug.c debug-f4 &
+build f0 STM32F030x8 cortex-m0 64 8 debug.c debug-f0 &
 wait

@@ -280,6 +280,62 @@ fn the_firmware_runs_live() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Asks a server for GDB, and hears until an answer has `end`.
+fn ask(stream: &mut std::net::TcpStream, packet: &str, end: &str) -> String {
+    use std::io::{Read, Write};
+    let sum = packet.bytes().fold(0u8, u8::wrapping_add);
+    stream.write_all(format!("${packet}#{sum:02x}").as_bytes()).unwrap();
+    let (mut heard, mut some) = (String::new(), [0; 1024]);
+    while !heard.contains(end) {
+        let count = stream.read(&mut some).unwrap();
+        assert!(count > 0, "it has gone after {heard}");
+        heard += &String::from_utf8_lossy(&some[..count]);
+    }
+    heard
+}
+
+/// While a debugger has stopped a chip, no time passes on the board.
+#[test]
+fn a_debugger_stops_the_live_board() {
+    let folder = std::env::temp_dir().join(format!("cw-debug-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let firmware = concat!(env!("CARGO_MANIFEST_DIR"), "/../cw-cosim/tests/firmware");
+    let built = |name: &str| std::fs::copy(format!("{firmware}/rp2350/{name}.elf"), folder.join("app.elf")).unwrap();
+    built("debug");
+    std::fs::write(folder.join("main.ecl"), format!("{BOARD}firmware U1 \"app.elf\"\n")).unwrap();
+    let design = Design::open_unrouted(&folder.join("main.ecl"));
+    let live = cw_build::live::Live::start(design.lowered.clone().unwrap());
+    until("time", || live.state().time > 0.02);
+    assert!(live.state().debug.is_empty(), "nobody has asked for it");
+    live.debug(Some(3500));
+    until("the server", || !live.state().debug.is_empty());
+    let address = live.state().debug["U1"].address.clone();
+    assert!(address.starts_with("127.0.0.1:"), "{address}");
+    let mut stream = std::net::TcpStream::connect(&address).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+    ask(&mut stream, "?", "$T05thread");
+    until("the stop", || live.state().debug["U1"].halted);
+    let still = live.state().time;
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(live.state().time, still);
+    // A step, and on.
+    ask(&mut stream, "vCont;s:1", "$T05thread:1");
+    {
+        use std::io::Write;
+        stream.write_all(b"$c#63").unwrap();
+    }
+    until("time again", || live.state().time > still + 0.05);
+    assert!(!live.state().debug["U1"].halted);
+    // A program that is built anew is not the one that it knows.
+    built("button");
+    until("the new program", || live.state().loads == 1 && !live.state().debug["U1"].connected);
+    live.debug(None);
+    until("the end", || live.state().debug.is_empty());
+    assert!(std::net::TcpStream::connect(&address).is_err());
+    drop(live);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 const SENSOR: &str = "part mcu {
     left  1 GPIO4, 2 GPIO5
     right 3 IOVDD, 4 GND

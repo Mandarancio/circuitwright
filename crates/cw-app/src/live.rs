@@ -37,6 +37,10 @@ pub struct LiveState {
     /// Whether the circuit is no longer the one that runs.
     pub outdated: bool,
     speed: Option<f64>,
+    /// Whether debuggers may look into the chips, and how the last launch file
+    /// went.
+    debug: bool,
+    launch: Option<Result<String, String>>,
     traced: BTreeSet<String>,
     span: f64,
     /// The chip whose console is shown, and the line for it.
@@ -61,6 +65,8 @@ impl Default for LiveState {
             live: None,
             outdated: false,
             speed: Some(1.0),
+            debug: false,
+            launch: None,
             traced: BTreeSet::new(),
             span: 1.0,
             chip: String::new(),
@@ -186,6 +192,7 @@ impl LiveState {
         let live = Live::start(lowered);
         live.speed(self.speed);
         live.watch(self.traced.iter().cloned().collect());
+        live.debug(self.debug.then_some(cw_build::debug::PORT));
         (self.live, self.outdated, self.held) = (Some(live), false, None);
     }
 
@@ -257,6 +264,7 @@ impl LiveState {
         Some(match self.speed {
             _ if state.error.is_some() && state.time == 0.0 => "stopped".into(),
             Some(most) if most <= 0.0 => "paused".into(),
+            _ if state.debug.values().any(|debug| debug.halted) => "stopped by the debugger".into(),
             _ => format!("{}× real time", rounded(state.speed)),
         })
     }
@@ -366,7 +374,7 @@ pub fn controls(ui: &mut Ui, state: &mut LiveState) {
     }
     let name = SPEEDS.iter().find(|speed| speed.0 == state.speed).map_or("", |speed| speed.1);
     let mut chosen = state.speed;
-    egui::ComboBox::from_id_salt("speed").selected_text(name).width(150.0).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt("speed").selected_text(name).width(125.0).show_ui(ui, |ui| {
         for (speed, name) in SPEEDS {
             ui.selectable_value(&mut chosen, speed, name);
         }
@@ -375,16 +383,61 @@ pub fn controls(ui: &mut Ui, state: &mut LiveState) {
         state.speed = chosen;
         live.speed(chosen);
     }
+    let hint = "Let GDB on this computer look into the programs: breakpoints, steps and variables";
+    if ui.toggle_value(&mut state.debug, "Debug").on_hover_text(hint).changed() {
+        live.debug(state.debug.then_some(cw_build::debug::PORT));
+        state.launch = None;
+    }
     let time = live.state().time;
-    ui.weak(format!("{time:.2} s, {}", state.pace().unwrap_or_default()));
+    // The view may be narrow, and the bar of the window has it in full.
+    let pace = state.pace().unwrap_or_default();
+    ui.weak(format!("{time:.2} s, {}", pace.trim_end_matches(" real time"))).on_hover_text(&pace);
     if state.outdated {
         ui.colored_label(theme::WARN, "Older than the code: start it again");
     }
 }
 
-/// The body of the view, while it runs.
-pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>) {
+/// How a debugger gets to each chip.
+fn debuggers(ui: &mut Ui, live: &Live, launch: &mut Option<Result<String, String>>, root: Option<&std::path::Path>) {
+    let all = live.state().debug.clone();
+    for (chip, debug) in &all {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(chip);
+            match (debug.connected, debug.halted) {
+                (true, true) => ui.colored_label(theme::WARN, "stopped by the debugger, and the whole board with it"),
+                (true, false) => ui.colored_label(theme::GOOD, "the debugger is connected"),
+                _ => ui.weak(format!("GDB finds it at {}", debug.address)),
+            };
+            if !debug.connected && ui.button("Copy the command").on_hover_text("The line that starts GDB, for a terminal").clicked() {
+                ui.ctx().copy_text(cw_build::debug::line(&debug.program, &debug.address));
+            }
+        });
+    }
+    if let Some(root) = root.filter(|_| !all.is_empty()) {
+        ui.horizontal_wrapped(|ui| {
+            let hint = "Writes .vscode/launch.json into the project, for the C/C++ extension. What else is in that file stays";
+            if ui.button("Set up VS Code").on_hover_text(hint).clicked() {
+                let target = |(chip, debug): (&String, &cw_build::live::Debug)| cw_build::debug::Target {
+                    chip: chip.clone(),
+                    program: debug.program.clone(),
+                    address: debug.address.clone(),
+                };
+                let targets: Vec<_> = all.iter().map(target).collect();
+                *launch = Some(cw_build::debug::launch(root, &targets).map(|file| format!("Wrote {}", file.display())));
+            }
+            match launch {
+                Some(Ok(told)) => drop(ui.colored_label(theme::GOOD, told.as_str())),
+                Some(Err(why)) => drop(ui.colored_label(theme::BAD, why.as_str())),
+                None => {}
+            }
+        });
+    }
+}
+
+/// The body of the view, while it runs. `root` is the folder of the project.
+pub fn show(ui: &mut Ui, state: &mut LiveState, net: Option<&str>, root: Option<&std::path::Path>) {
     let Some(live) = &state.live else { return };
+    debuggers(ui, live, &mut state.launch, root);
     let mut orders: Vec<(String, bool)> = Vec::new();
     let mut turned: Option<(String, f64)> = None;
     let mut felt: Option<(String, String, f64)> = None;

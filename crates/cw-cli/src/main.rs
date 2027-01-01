@@ -48,6 +48,9 @@ circuit code:
   program remove <part>            take it out of the code; its files stay
   program build                    build the firmware with CMake, where its
                                    source is beside it
+  program debug [--port <n>]       run the programs on the circuit and let GDB
+                                   look into them, until it is stopped; what
+                                   they say goes to stderr
   program timing                   the fastest clock of an FPGA's design, by
                                    Yosys and nextpnr
   tools                            the other programs: which are there, what
@@ -243,6 +246,7 @@ enum Command {
     BuildPrograms,
     /// How fast the designs of its FPGAs are.
     Timing,
+    Debug { port: u16 },
     /// The other programs that ours calls.
     Tools,
     /// A real trial of those for one guide.
@@ -327,6 +331,7 @@ impl Command {
             Self::Program(_) => "program",
             Self::BuildPrograms => "program build",
             Self::Timing => "program timing",
+            Self::Debug { .. } => "program debug",
             Self::Tools => "tools",
             Self::TryTools(_) => "tools try",
             Self::Import { .. } => "import",
@@ -380,6 +385,7 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
         Command::New { name, kind } => code::new(cwd, name, *kind),
         Command::BuildPrograms => code::build_programs(cwd, project),
         Command::Timing => code::timing(cwd, project),
+        Command::Debug { port } => code::debug(cwd, project, *port),
         Command::Tools => Ok(code::tools()),
         Command::TryTools(goal) => code::try_tools(goal),
         Command::Program(change) => code::program(cwd, project, change),
@@ -498,7 +504,12 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
         ["program", "remove", part] => Ok(Command::Program(code::ProgramChange::Remove { part: part.to_string() })),
         ["program", "build"] => Ok(Command::BuildPrograms),
         ["program", "timing"] => Ok(Command::Timing),
-        ["program", ..] => Err("program takes add <part>, remove <part>, build or timing".to_string()),
+        ["program", "debug"] => Ok(Command::Debug { port: cw_build::debug::PORT }),
+        ["program", "debug", "--port", port] => {
+            let port = port.parse().ok().filter(|port| *port > 0).ok_or("--port needs a number up to 65535")?;
+            Ok(Command::Debug { port })
+        }
+        ["program", ..] => Err("program takes add <part>, remove <part>, build, debug or timing".to_string()),
         ["tools"] => Ok(Command::Tools),
         ["tools", "try", goal] if cw_build::trial::has(goal) => Ok(Command::TryTools(goal.to_string())),
         ["tools", ..] => {

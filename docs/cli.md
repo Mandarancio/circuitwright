@@ -25,6 +25,7 @@ circuitwright-cli new lamp --firmware              # the same with a program: a 
 circuitwright-cli --project lamp program           # electronics only or mixed, and which chips take a program
 circuitwright-cli --project lamp program add U1    # give a chip one; `--file app.elf` for one you have
 circuitwright-cli --project lamp program remove U1 # take it out of the code
+circuitwright-cli --project lamp program debug     # runs the programs with a port for GDB at each chip, until you stop it
 circuitwright-cli --project lamp program timing    # the fastest clock of an FPGA's design, against the one asked for
 circuitwright-cli --project blinker check          # errors, design rules, missing tracks
 circuitwright-cli --project blinker check --strict --kicad   # and KiCad's own checks

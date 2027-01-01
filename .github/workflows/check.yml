@@ -45,7 +45,7 @@ jobs:
         run: |
           sudo add-apt-repository --yes ppa:kicad/kicad-10.0-releases
           sudo apt-get update
-          sudo apt-get install --yes --install-recommends kicad ngspice libngspice0 poppler-utils verilator ghdl yosys nextpnr-ice40 avr-libc gcc-avr libelf-dev
+          sudo apt-get install --yes --install-recommends kicad ngspice libngspice0 poppler-utils verilator ghdl yosys nextpnr-ice40 avr-libc gcc-avr libelf-dev gdb-multiarch
       # Ubuntu's own is too old.
       - name: Get Renode
         run: |

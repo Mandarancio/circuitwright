@@ -107,6 +107,11 @@ pub trait Engine {
 
     fn condition(&self) -> Condition;
 
+    /// For a debugger to look into the chip, where that can be done.
+    fn inspect(&mut self) -> Option<&mut dyn crate::debug::Inspect> {
+        None
+    }
+
     /// Gives what a model measures a value. False: it measures no such thing.
     fn feel(&mut self, _input: &str, _value: f64) -> bool {
         false

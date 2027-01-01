@@ -281,7 +281,8 @@ pub(crate) fn run(board: &Board, full: f64) -> Result<Remote, String> {
         orders.write_all(&(bytes.len() as u32).to_le_bytes()).and_then(|()| orders.write_all(bytes)).map_err(io)?;
     }
     let answers = Box::new(BufReader::new(stream));
-    Remote::new(Link { name: "Renode", _process: process, orders: Box::new(orders), answers, fixed: None, analog: Vec::new() })
+    let arch = crate::debug::Arch::CortexM { floats: board.chip.family() == "f4" };
+    Remote::new(Link { name: "Renode", _process: process, orders: Box::new(orders), answers, fixed: None, analog: Vec::new(), arch })
         .map_err(|error| wrong.recv_timeout(Duration::from_secs(1)).map_or_else(|_| io(error), |why| format!("Renode did not start: {why}")))
 }
 

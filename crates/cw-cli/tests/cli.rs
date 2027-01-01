@@ -1265,3 +1265,42 @@ fn check_has_kicad_check_as_well() {
     let text = error.to_string();
     assert!(text.contains("courtyards_overlap") && text.contains("\"line\":2"), "{text}");
 }
+
+/// It goes on until it is stopped, and says at the start where GDB finds the
+/// chips.
+#[test]
+fn a_program_waits_for_a_debugger() {
+    use std::io::{BufRead, BufReader, Read};
+    let scratch = Scratch::new();
+    let lamp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/lamp");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_circuitwright-cli"))
+        .args(["--project", lamp, "program", "debug", "--port", "3600"])
+        .current_dir(scratch.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut told = String::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        told += &line;
+        if line == "}" {
+            break;
+        }
+    }
+    let told: Value = serde_json::from_str(&told).unwrap();
+    let chip = &told["chips"][0];
+    let address = chip["address"].as_str().unwrap();
+    assert!(chip["gdb"].as_str().unwrap().contains(&format!("target remote {address}")), "{told}");
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream.write_all(b"$qC#b4").unwrap();
+    let mut answer = [0; 5];
+    stream.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"+$QC1");
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let run = scratch.run(&["program", "debug", "--port", "none"]);
+    assert_eq!(run.code, 2);
+}

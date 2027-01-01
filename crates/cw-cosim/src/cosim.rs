@@ -99,6 +99,8 @@ struct Running {
     held: bool,
     inputs: (Bits, Bits),
     stopped: bool,
+    /// Whether a debugger has set where it stops.
+    watched: bool,
     /// When its pins changed, until that takes effect.
     changed: Option<Time>,
     /// What of them has.
@@ -124,6 +126,9 @@ pub struct Cosim {
     linked: bool,
     common: Vec<bool>,
     stirred: Time,
+    /// The chip that has come to where a debugger wants it, and its core. The
+    /// time stands still until that lets it go.
+    halted: Option<(usize, usize)>,
     /// The voltages of each net, in seconds, when they are kept.
     traces: Option<Vec<Trace>>,
     /// What each pin of a chip has done, in seconds: its volts and ohms.
@@ -172,7 +177,7 @@ impl Cosim {
                 }
             };
             engine.wire(circuit.chips[index].pins.iter().fold(0, |all, pin| all | 1 << pin.gpio));
-            chips.push(Running { engine, held: false, inputs: (0, 0), stopped: false, changed: None, shown: Pins::default() });
+            chips.push(Running { engine, held: false, inputs: (0, 0), stopped: false, watched: false, changed: None, shown: Pins::default() });
         }
         let volts = Rc::new(RefCell::new(Volts::new(&circuit, marked)?));
         for (chip, running) in circuit.chips.iter().zip(&mut chips) {
@@ -201,6 +206,7 @@ impl Cosim {
             linked,
             common,
             stirred: 0,
+            halted: None,
             traces: trace.then(|| (0..nets).map(|net| vec![(0.0, circuit.volts(net))]).collect()),
             pins,
             said: Vec::new(),
@@ -241,6 +247,9 @@ impl Cosim {
             let pause = GLANCE - ((GLANCE / 2 * less) >> 32);
             let next = until.min(self.glanced.unwrap_or(0) + pause).max(self.now + 1);
             self.run_on(next)?;
+            if self.halted.is_some() {
+                break;
+            }
             self.glance(next)?;
         }
         Ok(())
@@ -258,6 +267,9 @@ impl Cosim {
     }
 
     fn run_on(&mut self, until: Time) -> Result<(), String> {
+        if self.halted.is_some() {
+            return Ok(());
+        }
         if self.linked {
             self.run_together(until)?;
         } else {
@@ -266,8 +278,14 @@ impl Cosim {
                     if self.advance(chip, until)? {
                         self.pins_changed(chip, self.chips[chip].engine.since());
                     }
+                    if self.halted.is_some() {
+                        return Ok(());
+                    }
                 }
             }
+        }
+        if self.halted.is_some() {
+            return Ok(());
         }
         self.now = self.now.max(until);
         self.look();
@@ -304,6 +322,9 @@ impl Cosim {
             if self.advance(chip, ahead.min(until))? {
                 self.chips[chip].changed = Some(self.chips[chip].engine.since());
             }
+            if self.halted.is_some() {
+                return Ok(());
+            }
         }
     }
 
@@ -330,8 +351,11 @@ impl Cosim {
                 _ => self.said.push(Said { at, reference, port, bytes }),
             }
         }
-        if let Condition::Stopped(why) = self.chips[chip].engine.condition() {
-            self.chips[chip].stopped = true;
+        let running = &mut self.chips[chip];
+        if running.watched && let Some(core) = running.engine.inspect().and_then(|inside| inside.hit()) {
+            self.halted = Some((chip, core));
+        } else if let Condition::Stopped(why) = running.engine.condition() {
+            running.stopped = true;
             let reference = self.circuit.chips[chip].reference.clone();
             let text = format!("the program of {reference} stopped at {why}");
             self.troubles.push(Trouble { at, kind: TroubleKind::Stopped, reference, net: None, text });
@@ -582,7 +606,7 @@ impl Cosim {
 
     /// Gives what a model measures a value. Says whether it measures that.
     pub fn feel(&mut self, reference: &str, input: &str, value: f64) -> bool {
-        let chip = self.circuit.chips.iter().position(|chip| chip.reference == reference);
+        let chip = self.chip(reference);
         chip.is_some_and(|chip| self.chips[chip].engine.feel(input, value))
     }
 
@@ -604,7 +628,7 @@ impl Cosim {
 
     /// Sends bytes to the serial port of a chip.
     pub fn send(&mut self, reference: &str, bytes: &[u8]) {
-        if let Some(chip) = self.circuit.chips.iter().position(|chip| chip.reference == reference) {
+        if let Some(chip) = self.chip(reference) {
             self.chips[chip].engine.send(bytes);
         }
     }
@@ -637,8 +661,35 @@ impl Cosim {
         std::mem::take(&mut self.troubles)
     }
 
+    fn chip(&self, reference: &str) -> Option<usize> {
+        self.circuit.chips.iter().position(|chip| chip.reference == reference)
+    }
+
+    /// A chip for a debugger to look into.
+    pub fn inspect(&mut self, reference: &str) -> Option<&mut dyn crate::debug::Inspect> {
+        let chip = self.chip(reference)?;
+        self.chips[chip].engine.inspect()
+    }
+
+    /// Lets a chip go on until it comes to one of `stops`, or for good.
+    pub fn debug(&mut self, reference: &str, stops: Option<&crate::debug::Stops>) {
+        let Some(chip) = self.chip(reference) else { return };
+        if self.halted.is_some_and(|(halted, _)| halted == chip) {
+            self.halted = None;
+        }
+        self.chips[chip].watched = stops.is_some();
+        let stops = stops.cloned().unwrap_or_default();
+        // What is wrong shows when it runs next.
+        let _ = self.chips[chip].engine.inspect().map(|inside| inside.stops(&stops));
+    }
+
+    /// The core of a chip that has come to where a debugger wants it.
+    pub fn halted(&self, reference: &str) -> Option<usize> {
+        self.halted.filter(|(chip, _)| self.circuit.chips[*chip].reference == reference).map(|(_, core)| core)
+    }
+
     pub fn condition(&self, reference: &str) -> Option<Condition> {
-        let chip = self.circuit.chips.iter().position(|chip| chip.reference == reference)?;
+        let chip = self.chip(reference)?;
         Some(self.chips[chip].engine.condition())
     }
 

@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use cw_cosim::gdb::{Server, Wish};
 use cw_cosim::{Cosim, SECOND, TroubleKind, seconds};
 use cw_doc::Lowered;
 
@@ -56,8 +57,21 @@ pub struct State {
     pub loads: usize,
     /// Whether the design of an FPGA is being built.
     pub building: bool,
+    /// The servers for debuggers, by chip, while these are wanted.
+    pub debug: BTreeMap<String, Debug>,
     /// Why it does not run, or not as the files are now.
     pub error: Option<String>,
+}
+
+/// The server for a debugger of one chip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Debug {
+    /// Where GDB finds it, `127.0.0.1:3333`.
+    pub address: String,
+    pub program: std::path::PathBuf,
+    pub connected: bool,
+    /// Whether the board stands still for it.
+    pub halted: bool,
 }
 
 /// Something that a model measures, and what it is set to.
@@ -78,6 +92,8 @@ enum Order {
     /// How fast to go, or as fast as it can.
     Speed(Option<f64>),
     Reset,
+    /// Whether debuggers may look into the chips, from which port on.
+    Debug(Option<u16>),
 }
 
 /// A design whose firmware runs. It stops when this is dropped.
@@ -85,6 +101,7 @@ pub struct Live {
     orders: Sender<Order>,
     state: Arc<Mutex<State>>,
     chips: Vec<String>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl std::fmt::Debug for Live {
@@ -99,18 +116,29 @@ impl Live {
         let state = Arc::new(Mutex::new(State::default()));
         let shown = state.clone();
         let chips = firmware::chips(&lowered);
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let mut bench = Bench::new(lowered, shown);
             if let Err(error) = bench.run(&taken) {
                 lock(&bench.shown).error = Some(error);
             }
         });
-        Live { orders, state, chips }
+        Live { orders, state, chips, thread }
     }
 
     /// The chips that run something.
     pub fn chips(&self) -> &[String] {
         &self.chips
+    }
+
+    /// Whether it has ended, by an error that the state tells.
+    pub fn is_over(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// What the chips have said since the last call, which the state then
+    /// forgets.
+    pub fn take_said(&self) -> BTreeMap<String, String> {
+        std::mem::take(&mut lock(&self.state).said)
     }
 
     /// What there is to see now. Hold it only for as long as it is drawn.
@@ -153,6 +181,12 @@ impl Live {
         self.order(Order::Speed(most));
     }
 
+    /// Lets debuggers on this computer look into the chips, one port for each
+    /// from this one on, or no longer.
+    pub fn debug(&self, port: Option<u16>) {
+        self.order(Order::Debug(port));
+    }
+
     /// Resets the chips.
     pub fn reset(&self) {
         self.order(Order::Reset);
@@ -174,6 +208,7 @@ struct Bench {
     senses: BTreeMap<(String, String), f64>,
     /// The time that ran before the last load.
     before: f64,
+    servers: Vec<Server>,
 }
 
 impl Bench {
@@ -187,6 +222,7 @@ impl Bench {
             settings: BTreeMap::new(),
             senses: BTreeMap::new(),
             before: 0.0,
+            servers: Vec::new(),
         }
     }
 
@@ -234,7 +270,9 @@ impl Bench {
         self.show(&mut cosim, None);
         loop {
             // What the user does; it may have to wait for the clock.
+            let halts = self.servers.iter().any(Server::halts);
             let ahead = match self.most {
+                _ if halts => Duration::ZERO,
                 Some(most) if most <= 0.0 => SHOW,
                 Some(most) => {
                     let due = start.0 + Duration::from_secs_f64(seconds(cosim.now() - start.1) / most);
@@ -255,7 +293,13 @@ impl Bench {
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            if self.debug(&mut cosim) {
+                // The time that the board stands still is not to catch up.
+                start = (Instant::now(), cosim.now());
+                measured = start;
+            }
             let is_due = match self.most {
+                _ if self.servers.iter().any(Server::halts) => false,
                 Some(most) if most <= 0.0 => false,
                 Some(most) => {
                     let passed = start.0.elapsed().as_secs_f64() * most;
@@ -269,6 +313,7 @@ impl Bench {
             };
             if is_due {
                 cosim.run(cosim.now() + SLICE)?;
+                self.servers.iter_mut().for_each(|server| server.tell(&mut cosim));
             }
             if looked.elapsed() > LOOK {
                 looked = Instant::now();
@@ -295,12 +340,49 @@ impl Bench {
         }
     }
 
+    /// Does what the debuggers ask. Returns whether the board stands still for
+    /// one of them.
+    fn debug(&mut self, cosim: &mut Cosim) -> bool {
+        let halts = self.servers.iter().any(Server::halts);
+        for server in &mut self.servers {
+            // One that looks at a chip asks again at once.
+            let wait = if server.halts() { Duration::from_millis(5) } else { Duration::ZERO };
+            if server.serve(cosim, wait) == Wish::Reset {
+                cosim.reset();
+                lock(&self.shown).stopped.clear();
+            }
+        }
+        halts
+    }
+
+    /// Starts or ends the servers for debuggers.
+    fn serve(&mut self, port: Option<u16>, cosim: &mut Cosim) {
+        for server in std::mem::take(&mut self.servers) {
+            cosim.debug(server.chip(), None);
+        }
+        let Some(mut port) = port else { return };
+        for firmware in &self.lowered.firmware {
+            if cosim.inspect(&firmware.reference).is_none() {
+                continue;
+            }
+            match Server::listen(&firmware.reference, port) {
+                Ok(server) => {
+                    port = server.address().map_or(port, |address| address.port()).saturating_add(1);
+                    self.servers.push(server);
+                }
+                Err(error) => lock(&self.shown).error = Some(error),
+            }
+        }
+    }
+
     fn reload(&mut self, cosim: &mut Cosim) {
         self.show(cosim, None);
         match self.load() {
             Ok(new) => {
                 self.before += seconds(cosim.now());
                 *cosim = new;
+                // What they know is the program from before.
+                self.servers.iter_mut().for_each(Server::part);
                 let mut state = lock(&self.shown);
                 state.error = None;
                 state.loads += 1;
@@ -340,6 +422,7 @@ impl Bench {
                 self.watched = nets;
             }
             Order::Speed(most) => self.most = most,
+            Order::Debug(port) => self.serve(port, cosim),
             Order::Reset => {
                 cosim.reset();
                 lock(&self.shown).stopped.clear();
@@ -352,6 +435,12 @@ impl Bench {
         let (lamps, said, troubles, traces) = (cosim.lamps(), cosim.said(), cosim.troubles(), cosim.take_traces());
         let mut state = lock(&self.shown);
         state.time = self.before + seconds(cosim.now());
+        let served = self.servers.iter().filter_map(|server| {
+            let program = self.lowered.firmware.iter().find(|firmware| firmware.reference == server.chip())?.file.clone();
+            let address = server.address()?.to_string();
+            Some((server.chip().to_string(), Debug { address, program, connected: server.has_debugger(), halted: server.halts() }))
+        });
+        state.debug = served.collect();
         if let Some(speed) = speed {
             state.speed = speed;
         }

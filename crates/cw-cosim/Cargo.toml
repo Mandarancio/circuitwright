@@ -18,8 +18,8 @@ toml = "0.9"
 # The formulas in the models of chips: only sums, no files and no modules.
 rhai = { version = "1.28", default-features = false, features = ["std", "no_module", "no_time", "no_custom_syntax", "no_closure"] }
 # Our fork: what it adds is in its README.
-rp2040-emu = { git = "https://github.com/Mandarancio/picoem", rev = "8fa69aa379ac5cc2df3af57608bfd488eb158a99" }
-rp2350-emu = { git = "https://github.com/Mandarancio/picoem", rev = "8fa69aa379ac5cc2df3af57608bfd488eb158a99" }
+rp2040-emu = { git = "https://github.com/Mandarancio/picoem", rev = "2380a47038f61a7c83c02432ecddba0c6fec186e" }
+rp2350-emu = { git = "https://github.com/Mandarancio/picoem", rev = "2380a47038f61a7c83c02432ecddba0c6fec186e" }
 
 [dev-dependencies]
 cw-doc = { path = "../cw-doc" }

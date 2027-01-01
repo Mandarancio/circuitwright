@@ -111,6 +111,34 @@ A new project can begin with both, too. On the command line this is [`program`](
   program that never sleeps.
 - When the file is built anew, the new program starts by itself. After a change to the circuit, start it again.
 
+## Look into the program
+
+GDB looks into a program that runs on the circuit as it does into one on the real chip: breakpoints, steps, variables, registers
+and memory. **Debug** in the head of the Live view opens a port for each chip with firmware, `127.0.0.1:3333` for the first and the
+next ones after it. Only programs on your own computer can reach it, and only while Debug is on.
+
+- **Copy the command** gives the line that starts GDB, such as
+  `arm-none-eabi-gdb "build/app.elf" -ex "target remote 127.0.0.1:3333"`. AVRs need `avr-gdb`; `gdb-multiarch`, or a `gdb` that is
+  built for all chips, knows both.
+- **Set up VS Code** writes `.vscode/launch.json` into the project, for Microsoft's C/C++ extension: then **Run and Debug** has an
+  entry for each chip. What else is in the file stays.
+- While GDB has stopped one chip, **the whole board stands still**: no time passes for the other chips, the nets and the sensors,
+  so nothing is missed between two steps.
+- The two cores of an RP2040 or an RP2350 are two threads, `info threads`. A step moves the one that you are on.
+- `monitor reset` resets the board and stays at the start. After `detach` the program runs on.
+- When the program is built anew, GDB is let go, for it knows the old one. Connect again.
+
+Build with `-g`, and best with `-Og`: a program without what a debugger wants shows only addresses. Breakpoints may be as many as
+you like (500 on an AVR or an STM32). `watch total` stops where a variable is
+written with another value; the program runs slowly until then, for it is stepped. A step into a wait for an
+interrupt ends when that comes.
+
+Without the window, this does the same until you stop it:
+
+```sh
+circuitwright-cli --project lamp program debug
+```
+
 ## In tests
 
 The same program runs in tests, in the window and with `circuitwright-cli test`:

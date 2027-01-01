@@ -589,3 +589,49 @@ pub fn formats() -> Value {
     });
     json!({ "formats": formats.collect::<Vec<_>>() })
 }
+
+/// `circuitwright-cli program debug`: runs the programs as the window's Live
+/// view does, with a server for GDB at each chip. It goes on until it is
+/// stopped, so its one document comes at the start; what the programs say
+/// goes to stderr. Not for the MCP server, whose stdout is the protocol.
+pub fn debug(cwd: &Path, project: Option<&Path>, port: u16) -> Result<Value, CliError> {
+    let entry = entry(cwd, project)?;
+    let entry = std::path::absolute(&entry).unwrap_or(entry);
+    let design = Design::open_unrouted(&entry);
+    let lowered = sound(&entry, &design)?;
+    let failed = |message: String| CliError::new("debug_failed", message);
+    if lowered.firmware.is_empty() {
+        return Err(failed("no chip has a program that a debugger can look into; see `program add`".into()));
+    }
+    let live = cw_build::live::Live::start(lowered.clone());
+    live.debug(Some(port));
+    let mut told = false;
+    let mut error = None;
+    loop {
+        for (chip, text) in live.take_said() {
+            text.lines().for_each(|line| eprintln!("{chip}: {line}"));
+        }
+        let state = live.state().clone();
+        if live.is_over() {
+            return Err(failed(state.error.unwrap_or_else(|| "the run broke off".into())));
+        }
+        if state.error != error {
+            error = state.error;
+            error.iter().for_each(|error| eprintln!("{error}"));
+        }
+        if !told && !state.debug.is_empty() {
+            told = true;
+            let chips: Vec<Value> = state
+                .debug
+                .iter()
+                .map(|(chip, debug)| {
+                    let gdb = cw_build::debug::line(&debug.program, &debug.address);
+                    json!({ "part": chip, "program": debug.program, "address": debug.address, "gdb": gdb })
+                })
+                .collect();
+            let document = json!({ "status": "ok", "command": "program debug", "entry": entry, "chips": chips });
+            println!("{}", crate::pretty(&document));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}

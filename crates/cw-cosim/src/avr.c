@@ -402,6 +402,16 @@ static void set(Bits level) {
     }
 }
 
+// For a debugger: where the program stops, whether it does so after one
+// instruction, and whether it has come there.
+static uint32_t breaks[500];
+static int breaking, stepping, hit;
+
+static int is_break(uint32_t pc) {
+    for (int n = 0; n < breaking; n++) if (breaks[n] == pc) return 1;
+    return 0;
+}
+
 static void run(uint64_t until) {
     avr_cycle_timer_cancel(avr, on_time, 0);
     const uint64_t wanted = until <= base ? 0 : (uint64_t)(((Bits)(until - base) * hertz + SECOND - 1) / SECOND);
@@ -409,10 +419,19 @@ static void run(uint64_t until) {
     // So that it does not sleep for longer.
     avr_cycle_timer_register(avr, wanted - avr->cycle, on_time, 0);
     while (avr->cycle < wanted && !stop) {
+        if (breaking && avr->state == cpu_Running && is_break(avr->pc)) {
+            hit = 1;
+            break;
+        }
+        const int slept = avr->state == cpu_Sleeping;
         const int state = avr_run(avr);
         if (dirty) look();
         if (state == cpu_Done || state == cpu_Crashed) {
             avr->cycle = wanted;
+            break;
+        }
+        if (stepping && !slept) {
+            hit = 1;
             break;
         }
     }
@@ -445,6 +464,53 @@ typedef struct __attribute__((packed)) {
     uint8_t state, count, length;
 } Answer;
 
+// What a debugger asks, by the order's letter, its number and its words.
+static void inside(FILE* out, char what, uint64_t number, const uint8_t* more) {
+    uint8_t answer[1024];
+    uint32_t length = 0, at = (uint32_t)number, wanted = (uint32_t)(number >> 32);
+    const uint32_t ram = 0x800000, flash = avr->flashend + 1, end = ram + avr->ramend + 1;
+    if (wanted > sizeof answer) wanted = sizeof answer;
+    switch (what) {
+        case 'G':
+            memcpy(answer, avr->data, 32);
+            answer[32] = 0;
+            for (int bit = 0; bit < 8; bit++) answer[32] |= (uint8_t)((avr->sreg[bit] != 0) << bit);
+            answer[33] = avr->data[R_SPL];
+            answer[34] = avr->data[R_SPH];
+            for (int n = 0; n < 4; n++) answer[35 + n] = (uint8_t)(avr->pc >> (8 * n));
+            length = 39;
+            break;
+        case 'P':
+            memcpy(avr->data, more, 32);
+            for (int bit = 0; bit < 8; bit++) avr->sreg[bit] = more[32] >> bit & 1;
+            avr->data[R_SPL] = more[33];
+            avr->data[R_SPH] = more[34];
+            avr->pc = ((uint32_t)more[35] | (uint32_t)more[36] << 8 | (uint32_t)more[37] << 16) & ~1u;
+            break;
+        case 'm':
+            for (; length < wanted; length++, at++) {
+                if (at < flash) answer[length] = avr->flash[at];
+                else if (at >= ram && at < end) answer[length] = avr->data[at - ram];
+                else break;
+            }
+            break;
+        case 'M':
+            for (uint32_t n = 0; n < wanted; n++, at++) {
+                if (at < flash) avr->flash[at] = more[n];
+                else if (at >= ram && at < end) avr->data[at - ram] = more[n];
+            }
+            break;
+        case 'b':
+            breaking = at > 500 ? 500 : (int)at;
+            stepping = (int)(number >> 32 & 1);
+            memcpy(breaks, more, sizeof *breaks * (size_t)breaking);
+            break;
+    }
+    fwrite(&length, sizeof length, 1, out);
+    fwrite(answer, 1, length, out);
+    fflush(out);
+}
+
 int main(int arguments, char** argument) {
     FILE* const out = fdopen(dup(1), "wb");
     // simavr prints here and there.
@@ -473,7 +539,11 @@ int main(int arguments, char** argument) {
     while (fread(&order, sizeof order, 1, stdin) == 1) {
         Word heard[256];
         if (fread(heard, sizeof *heard, order.count, stdin) != order.count) break;
-        stop = count = 0;
+        if (strchr("GPmMb", order.what)) {
+            inside(out, (char)order.what, order.until, (const uint8_t*)heard);
+            continue;
+        }
+        stop = count = hit = 0;
         if (order.what == 'z') {
             trouble[0] = 0;
             avr_reset(avr);
@@ -499,7 +569,7 @@ int main(int arguments, char** argument) {
             base += order.until - now();
         }
         look();
-        Answer answer = {.now = now(), .driven = driven, .high = high, .up = up, .pc = avr->pc, .state = (uint8_t)avr->state,
+        Answer answer = {.now = now(), .driven = driven, .high = high, .up = up, .pc = avr->pc, .state = hit ? 9 : (uint8_t)avr->state,
             .count = (uint8_t)count, .length = (uint8_t)strlen(trouble)};
         for (int n = 0; n < UARTS; n++) if (uarts[n]) answer.uart[n] = told(uart_bus(uarts[n]));
         for (int n = 0; n < PARTS; n++) {

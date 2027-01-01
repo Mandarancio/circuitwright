@@ -11,7 +11,11 @@ for chip in rp2040 rp2350; do
     mkdir -p $chip
     for program in "$work/$chip"/*.elf; do
         name=$(basename "$program" .elf)
-        arm-none-eabi-strip -o "$chip/$name.elf" "$program"
+        if test $name = debug; then
+            cp "$program" "$chip/$name.elf"
+        else
+            arm-none-eabi-strip -o "$chip/$name.elf" "$program"
+        fi
     done
 done
 echo "built in $work"

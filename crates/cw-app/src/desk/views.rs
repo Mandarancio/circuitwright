@@ -686,7 +686,7 @@ fn live(ui: &mut Ui, rect: Rect, context: &mut Context) {
     if workbench.live.is_on() {
         let net = workbench.selected_net.clone();
         let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6));
-        frame.show(ui, |ui| crate::live::show(ui, &mut workbench.live, net.as_deref()));
+        frame.show(ui, |ui| crate::live::show(ui, &mut workbench.live, net.as_deref(), Some(&workbench.root)));
     } else if workbench.kind == Kind::Electronics && !workbench.chips.is_empty() {
         egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| {
             ui.strong("Electronics only");

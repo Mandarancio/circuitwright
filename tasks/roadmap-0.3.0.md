@@ -74,10 +74,10 @@ come first in a release.
 
 GDB on the simulated board.
 
-- [ ] Breakpoints, step, registers, memory and variables, by a local GDB port
-- [ ] The whole board pauses when the firmware stops
-- [ ] Both cores as GDB threads
-- [ ] A ready launch file for VS Code, and a guide
+- [x] Breakpoints, step, registers, memory and variables, by a local GDB port
+- [x] The whole board pauses when the firmware stops
+- [x] Both cores as GDB threads
+- [x] A ready launch file for VS Code, and a guide
 - [ ] Later: stop on an event of the circuit, such as a net going high
 
 ## R26: several chips on one board

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use rp2350_emu::{I2cOrder, I2cReply, PinState, SpiPins, UsbPlug};
 
+use crate::debug::{Arch, Inspect, Stops};
 use crate::analog::Probe;
 use crate::engine::{Bits, Condition, Engine, Pins, SECOND, Time};
 use crate::image::Image;
@@ -382,6 +383,84 @@ fn seen(pins: PinState) -> Pins {
     Pins { driven, high, up, down }
 }
 
+impl Inspect for Rp {
+    fn arch(&self) -> Arch {
+        Arch::CortexM { floats: matches!(self.chip, Chip::A(_)) }
+    }
+
+    fn cores(&self) -> usize {
+        2
+    }
+
+    fn registers(&mut self, core: usize) -> Result<Vec<u8>, String> {
+        let mut all: Vec<u8> = both!(&self.chip, e => {
+            let regs = &e.core(core).regs;
+            let stacks = if regs.active_sp_is_psp() { [regs.msp, regs.r[13]] } else { [regs.r[13], regs.psp] };
+            regs.r.iter().chain([&regs.xpsr]).chain(&stacks).flat_map(|word| word.to_le_bytes()).collect()
+        });
+        if let Chip::A(e) = &self.chip {
+            let regs = &e.core(core).regs;
+            all.extend(regs.s.iter().flat_map(|float| float.to_bits().to_le_bytes()));
+            all.extend(regs.fpscr.to_le_bytes());
+        }
+        Ok(all)
+    }
+
+    fn set_registers(&mut self, core: usize, all: &[u8]) -> Result<(), String> {
+        let words: Vec<u32> = all.as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes)).collect();
+        if words.len() != self.arch().registers().iter().sum::<usize>() / 4 {
+            return Err("these are not all registers".into());
+        }
+        both!(&mut self.chip, e => {
+            let regs = &mut e.core_mut(core).regs;
+            regs.r.copy_from_slice(&words[..16]);
+            regs.r[15] &= !1;
+            (regs.xpsr, regs.msp, regs.psp) = (words[16], words[17], words[18]);
+            regs.sync_sp_to_banked();
+        });
+        if let Chip::A(e) = &mut self.chip {
+            let regs = &mut e.core_mut(core).regs;
+            regs.s.iter_mut().zip(&words[19..]).for_each(|(float, bits)| *float = f32::from_bits(*bits));
+            regs.fpscr = words[51];
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, at: u32, length: usize) -> Result<Vec<u8>, String> {
+        let byte = |at: u32| both!(&self.chip, e => e.peek(at & !3)).to_le_bytes()[(at & 3) as usize];
+        Ok((0..length as u32).map_while(|n| at.checked_add(n)).map(byte).collect())
+    }
+
+    fn write(&mut self, at: u32, bytes: &[u8]) -> Result<(), String> {
+        for (at, byte) in (at..).zip(bytes) {
+            let mut word = both!(&self.chip, e => e.peek(at & !3)).to_le_bytes();
+            word[(at & 3) as usize] = *byte;
+            both!(&mut self.chip, e => e.poke(at & !3, u32::from_le_bytes(word)));
+        }
+        Ok(())
+    }
+
+    fn stops(&mut self, stops: &Stops) -> Result<(), String> {
+        let mut frozen = [false; 2];
+        if let Some(core) = stops.step.filter(|_| stops.alone) {
+            // One that waits is woken by time, which needs the other to go on.
+            let waits = match &self.chip {
+                Chip::A(e) => e.core(core).is_wfe_waiting() || e.core(core).is_wfi_waiting(),
+                Chip::B(e) => e.bus.wfe_waiting[core],
+            };
+            frozen[1 - core] = !waits;
+        }
+        both!(&mut self.chip, e => {
+            (e.stops.at, e.stops.step, e.stops.frozen, e.stops.hit) = (stops.at.clone(), stops.step, frozen, None);
+        });
+        Ok(())
+    }
+
+    fn hit(&self) -> Option<usize> {
+        both!(&self.chip, e => e.stops.hit)
+    }
+}
+
 impl Engine for Rp {
     fn now(&self) -> Time {
         self.now
@@ -425,6 +504,9 @@ impl Engine for Rp {
                 return Ok(());
             }
             self.step(self.next().map_or(until, |(at, _, _)| at.min(until)))?;
+            if self.hit().is_some() {
+                return Ok(());
+            }
         }
     }
 
@@ -501,6 +583,10 @@ impl Engine for Rp {
         // The second port only when it is the one in use.
         let port = usize::from(bauds[0] == 0);
         both!(&mut self.chip, e => e.uart_arrive(port, bytes));
+    }
+
+    fn inspect(&mut self) -> Option<&mut dyn Inspect> {
+        Some(self)
     }
 
     fn condition(&self) -> Condition {
