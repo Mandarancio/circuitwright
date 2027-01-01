@@ -13,6 +13,7 @@ Circuitwright is an open-source EDA workbench: a Rust/egui desktop app with circ
 - `docs/cli.md` is the guide to the `circuitwright-cli` command.
 - `docs/assistants.md` is the guide to the MCP server and the skill in `skills/circuitwright`.
 - `docs/rules.md` is the guide to the linter's rule files.
+- `docs/firmware.md` is the guide to programs and FPGA designs on the circuit.
 - `docs/models.md` is the guide to the models of chips on a bus.
 - `docs/editors.md` is the guide to the language server in Emacs, Neovim and Helix.
 - `docs/features.md` lists the features and `docs/development.md` tells how to build, test and release.

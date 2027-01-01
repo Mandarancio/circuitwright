@@ -26,7 +26,8 @@ PAGES = {
     "Design": [
         ("application.md", "The window", "views, workspaces, editing with the mouse, keys"),
         ("boards.md", "Designing a board", "tracks, planes, areas, pairs, isolation"),
-        ("simulation.md", "Simulation and tests", "ngspice, models, tests and firmware"),
+        ("simulation.md", "Simulation and tests", "ngspice, models, tests and heat"),
+        ("firmware.md", "Firmware on the board", "programs and FPGA designs that run on the circuit"),
         ("parts.md", "Parts and libraries", "find a part, import one, make one"),
         ("kicad.md", "Working with KiCad", "import, export, checks and rules"),
         ("troubleshooting.md", "Problems and answers", "when something does not work"),

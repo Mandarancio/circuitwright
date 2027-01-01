@@ -97,7 +97,8 @@ All of it is also in the [wiki](https://github.com/Mandarancio/circuitwright/wik
 - [Your first board](docs/getting-started.md), step by step
 - [The window](docs/application.md), its views and keys
 - [Designing a board](docs/boards.md)
-- [Simulation, tests, firmware and heat](docs/simulation.md)
+- [Simulation, tests and heat](docs/simulation.md)
+- [Firmware on the board](docs/firmware.md), and the designs of FPGAs
 - [Parts and libraries](docs/parts.md)
 - [Working with KiCad](docs/kicad.md)
 - [Problems and answers](docs/troubleshooting.md)

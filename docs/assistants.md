@@ -34,7 +34,7 @@ not find the program, give its whole path, from `which circuitwright-cli`:
 | `new_project`, `read_code`, `write_code`, `format_code` | the code |
 | `check`, `test`, `simulate`, `nets`, `components` | what is right and wrong with it |
 | `tools` | the other programs, such as ngspice and Verilator: which are there, and how to install the rest |
-| `programs`, `add_program`, `remove_program` | [firmware and FPGA designs](simulation.md#firmware): which chips take one, and making the project mixed or electronics only |
+| `programs`, `add_program`, `remove_program` | [firmware and FPGA designs](firmware.md): which chips take one, and making the project mixed or electronics only |
 | `rules`, `rule_guide`, `propose_rule` | the linter's rules, and new ones to suggest |
 | `models`, `model_guide`, `propose_model` | [models of chips](models.md) on I2C and SPI, and new ones to suggest |
 | `read_datasheet`, `learn_rules` | what to suggest, from a PDF or a reference design |

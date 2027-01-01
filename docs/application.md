@@ -14,7 +14,7 @@ header.
 | Sim Results | the curves of the simulation |
 | Thermal | the power and temperature of each part |
 | Tests | which tests pass; a click leads to the code |
-| Live | the [firmware](simulation.md#firmware) as it runs: buttons, lights, console and traces |
+| Live | the [firmware](firmware.md) as it runs: buttons, lights, console and traces |
 | Problems | errors, the linter, broken design rules and what KiCad finds |
 | Parts | the catalogue: see [Parts and libraries](parts.md) |
 | Assistant | a language model: see [below](#the-assistant) |

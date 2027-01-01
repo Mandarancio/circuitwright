@@ -40,7 +40,7 @@ circuitwright-cli stackups                         # the makers' stackups, the p
 ```
 
 - `kind` is `electronics` or `mixed`, and `chips` has those that take a program: `programmed` tells whether the code has one,
-  `supported` whether we can do something with it. `program add` writes [files to start from](simulation.md#firmware), over none that
+  `supported` whether we can do something with it. `program add` writes [files to start from](firmware.md), over none that
   is there; `next` says what to do then. `build` writes the pins of an FPGA beside the other files.
 - `check` fails with `problems` when the code has errors, and with
   `design_rules` when the board breaks its rules. Connections that have no track

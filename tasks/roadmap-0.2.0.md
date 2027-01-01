@@ -138,8 +138,8 @@ Done when an iCE40 example's file is accepted by nextpnr.
 
 ### Release
 
-- [ ] An example with firmware, its source and its built file
-- [ ] The guide "Firmware on the board", for the wiki too, and the features and web page
+- [x] An example with firmware, its source and its built file
+- [x] The guide "Firmware on the board", for the wiki too, and the features and web page
 - [ ] A new video, which also ends the old name "Plots"
 - [ ] Tag `v0.2.0` once the tests on GitHub pass
 
