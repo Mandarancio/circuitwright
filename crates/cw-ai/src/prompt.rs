@@ -120,7 +120,7 @@ const TOPICS: [(&str, &[&str]); 17] = [
     ("Simulation", &["simulate", "simulation", "sweep", "curve", "plot", "frequency", "tran"]),
     ("Tests", &["test", "tests", "check", "verify", "bounce", "press", "temperature", "duty"]),
     ("FPGA", &["fpga", "ice40", "ecp5", "verilog", "vhdl", "pcf", "lpf", "bitstream", "nextpnr"]),
-    ("Firmware", &["firmware", "elf", "console", "rp2040", "rp2350", "pico", "avr", "atmega", "arduino", "microcontroller", "serial"]),
+    ("Firmware", &["firmware", "elf", "console", "rp2040", "rp2350", "pico", "avr", "atmega", "arduino", "stm32", "microcontroller", "serial"]),
     ("Board", &["board", "pcb", "place", "route", "track", "tracks", "clearance", "layout", "width"]),
     ("Tracks laid by hand", &["track", "tracks", "via", "vias"]),
     ("Texts and places", &["text", "label", "sheet", "silkscreen", "print"]),

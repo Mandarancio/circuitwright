@@ -1,0 +1,216 @@
+//! Programs of STM32s, by Renode. Without that these tests have nothing to run.
+
+use cw_cosim::stm32::{Board, Chip};
+use cw_cosim::{Circuit, Condition, Cosim, Image, Micro, Model, Program, Runs, SECOND, Site};
+
+const MS: u64 = SECOND / 1000;
+/// One of each group, by the name of its program.
+const CHIPS: [&str; 14] = [
+    "f030c8", "f031k6", "f042k6", "f072cb", "f091rc", "f103c8", "f103ve", "f401cc", "f407ve", "f411ce", "f446re", "g031k8", "g071rb", "g0b1re",
+];
+
+fn has_renode() -> bool {
+    let has = cw_core::tools::place(cw_core::tools::RENODE).is_some();
+    if !has {
+        eprintln!("no Renode: not tested");
+    }
+    has
+}
+
+/// The chip on a board with what the program asks for.
+fn board(chip: &str, program: &str, crystal: Option<f64>, code: &str, pins: &[&str]) -> Cosim {
+    let left: Vec<String> = pins.iter().enumerate().map(|(index, pin)| format!("{} {pin}", index + 1)).collect();
+    let code = format!(
+        "part mcu {{
+    left   {}
+    right  40 VDD, 41 VDDA, 42 VSS, 43 NRST
+}}
+part sensor {{
+    left  1 SDA, 2 SCL, 3 CS, 4 SCK
+    right 5 SDI, 6 SDO, 7 VDD, 8 GND
+}}
+V3 = 3.3V
+U1 = mcu
+V3 -- U1.VDD
+V3 -- U1.VDDA
+U1.VSS -- GND
+{code}",
+        left.join(", ")
+    );
+    let (document, errors, _) = cw_lang::parse(&code);
+    assert!(errors.is_empty(), "{errors:?}");
+    let lowered = cw_doc::lower(&document).unwrap();
+    let chip = Chip::of(&format!("STM32{}T6", chip.to_uppercase())).unwrap();
+    let mut sites = vec![Site { chip: Some(Micro::Stm32(chip)), ..Site::from("U1") }];
+    let cache = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stm32");
+    let image = Image::read(format!("{}/tests/firmware/stm32/{program}.elf", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap();
+    assert_eq!(image.family, cw_cosim::Family::Stm32);
+    let board = Board::new(chip, &image, crystal, &cache).unwrap();
+    let mut programs = vec![Program { reference: "U1".into(), runs: Runs::Stm32(Box::new(board)) }];
+    for (reference, model) in [("U2", THERMOMETER), ("U3", REGISTERS)].into_iter().filter(|(name, _)| code.contains(&format!("{name}.VDD"))) {
+        let model = Model::parse(model).unwrap();
+        let number = |name: &str| ["SDA", "SCL", "CS", "SCK", "SDI", "SDO"].iter().position(|known| *known == name).unwrap() + 1;
+        let port = |name: &str| cw_cosim::design::Port { name: name.into(), pin: number(name).to_string(), ..Default::default() };
+        sites.push(Site { ports: Some(model.pins().into_iter().map(port).collect()), is_model: true, ..Site::from(reference) });
+        programs.push(Program { reference: reference.into(), runs: Runs::Model(Box::new(model)) });
+    }
+    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap();
+    Cosim::new(circuit, &programs, None, true).unwrap()
+}
+
+const THERMOMETER: &str = "[i2c]\naddress = 0x48\n[input.temperature]\nrange = [-40, 125]\nstart = 100\n\
+    [register.0]\nbits = 16\nread = \"temperature / 0.0078125\"\n";
+const REGISTERS: &str = "[spi]\nselect = \"CS\"\nclock = \"SCK\"\nin = \"SDI\"\nout = \"SDO\"\nmode = 0\n\
+    [register.0x10]\nwrite = true\n[register.0x20]\nstart = 0x12\n[register.0x21]\nread = \"register(0x10) + 1\"\n";
+
+fn text(cosim: &mut Cosim) -> String {
+    cosim.said().into_iter().map(|said| String::from_utf8_lossy(&said.bytes).into_owned()).collect()
+}
+
+/// When a net goes over half of the supply, and when under it.
+fn edges(cosim: &Cosim, net: &str) -> Vec<(f64, bool)> {
+    let mut edges = Vec::new();
+    for (at, volts) in cosim.trace(net).unwrap() {
+        let high = volts.unwrap_or(0.0) > 1.65;
+        if high != edges.last().is_some_and(|(_, high)| *high) {
+            edges.push((*at, high));
+        }
+    }
+    edges
+}
+
+const CODE: &str = "U2, U3 = sensor\nV3 -- U2.VDD\nV3 -- U3.VDD\nU2.GND -- GND\nU3.GND -- GND\nR1, R2 = 4.7k\nV3 -- R1 -- sda\nV3 -- R2 -- scl\n\
+    U1.PB7 -- sda -- U2.SDA\nU1.PB6 -- scl -- U2.SCL\nR8 = 10k\nV3 -- R8 -- cs\nU1.PA4 -- cs -- U3.CS\nU1.PA7 -- U3.SDI\n\
+    U1.PA6 -- back -- U3.SDO\nR9 = 100k\nV3 -- R9 -- back\nU1.PA5 -- sck -- U3.SCK\nR3 = 2k\nR4, R5 = 1k\nV3 -- R3 -- third -- R4 -- GND\nthird -- U1.PA0\n\
+    D1, D2 = led\nU1.PB0 -- blink -- R5 -- D1.A\nD1.K -- GND\nR6 = 1k\nU1.PB1 -- light -- R6 -- D2.A\nD2.K -- GND\n\
+    SW1 = button\nU1.PB5 -- key -- SW1 -- GND\nR7 = 100k\nU1.PA9 -- tx -- R7 -- GND\nR10 = 1k\nU1.PB4 -- dim -- R10 -- GND\n";
+const PINS: [&str; 15] = ["PA0", "PA4", "PA5", "PA6", "PA7", "PA9", "PA10", "PB0", "PB1", "PB4", "PB5", "PB6", "PB7", "PB8", "PC13"];
+
+fn pass(name: &str) {
+    let mut cosim = board(name, name, Some(8e6), CODE, &PINS);
+    cosim.run(100 * MS).unwrap();
+    assert_eq!((text(&mut cosim).as_str(), cosim.troubles().to_vec()), ("ready\n", vec![]), "{name}");
+
+    let blinks = edges(&cosim, "blink");
+    assert!(blinks.len() >= 8, "{name}: {blinks:?}");
+    assert!(blinks.windows(2).all(|pair| (pair[1].0 - pair[0].0 - 0.01).abs() < 5e-6), "{name}: {blinks:?}");
+    // A quarter of the time, by the timer alone.
+    let dims = edges(&cosim, "dim");
+    assert!(dims.len() >= 8, "{name}: {dims:?}");
+    for pair in dims.windows(2).skip(2) {
+        let wanted = if pair[0].1 { 2.5e-3 } else { 7.5e-3 };
+        assert!((pair[1].0 - pair[0].0 - wanted).abs() < 2e-6, "{name}: {dims:?}");
+    }
+    let bits = edges(&cosim, "tx");
+    let first = bits.iter().skip_while(|(_, high)| *high).map(|(at, _)| *at).next().unwrap();
+    let least = bits.windows(2).filter(|pair| pair[0].0 >= first).map(|pair| pair[1].0 - pair[0].0).fold(1.0, f64::min);
+    assert!((least - 1.0 / 115200.0).abs() < 1e-7, "{name}: {least}");
+
+    assert_eq!(edges(&cosim, "light"), [], "{name}");
+    cosim.contact("SW1", true);
+    cosim.run(105 * MS).unwrap();
+    cosim.contact("SW1", false);
+    cosim.run(110 * MS).unwrap();
+    let light = edges(&cosim, "light");
+    assert!(light.len() == 2 && (light[0].0 - 0.1).abs() < 5e-5 && (light[1].0 - 0.105).abs() < 5e-5, "{name}: {light:?}");
+
+    cosim.send("U1", b"x");
+    cosim.run(112 * MS).unwrap();
+    assert_eq!(text(&mut cosim), "x", "{name}");
+    cosim.send("U1", b"d");
+    cosim.run(115 * MS).unwrap();
+    assert_eq!(text(&mut cosim), "by DMA\n", "{name}");
+
+    // Nobody at 49, and 100 degrees in each of the three ways.
+    cosim.send("U1", b"t");
+    cosim.run(130 * MS).unwrap();
+    assert_eq!(text(&mut cosim), "013200323200\n", "{name}");
+    let passed = cosim.passed();
+    let of = |who: &str| passed.iter().find(|(name, _)| name == who).map(|(_, text)| text.as_str());
+    let read = "write 48: 00\nread 48: 32 00\nwrite 48: 00\nread 48: 32\nwrite 48: 00\nread 48: 32 00\n";
+    assert_eq!(of("U1"), Some(format!("write 49: no answer\n{read}").as_str()), "{name}");
+    assert_eq!(of("U2"), Some(read), "{name}");
+    let rises: Vec<f64> = edges(&cosim, "scl").iter().filter(|(at, high)| *high && *at > 0.115).map(|(at, _)| *at).collect();
+    assert!((rises[3] - rises[2] - 1e-5).abs() < 1.5e-6, "{name}: {:?}", &rises[..5]);
+
+    cosim.send("U1", b"s");
+    cosim.run(140 * MS).unwrap();
+    assert_eq!(text(&mut cosim), "125b125b\n", "{name}");
+    let passed = cosim.passed();
+    for who in ["U1", "U3"] {
+        let theirs = passed.iter().find(|(name, _)| name == who).map(|(_, text)| text.as_str());
+        assert_eq!(theirs, Some("10 5a -> 00 00\na0 00 00 -> 00 12 5b\na0 00 00 -> 00 12 5b\n"), "{name}, {who}");
+    }
+
+    cosim.send("U1", b"v");
+    cosim.run(150 * MS).unwrap();
+    let volts = text(&mut cosim);
+    let seen = |at| u32::from_str_radix(volts.get(at).unwrap_or(""), 16).unwrap_or(0);
+    assert!([0..4, 4..8].into_iter().all(|at| seen(at).abs_diff(1365) < 3), "{name}: {volts}");
+    assert_eq!(cosim.troubles(), [], "{name}");
+
+    cosim.reset();
+    cosim.run(170 * MS).unwrap();
+    assert_eq!(text(&mut cosim), "ready\n", "{name}");
+}
+
+/// A few at a time: each is a program of some size.
+#[test]
+fn each_chip_passes_the_program() {
+    if !has_renode() {
+        return;
+    }
+    let only = std::env::var("CW_STM32").unwrap_or_default();
+    let chips: Vec<&str> = CHIPS.into_iter().filter(|chip| only.is_empty() || only.split(',').any(|name| name == *chip)).collect();
+    for some in chips.chunks(4) {
+        std::thread::scope(|scope| some.iter().for_each(|chip| _ = scope.spawn(|| pass(chip))));
+    }
+}
+
+#[test]
+fn a_button_wakes_it() {
+    if !has_renode() {
+        return;
+    }
+    let code = "R1 = 1k\nD1 = led\nU1.PB1 -- light -- R1 -- D1.A\nD1.K -- GND\nSW1 = button\nU1.PB5 -- SW1 -- GND\n";
+    std::thread::scope(|scope| {
+        for (chip, program) in [("f030c8", "sleep-f0"), ("f103c8", "sleep-f1"), ("f401cc", "sleep-f4"), ("g031k8", "sleep-g0")] {
+            scope.spawn(move || {
+                let mut cosim = board(chip, program, None, code, &["PB1", "PB5"]);
+                cosim.run(10 * MS).unwrap();
+                assert_eq!(cosim.condition("U1"), Some(Condition::Asleep), "{chip}");
+                for (at, closed) in [(10, true), (20, false), (30, true), (40, false)] {
+                    cosim.run(at * MS).unwrap();
+                    cosim.contact("SW1", closed);
+                }
+                cosim.run(50 * MS).unwrap();
+                let light = edges(&cosim, "light");
+                assert!(light.len() == 2 && (light[0].0 - 0.01).abs() < 1e-4 && (light[1].0 - 0.03).abs() < 1e-4, "{chip}: {light:?}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_crash_is_told() {
+    if !has_renode() {
+        return;
+    }
+    for (chip, program) in [("f030c8", "crash-f0"), ("f103c8", "crash-f1")] {
+        let mut cosim = board(chip, program, None, "R1 = 1k\nU1.PB1 -- out -- R1 -- GND\n", &["PB1"]);
+        cosim.run(20 * MS).unwrap();
+        assert!(matches!(cosim.condition("U1"), Some(Condition::Stopped(why)) if why.contains("hard fault")), "{:?}", cosim.condition("U1"));
+        assert_eq!(cosim.troubles().len(), 1, "{:?}", cosim.troubles());
+    }
+}
+
+/// It waits for its crystal, and nothing says that there is one.
+#[test]
+fn a_missing_crystal_is_told() {
+    if !has_renode() {
+        return;
+    }
+    let mut cosim = board("f103c8", "f103c8", None, "R1 = 1k\nU1.PB1 -- out -- R1 -- GND\n", &["PB1"]);
+    cosim.run(20 * MS).unwrap();
+    assert!(matches!(cosim.condition("U1"), Some(Condition::Stopped(why)) if why.contains("crystal")), "{:?}", cosim.condition("U1"));
+}

@@ -65,7 +65,7 @@ pub fn build(recipe: &Recipe) -> Result<String, String> {
             command.env("PICO_TOOLCHAIN_PATH", folder);
         }
         // Its `CMakeLists.txt` calls it by its name.
-        if let Some(folder) = tools::place(tools::AVR).as_deref().and_then(Path::parent).filter(|_| is_avr) {
+        if let Some(folder) = tools::place(if is_avr { tools::AVR } else { tools::ARM }).as_deref().and_then(Path::parent) {
             let path = std::env::var_os("PATH").unwrap_or_default();
             if let Ok(path) = std::env::join_paths(std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&path))) {
                 command.env("PATH", path);
@@ -73,7 +73,15 @@ pub fn build(recipe: &Recipe) -> Result<String, String> {
         }
         command
     };
-    step(cmake().arg("-S").arg(&recipe.source).arg("-B").arg(&recipe.build))?;
+    let mut prepare = cmake();
+    prepare.arg("-S").arg(&recipe.source).arg("-B").arg(&recipe.build);
+    // A project of STM32CubeMX has its compiler in a file, which only its own
+    // presets name.
+    let file = recipe.source.join("cmake/gcc-arm-none-eabi.cmake");
+    if file.is_file() && !text.contains("gcc-arm-none-eabi.cmake") {
+        prepare.arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", file.display()));
+    }
+    step(&mut prepare)?;
     let jobs = std::thread::available_parallelism().map_or(2, |count| count.get().div_ceil(2));
     step(cmake().arg("--build").arg(&recipe.build).arg("--parallel").arg(jobs.to_string()))?;
     // Some keep the finished program beside the source.

@@ -9,6 +9,8 @@ pub enum Family {
     Rp2350,
     /// Microchip's 8-bit ones, of which `avr.rs` knows the single chips.
     Avr,
+    /// ST's chips with an Arm core, of which `stm32.rs` knows the single ones.
+    Stm32,
 }
 
 impl Family {
@@ -17,6 +19,7 @@ impl Family {
             Family::Rp2040 => "RP2040",
             Family::Rp2350 => "RP2350",
             Family::Avr => "AVR",
+            Family::Stm32 => "STM32",
         }
     }
 }
@@ -35,6 +38,8 @@ const FLASH: std::ops::Range<u32> = 0x1000_0000..0x2000_0000;
 /// The most flash that an AVR has. Its ELF files have what is not flash, such
 /// as the fuses, from 0x80_0000 on.
 const AVR_FLASH: std::ops::Range<u32> = 0..0x4_0000;
+/// The flash of an STM32.
+const STM32_FLASH: std::ops::Range<u32> = 0x0800_0000..0x0820_0000;
 /// The machines of ELF files.
 const ARM: u16 = 40;
 const AVR: u16 = 83;
@@ -103,7 +108,14 @@ fn elf(data: &[u8]) -> Result<Parts, String> {
         return Err("this ELF file is for a 64-bit machine".into());
     }
     let (flash, told) = match half(data, 18).ok_or(SHORT)? {
-        ARM => (FLASH, None),
+        ARM => {
+            let begins = |flash: &std::ops::Range<u32>| {
+                let table = word(data, 28).unwrap_or(0) as usize;
+                let places = (0..usize::from(half(data, 44).unwrap_or(0))).map(|index| table + index * usize::from(half(data, 42).unwrap_or(0)));
+                places.into_iter().any(|at| word(data, at) == Some(1) && word(data, at + 12).is_some_and(|address| flash.contains(&address)))
+            };
+            if begins(&STM32_FLASH) { (STM32_FLASH, Some(Family::Stm32)) } else { (FLASH, None) }
+        }
         AVR => (AVR_FLASH, Some(Family::Avr)),
         RISC_V => return Err("this program is for the chip's RISC-V cores; only the Arm ones are simulated".into()),
         _ => return Err("this ELF file is for neither an Arm chip nor an AVR".into()),
@@ -186,6 +198,10 @@ fn hex(data: &[u8]) -> Result<Parts, String> {
     // One that begins where an AVR has its flash is for that.
     if parts.iter().any(|part| part.0 == 0) && parts.iter().all(|part| AVR_FLASH.contains(&part.0)) {
         return Ok((parts, Some(Family::Avr)));
+    }
+    if parts.iter().any(|part| STM32_FLASH.contains(&part.0)) {
+        parts.retain(|part| STM32_FLASH.contains(&part.0));
+        return Ok((parts, Some(Family::Stm32)));
     }
     parts.retain(|part| FLASH.contains(&part.0));
     Ok((parts, None))

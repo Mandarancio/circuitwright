@@ -426,10 +426,20 @@ typedef struct __attribute__((packed)) {
     uint8_t count;
 } Order;
 
+// The same as one tells it: of a bit in trillionths of a second. Where the
+// pins are `avr.rs` knows.
+typedef struct __attribute__((packed)) {
+    uint32_t bit;
+    uint8_t flags, bits, unused[6];
+} Told;
+
+static Told told(Bus bus) { return (Told){(uint32_t)((Bits)bus.cycles * SECOND / hertz), bus.flags, bus.bits}; }
+
 typedef struct __attribute__((packed)) {
     uint64_t now;
-    Bits driven, high, up;
-    Bus uart[UARTS], spi[PARTS], twi[PARTS];
+    Bits driven, high, up, down;
+    // With room for what other chips have.
+    Told uart[8], spi[3], twi[3];
     uint32_t pc;
     // Of the processor, as simavr has them.
     uint8_t state, count, length;
@@ -491,12 +501,12 @@ int main(int arguments, char** argument) {
         look();
         Answer answer = {.now = now(), .driven = driven, .high = high, .up = up, .pc = avr->pc, .state = (uint8_t)avr->state,
             .count = (uint8_t)count, .length = (uint8_t)strlen(trouble)};
-        for (int n = 0; n < UARTS; n++) if (uarts[n]) answer.uart[n] = uart_bus(uarts[n]);
+        for (int n = 0; n < UARTS; n++) if (uarts[n]) answer.uart[n] = told(uart_bus(uarts[n]));
         for (int n = 0; n < PARTS; n++) {
-            if (spis[n]) answer.spi[n] = spi_bus(spis[n]);
+            if (spis[n]) answer.spi[n] = told(spi_bus(spis[n]));
             if (twis[n].of && avr_regbit_get(avr, twis[n].of->twen)) {
                 const uint32_t rate = avr->data[twis[n].of->r_twbr];
-                answer.twi[n] = (Bus){16 + (rate * 2 << (2 * (avr->data[twis[n].of->r_twsr] & 3))), 1, 8};
+                answer.twi[n] = told((Bus){16 + (rate * 2 << (2 * (avr->data[twis[n].of->r_twsr] & 3))), 1, 8});
             }
         }
         fwrite(&answer, sizeof answer, 1, out);

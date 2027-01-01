@@ -42,7 +42,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("sheet", "import", "another file: `import \"power.ecl\"`"),
     ("sheet", "net", "a net by its pins: `net out { R1.2 R2.1 }`"),
     ("sheet", "firmware", "the program of a chip, for the tests and to run live: `firmware U3 \"build/app.elf\"`"),
-    ("firmware", "clock", "how fast an AVR runs without a crystal: `firmware U3 \"app.elf\" clock 8MHz`"),
+    ("firmware", "clock", "how fast an AVR runs, or the crystal of an STM32 is, if none is drawn: `firmware U3 \"app.elf\" clock 8MHz`"),
     ("sheet", "behaviour", "how a chip answers on its bus, by a model: `behaviour U8 \"models/tmp.toml\"`"),
     ("sheet", "fpga", "the design of an FPGA, with its ports by net: `fpga U5 { port led = LED1 }`"),
     ("fpga", "source", "a file of the design: `source \"rtl/top.v\"`"),

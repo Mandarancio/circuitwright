@@ -1,0 +1,613 @@
+//! A chip whose emulator is a program of its own: simavr for the AVRs, Renode
+//! for STM32. A crash there stays there. It is asked to run until some time, and
+//! answers then or as soon as its pins or its buses have something new. Of the
+//! buses it tells only bytes and steps; what that is as levels is made here.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{Read, Write};
+use std::process::Child;
+
+use rp2350_emu::{I2cReply, SpiFrame, UartFrame};
+
+use crate::analog::Probe;
+use crate::engine::{Bits, Condition, Engine, Pins, SECOND, Time};
+use crate::serial::{Hearer, Sender};
+use crate::talk::Talk;
+use crate::wires::{I2c, Part, Spi};
+
+/// After as long without a word on SPI a transfer is over: 100 µs.
+const PAUSE: Time = 100_000_000;
+pub(crate) const UARTS: usize = 8;
+pub(crate) const PARTS: usize = 3;
+
+/// How a bus is set up, as the other side tells it. `bit` is how long one
+/// takes, in trillionths of a second, and none when it is off.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Bus {
+    bit: u32,
+    flags: u8,
+    bits: u8,
+    /// What is where: of a serial port what it sends on and what it hears, of
+    /// SPI MOSI, MISO and SCK, and of I2C SDA and SCL.
+    pins: [u8; 3],
+}
+
+impl Bus {
+    fn pin(self, n: usize) -> Bits {
+        1u128.checked_shl(self.pins[n].into()).unwrap_or(0)
+    }
+
+    fn hertz(self) -> u64 {
+        SECOND / u64::from(self.bit.max(1))
+    }
+
+    fn sends(self) -> bool {
+        self.bit > 0 && self.flags & 1 != 0
+    }
+
+    /// A word as its bits go over the wire, the first at the top, and back.
+    fn ordered(self, word: u32) -> u32 {
+        if self.flags & 8 != 0 { word.reverse_bits() >> (32 - u32::from(self.bits.clamp(1, 32))) } else { word }
+    }
+
+    fn hears(self) -> bool {
+        self.bit > 0 && self.flags & 2 != 0
+    }
+}
+
+/// Something that one side tells the other.
+#[derive(Debug, Clone, Copy)]
+struct Word {
+    what: u8,
+    unit: u8,
+    value: u16,
+    more: u32,
+}
+
+const BUSES: usize = UARTS + 2 * PARTS;
+const ANSWER: usize = 8 + 4 * 16 + BUSES * 12 + 4 + 3;
+
+/// What the chip has last told.
+#[derive(Debug, Clone, Copy, Default)]
+struct Told {
+    pins: Pins,
+    uart: [Bus; UARTS],
+    spi: [Bus; PARTS],
+    twi: [Bus; PARTS],
+    pc: u32,
+    state: u8,
+}
+
+/// States of a processor, by simavr's numbers.
+const SLEEPING: u8 = 3;
+/// It sleeps with its interrupts off.
+const DONE: u8 = 6;
+const CRASHED: u8 = 7;
+
+/// How one speaks to the other side, and what has to be known of it here.
+pub(crate) struct Link {
+    /// What runs there: `simavr`.
+    pub name: &'static str,
+    pub _process: Process,
+    pub orders: Box<dyn Write>,
+    pub answers: Box<dyn Read>,
+    /// Where the buses are, in the order of the answers, if the other side does
+    /// not say so.
+    pub fixed: Option<[[u8; 3]; BUSES]>,
+    /// The pin of each channel of the converter. Without any the other side
+    /// speaks of pins.
+    pub analog: Vec<Option<u8>>,
+}
+
+/// A chip that runs in a process of its own.
+pub(crate) struct Remote {
+    link: Link,
+    now: Time,
+    /// What it has come to, which is a little ahead of the wires, and what of
+    /// that the board sees already: its pins then, with the buses on them.
+    told: Told,
+    shown: Told,
+    pins: Pins,
+    since: Time,
+    inputs: (Bits, Bits),
+    wired: Bits,
+    ports: [(Sender, Hearer); UARTS],
+    i2c: [I2c; PARTS],
+    spi: [Spi; PARTS],
+    /// What goes over I2C and SPI, and what is on its way there.
+    talks: [Talk; 2 * PARTS],
+    parts: [Option<Part>; PARTS],
+    /// Whether the next byte on I2C is an address.
+    addresses: [bool; PARTS],
+    words: [u16; PARTS],
+    swapped: Time,
+    selects: Bits,
+    /// The others have come as far as this, and it can look at a wire.
+    waited: bool,
+    /// The channels that the converter takes, since when.
+    measures: Option<(Time, u16, Option<u8>)>,
+    probes: BTreeMap<u8, Probe>,
+    /// What the chip is to hear when it goes on.
+    news: Vec<Word>,
+    said: [Vec<u8>; UARTS],
+    /// What is typed to it, and when the next byte is through.
+    typed: VecDeque<u8>,
+    typed_at: Time,
+    trouble: String,
+}
+
+/// Something on a bus: as in `rp.rs`.
+#[derive(Clone, Copy)]
+enum At {
+    Sends(usize),
+    Hears(usize),
+    Typed(usize),
+    I2c(usize),
+    Spi(usize),
+    Adc,
+}
+
+impl Remote {
+    /// The first order is that which it takes before it starts.
+    pub fn new(link: Link) -> std::io::Result<Remote> {
+        let mut new = Remote {
+            link,
+            now: 0,
+            told: Told::default(),
+            shown: Told::default(),
+            pins: Pins::default(),
+            since: 0,
+            inputs: (0, 0),
+            wired: 0,
+            ports: Default::default(),
+            i2c: Default::default(),
+            spi: Default::default(),
+            talks: Default::default(),
+            parts: [None; PARTS],
+            addresses: [false; PARTS],
+            words: [0; PARTS],
+            swapped: 0,
+            selects: 0,
+            waited: false,
+            measures: None,
+            probes: BTreeMap::new(),
+            news: Vec::new(),
+            said: Default::default(),
+            typed: VecDeque::new(),
+            typed_at: 0,
+            trouble: String::new(),
+        };
+        new.ask(b's', 0)?;
+        new.shown = new.told;
+        new.pins = new.look();
+        Ok(new)
+    }
+
+    /// The level at each pin, as the chip reads it.
+    fn level(&self) -> Bits {
+        let (mask, level) = self.inputs;
+        mask & level | !mask & self.told.pins.up
+    }
+
+    fn ask(&mut self, what: u8, until: Time) -> std::io::Result<()> {
+        let mut order = vec![what];
+        order.extend(until.to_le_bytes());
+        order.extend(self.level().to_le_bytes());
+        let news = std::mem::take(&mut self.news);
+        order.push(news.len() as u8);
+        for word in news {
+            order.extend([word.what, word.unit]);
+            order.extend(word.value.to_le_bytes());
+            order.extend(word.more.to_le_bytes());
+        }
+        self.link.orders.write_all(&order)?;
+        let mut answer = [0u8; ANSWER];
+        self.link.answers.read_exact(&mut answer)?;
+        let mut rest = &answer[..];
+        self.now = Time::from_le_bytes(take(&mut rest));
+        let [driven, high, up, down] = std::array::from_fn(|_| Bits::from_le_bytes(take(&mut rest)));
+        let mut bus = |_| {
+            let [a, b, c, d, flags, bits, one, two, three, ..]: [u8; 12] = take(&mut rest);
+            Bus { bit: u32::from_le_bytes([a, b, c, d]), flags, bits, pins: [one, two, three] }
+        };
+        let mut buses: [Bus; BUSES] = std::array::from_fn(&mut bus);
+        if let Some(fixed) = &self.link.fixed {
+            buses.iter_mut().zip(fixed).for_each(|(bus, pins)| bus.pins = *pins);
+        }
+        let (uart, spi, twi) =
+            (std::array::from_fn(|n| buses[n]), std::array::from_fn(|n| buses[UARTS + n]), std::array::from_fn(|n| buses[UARTS + PARTS + n]));
+        let pc = u32::from_le_bytes(take(&mut rest));
+        let [state, count, length] = take(&mut rest);
+        self.told = Told { pins: Pins { driven, high, up, down }, uart, spi, twi, pc, state };
+        let mut words = vec![0; 8 * usize::from(count)];
+        self.link.answers.read_exact(&mut words)?;
+        let mut trouble = vec![0; usize::from(length)];
+        self.link.answers.read_exact(&mut trouble)?;
+        self.trouble = String::from_utf8_lossy(&trouble).trim().to_string();
+        for word in words.as_chunks::<8>().0 {
+            self.take(Word {
+                what: word[0],
+                unit: word[1],
+                value: u16::from_le_bytes([word[2], word[3]]),
+                more: u32::from_le_bytes([word[4], word[5], word[6], word[7]]),
+            });
+        }
+        Ok(())
+    }
+
+    fn uart(&self, n: usize) -> (UartFrame, Time) {
+        let bus = self.told.uart[n];
+        let even = (bus.flags & 4 != 0).then_some(bus.flags & 8 == 0);
+        let frame = UartFrame { data: bus.bits.min(8), even, stops: 1 + (bus.flags >> 4 & 1) };
+        (frame, bus.bit.into())
+    }
+
+    fn hears(&self, n: usize) -> bool {
+        self.told.uart[n].hears()
+    }
+
+    fn spi_frame(&self, n: usize) -> Option<SpiFrame> {
+        let bus = self.told.spi[n];
+        let is = |flag: u8| bus.flags & flag != 0;
+        (bus.bit > 0).then(|| SpiFrame { bits: bus.bits, rests_high: is(2), second_edge: is(4), hz: bus.hertz() })
+    }
+
+    /// Takes what the program has for its buses, from now on.
+    fn take(&mut self, word: Word) {
+        let n = usize::from(word.unit);
+        match word.what {
+            b'U' => {
+                let byte = word.value as u8;
+                self.said[n].push(byte);
+                if self.told.uart[n].pin(0) & self.wired != 0 {
+                    let (frame, bit) = self.uart(n);
+                    self.ports[n].0.send(byte, frame, bit, self.now);
+                }
+            }
+            b'X' => {
+                if let Some(frame) = self.spi_frame(n) {
+                    self.words[n] = word.value;
+                    self.spi[n].begin(self.told.spi[n].ordered(word.value.into()), frame, self.now);
+                }
+            }
+            b'T' => {
+                let part = match word.more as u8 {
+                    b'K' => return self.i2c[n].acknowledge(word.value != 0),
+                    b'S' => Part::Start,
+                    b'W' => Part::Send(word.value as u8),
+                    b'R' => Part::Read { acknowledge: word.value != 0 },
+                    b'P' => Part::Stop,
+                    // It is off, and lets go.
+                    _ => {
+                        (self.i2c[n], self.parts[n]) = (I2c::default(), None);
+                        self.talks[n].end();
+                        return;
+                    }
+                };
+                self.parts[n] = Some(part);
+                let hertz = self.told.twi[n].hertz();
+                self.i2c[n].part(part, hertz, self.now);
+            }
+            b'A' => self.measures = Some((self.now, word.value, (n == 1).then_some(word.more as u8))),
+            // Its program or its watchdog has reset it.
+            b'Z' => self.clear(),
+            _ => {}
+        }
+    }
+
+    fn clear(&mut self) {
+        (self.ports, self.i2c, self.spi) = Default::default();
+        self.parts = [None; PARTS];
+        self.measures = None;
+        self.waited = false;
+        self.news.clear();
+        self.talks.iter_mut().for_each(Talk::end);
+    }
+
+    /// The pins as they are seen from outside.
+    fn look(&self) -> Pins {
+        let mut pins = self.shown.pins;
+        for (n, bus) in self.shown.uart.iter().enumerate() {
+            if bus.sends() {
+                let of = bus.pin(0);
+                pins.driven |= of;
+                pins.high = if self.ports[n].0.low { pins.high & !of } else { pins.high | of };
+                pins.up &= !of;
+            }
+            if bus.hears() {
+                pins.driven &= !bus.pin(1);
+            }
+        }
+        for n in 0..PARTS {
+            if self.shown.spi[n].bit > 0 {
+                let [out, back, clock] = [0, 1, 2].map(|line| self.shown.spi[n].pin(line));
+                // Its program says by the direction of a pin whether it is
+                // used at all.
+                let level = if self.spi[n].is_busy() { self.spi[n].clock } else { self.shown.spi[n].flags & 2 != 0 };
+                for (of, high) in [(out, self.spi[n].out), (clock, level)] {
+                    pins.high = if high { pins.high | of & pins.driven } else { pins.high & !of };
+                }
+                pins.driven &= !back;
+            }
+            if self.shown.twi[n].bit > 0 {
+                let [data, clock] = [0, 1].map(|line| self.shown.twi[n].pin(line));
+                for (of, low) in [(data, self.i2c[n].data_low), (clock, self.i2c[n].clock_low)] {
+                    pins.driven = if low { pins.driven | of } else { pins.driven & !of };
+                    pins.high &= !of;
+                    pins.up &= if low { !of } else { Bits::MAX };
+                }
+            }
+        }
+        pins.high &= pins.driven;
+        pins
+    }
+
+    fn has_changed(&mut self, at: Time) -> bool {
+        let pins = self.look();
+        let changed = pins != self.pins;
+        if changed {
+            (self.pins, self.since) = (pins, at);
+        }
+        changed
+    }
+
+    /// The port that hears what is typed.
+    fn listener(&self) -> Option<usize> {
+        (0..UARTS).find(|n| self.hears(*n))
+    }
+
+    /// What happens next on the buses: when, whether it looks at a wire, and
+    /// where.
+    fn next(&self) -> Option<(Time, bool, At)> {
+        let of_port = |n: usize| {
+            let (sender, hearer) = &self.ports[n];
+            [sender.next().map(|at| (at, false, At::Sends(n))), hearer.next().map(|at| (at, true, At::Hears(n)))]
+        };
+        let of_bus = |n: usize| {
+            let i2c = self.i2c[n].next().map(|(at, looks)| (at, looks, At::I2c(n)));
+            [i2c, self.spi[n].next().map(|(at, looks)| (at, looks, At::Spi(n)))]
+        };
+        let typed = self.listener().filter(|_| !self.typed.is_empty()).map(|n| (self.typed_at, false, At::Typed(n)));
+        let measures = self.measures.map(|(at, ..)| (at, true, At::Adc));
+        (0..UARTS).flat_map(of_port).chain((0..PARTS).flat_map(of_bus)).flatten().chain(typed).chain(measures).min_by_key(|(at, ..)| *at)
+    }
+
+    /// When the chip hears of something next: until then it can go on alone.
+    fn news_at(&self) -> Option<Time> {
+        let heard = self.ports.iter().filter_map(|(_, hearer)| hearer.next());
+        let through = self.i2c.iter().filter_map(I2c::end).chain(self.spi.iter().filter_map(Spi::end));
+        let typed = (!self.typed.is_empty() && self.listener().is_some()).then_some(self.typed_at);
+        heard.chain(through).chain(typed).chain(self.measures.map(|(at, ..)| at)).min()
+    }
+
+    fn tell(&mut self, what: u8, n: usize, value: u16, more: u32) {
+        self.news.push(Word { what, unit: n as u8, value, more });
+    }
+
+    /// The program selects a device on SPI by a pin of its own: that which fell
+    /// last before the transfer. Once it is high again that is over.
+    fn select(&mut self) {
+        let (before, now) = (self.shown.pins, self.told.pins);
+        let fell = before.driven & before.high & now.driven & !now.high;
+        if now.high & self.selects != 0 {
+            self.talks[PARTS..].iter_mut().for_each(Talk::end);
+            self.selects = 0;
+        }
+        if fell != 0 && !self.talks[PARTS..].iter().any(Talk::goes_on) {
+            self.selects = fell;
+        }
+    }
+
+    /// Does what is due on the buses. Says whether the others are to hear of
+    /// it, or to come this far, before it goes on.
+    fn talk(&mut self, until: Time) -> bool {
+        loop {
+            let due = self.next().filter(|(at, ..)| *at <= self.now.min(until));
+            let Some((at, looks, what)) = due else {
+                // What the program did meanwhile comes after all that was due.
+                if self.next().is_none_or(|(at, ..)| at > self.now) {
+                    self.select();
+                    self.shown = self.told;
+                }
+                return self.has_changed(self.now);
+            };
+            if looks && !std::mem::replace(&mut self.waited, true) {
+                return true;
+            }
+            self.waited = false;
+            match what {
+                At::Sends(n) => self.ports[n].0.pass(at),
+                At::Hears(n) => {
+                    if let Some(byte) = self.ports[n].1.pass(at) {
+                        self.tell(b'u', n, byte.into(), 0);
+                    }
+                }
+                At::Typed(n) => {
+                    if let Some(byte) = self.typed.pop_front() {
+                        self.tell(b'u', n, byte.into(), 0);
+                        let (frame, bit) = self.uart(n);
+                        self.typed_at = at + bit * u64::from(frame.bits());
+                    }
+                }
+                At::I2c(n) => {
+                    let [data, clock] = [0, 1].map(|line| self.level() & self.told.twi[n].pin(line) != 0);
+                    if let Some(reply) = self.i2c[n].step(data, clock) {
+                        let (result, byte) = match reply {
+                            I2cReply::Taken => (0, 0),
+                            I2cReply::Byte(byte) => (0, byte),
+                            I2cReply::Nobody | I2cReply::Refused => (1, 0),
+                            I2cReply::Lost => (2, 0),
+                        };
+                        self.tell(b't', n, result, byte.into());
+                        self.note(n, reply);
+                    }
+                }
+                At::Spi(n) => {
+                    let input = self.level() & self.told.spi[n].pin(1) != 0;
+                    if let Some(word) = self.spi[n].step(input) {
+                        let bus = self.told.spi[n];
+                        let word = bus.ordered(word);
+                        self.tell(b'x', n, word as u16, 0);
+                        self.talks[PARTS + n].swap(self.words[n].into(), word, bus.bits.into());
+                        self.swapped = at;
+                    }
+                }
+                At::Adc => {
+                    if let Some((at, plus, minus)) = self.measures.take() {
+                        let volts = |channel: usize| {
+                            let of = self.link.analog.get(channel).copied();
+                            let bit = if self.link.analog.is_empty() { u8::try_from(channel).ok() } else { of.flatten() };
+                            bit.and_then(|bit| self.probes.get(&bit)).map_or(0.0, |probe| probe.at(at))
+                        };
+                        let (plus, minus) = (volts(plus.into()), minus.map_or(0.0, |channel| volts(channel.into())));
+                        // As a whole number with its sign.
+                        let millionths = |volts: f64| (volts * 1e6).clamp(-5e8, 5e8) as i32 as u32;
+                        self.tell(b'a', 1, 0, millionths(minus));
+                        self.tell(b'a', 0, 0, millionths(plus));
+                    }
+                }
+            }
+            if self.has_changed(at) {
+                return true;
+            }
+        }
+    }
+
+    /// Notes what has gone over I2C.
+    fn note(&mut self, n: usize, reply: I2cReply) {
+        let (talk, Some(part)) = (&mut self.talks[n], self.parts[n].take()) else { return };
+        let is_address = std::mem::replace(&mut self.addresses[n], part == Part::Start);
+        match (part, reply) {
+            (_, I2cReply::Lost) => {
+                talk.add("the data line stays low");
+                talk.end();
+            }
+            (Part::Send(byte), _) if is_address => {
+                talk.begin(byte >> 1, byte & 1 == 1);
+                if reply == I2cReply::Refused {
+                    talk.add("no answer");
+                }
+            }
+            (Part::Send(byte), _) => {
+                talk.byte(byte);
+                if reply == I2cReply::Refused {
+                    talk.add("refused");
+                }
+            }
+            (Part::Read { .. }, I2cReply::Byte(byte)) => talk.byte(byte),
+            (Part::Stop, _) => talk.end(),
+            _ => {}
+        }
+    }
+}
+
+/// The next bytes of an answer.
+fn take<const N: usize>(rest: &mut &[u8]) -> [u8; N] {
+    let (first, others) = rest.split_at(N);
+    *rest = others;
+    std::array::from_fn(|index| first[index])
+}
+
+/// A program of ours, which ends when this does.
+pub(crate) struct Process(pub Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // It may have ended by itself.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Engine for Remote {
+    fn now(&self) -> Time {
+        self.now
+    }
+
+    fn reached(&self) -> Time {
+        self.next().map_or(self.now, |(at, ..)| at.min(self.now))
+    }
+
+    fn since(&self) -> Time {
+        self.since
+    }
+
+    fn reset(&mut self) {
+        self.clear();
+        // What is wrong shows when it runs next.
+        let _ = self.ask(b'z', 0);
+        self.shown = self.told;
+        (self.pins, self.since) = (self.look(), self.now);
+    }
+
+    fn skip(&mut self, until: Time) {
+        let before = self.now;
+        let _ = self.ask(b's', until);
+        self.now = self.now.max(before).max(until);
+    }
+
+    fn run(&mut self, until: Time) -> Result<(), String> {
+        loop {
+            if self.talk(until) || self.now >= until {
+                return Ok(());
+            }
+            let to = self.news_at().map_or(until, |at| at.min(until)).max(self.now + 1);
+            self.ask(b'r', to).map_err(|error| format!("{} broke off: {error}", self.link.name))?;
+        }
+    }
+
+    fn pins(&self) -> Pins {
+        self.pins
+    }
+
+    fn set_inputs(&mut self, at: Time, mask_: Bits, level: Bits) {
+        self.inputs = (mask_, level);
+        for n in 0..UARTS {
+            // A wire that nothing holds is at rest.
+            let of = self.told.uart[n].pin(1) & mask_;
+            if of != 0 && self.hears(n) {
+                let (frame, bit) = self.uart(n);
+                self.ports[n].1.level(level & of != 0, at, frame, bit);
+            }
+        }
+    }
+
+    fn wire(&mut self, pins: Bits) {
+        self.wired = pins;
+    }
+
+    fn probe(&mut self, gpio: u8, probe: Probe, _: f64) {
+        self.probes.insert(gpio, probe);
+    }
+
+    fn passed(&mut self) -> String {
+        if self.now > self.swapped + PAUSE {
+            self.talks[PARTS..].iter_mut().for_each(Talk::end);
+        }
+        self.talks.iter_mut().map(Talk::take).collect()
+    }
+
+    fn said(&mut self) -> Vec<(u8, Vec<u8>)> {
+        let said = self.said.iter_mut().enumerate().filter(|(_, bytes)| !bytes.is_empty());
+        said.map(|(n, bytes)| (n as u8, std::mem::take(bytes))).collect()
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        if self.typed.is_empty() {
+            self.typed_at = self.typed_at.max(self.now);
+        }
+        self.typed.extend(bytes);
+    }
+
+    fn condition(&self) -> Condition {
+        match self.told.state {
+            SLEEPING | DONE => Condition::Asleep,
+            CRASHED => {
+                let why = if self.trouble.is_empty() { "the processor has stopped" } else { self.trouble.trim_start_matches("CORE: ") };
+                let at = if why.contains(", at ") || self.link.name != "simavr" { String::new() } else { format!(", at {:#06x}", self.told.pc) };
+                Condition::Stopped(format!("{why}{at}"))
+            }
+            _ => Condition::Running,
+        }
+    }
+}

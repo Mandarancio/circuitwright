@@ -47,7 +47,7 @@ U1.GND -- GND
     assert!(errors.is_empty(), "{errors:?}");
     let lowered = cw_doc::lower(&document).unwrap();
     let chip = Chip::of(chip).unwrap();
-    let mut sites = vec![Site { avr: Some(chip), ..Site::from("U1") }];
+    let mut sites = vec![Site { chip: Some(cw_cosim::Micro::Avr(chip)), ..Site::from("U1") }];
     let cache = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("avr");
     let board = Board::new(chip, &image(program), hertz, &cache).unwrap();
     let mut programs = vec![Program { reference: "U1".into(), runs: Runs::Avr(Box::new(board)) }];

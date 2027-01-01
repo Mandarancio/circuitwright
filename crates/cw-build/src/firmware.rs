@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use cw_cosim::design::Port;
-use cw_cosim::avr;
+use cw_cosim::{Micro, avr, stm32};
 use cw_cosim::{Circuit, Cosim, Design, Family, Image, Marked, Model, Program, Runs, SECOND, Site, TroubleKind, seconds, time};
 use cw_lang::Diagnostic;
 use cw_lang::ast::{ActionKind, Pull, Step};
@@ -49,25 +49,29 @@ fn model(lowered: &Lowered, netlist: &Netlist, behaviour: &cw_doc::Firmware) -> 
     Ok((model, ports))
 }
 
-/// The AVR that a part is, by its symbol or its value.
-pub(crate) fn avr(netlist: &Netlist, reference: &str) -> Option<avr::Chip> {
+/// The AVR or the STM32 that a part is, by its symbol or its value.
+pub(crate) fn micro(netlist: &Netlist, reference: &str) -> Option<Micro> {
     let symbol = netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == reference)?;
     let value = symbol.properties.iter().find(|property| property.name == "Value");
-    avr::Chip::of(&symbol.lib_id).or_else(|| avr::Chip::of(&value?.value))
+    Micro::of(&symbol.lib_id).or_else(|| Micro::of(&value?.value))
 }
 
-/// The clock of an AVR, in hertz, which its program cannot tell: as the code
-/// has it, or by the crystal on its pins.
-pub(crate) fn clock(lowered: &Lowered, netlist: &Netlist, reference: &str, chip: avr::Chip) -> Option<f64> {
+/// The clock of an AVR, in hertz, or that of the crystal of an STM32, which the
+/// program cannot tell: as the code has it, or by the crystal on its pins.
+pub(crate) fn clock(lowered: &Lowered, netlist: &Netlist, reference: &str, chip: Micro) -> Option<f64> {
     if let Some(stated) = lowered.firmware.iter().find(|program| program.reference == reference).and_then(|program| program.clock) {
         return Some(stated);
     }
-    if chip.is_arduino {
+    if matches!(chip, Micro::Avr(chip) if chip.is_arduino) {
         return Some(16e6);
     }
     let symbol = netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == reference)?;
     let drawn = lowered.library.iter().find(|known| known.lib_id == symbol.lib_id)?;
-    let input = drawn.pins.iter().find(|pin| pin.name.to_uppercase().split('/').any(|word| word == "XTAL1"))?;
+    let is_input = |name: &str| match chip {
+        Micro::Avr(_) => name.to_uppercase().split('/').any(|word| word == "XTAL1"),
+        Micro::Stm32(chip) => chip.pin(name).is_some_and(|(pin, _)| pin == chip.crystal()),
+    };
+    let input = drawn.pins.iter().find(|pin| is_input(&pin.name))?;
     let net = netlist.nets.iter().find(|net| net.pins.iter().any(|pin| pin.symbol == symbol.uuid && pin.number == input.number))?;
     net.pins.iter().filter(|pin| pin.symbol != symbol.uuid).find_map(|pin| {
         let part = netlist.symbols.iter().find(|part| part.uuid == pin.symbol)?;
@@ -86,7 +90,10 @@ pub(crate) fn clock(lowered: &Lowered, netlist: &Netlist, reference: &str, chip:
 fn clocks(lowered: &Lowered) -> Vec<Diagnostic> {
     let told = |program: &cw_doc::Firmware| {
         let reference = &program.reference;
-        let text = match avr(&lowered.netlist, reference) {
+        let text = match micro(&lowered.netlist, reference) {
+            // Without a crystal it has one of its own, and the program can
+            // tell which it takes.
+            Some(Micro::Stm32(_)) => return None,
             Some(chip) if clock(lowered, &lowered.netlist, reference, chip).is_none() => format!(
                 "nothing says how fast `{reference}` runs: as it is new, at 1 MHz. With other fuses say so, as `clock 8MHz` after the file, or put a crystal on its XTAL1"
             ),
@@ -154,35 +161,49 @@ fn analog(lowered: &Lowered, netlist: &Netlist) -> Option<Marked> {
     Some(Marked { netlist: netlist.clone(), models: lowered.models.clone(), nets: lowered.analog.clone(), loose })
 }
 
-/// An AVR with its program.
-fn avr_program(
+/// Whether a program is for this chip.
+pub(crate) fn fits(image: &Image, chip: Micro) -> bool {
+    match chip {
+        Micro::Avr(chip) => image.family == Family::Avr && image.device.as_ref().is_none_or(|device| chip.runs(device)),
+        Micro::Stm32(_) => image.family == Family::Stm32,
+    }
+}
+
+/// An AVR or an STM32 with its program.
+fn micro_program(
     lowered: &Lowered,
     netlist: &Netlist,
     program: &cw_doc::Firmware,
     image: &Image,
-    known: Option<avr::Chip>,
+    known: Option<Micro>,
 ) -> Result<Program, String> {
     let (file, reference) = (program.file.display(), &program.reference);
     let of = image.device.as_deref().unwrap_or(image.family.name());
-    let Some(chip) = known.or_else(|| avr::Chip::of(of)) else {
-        let all: Vec<&str> = avr::Chip::all().collect();
-        return Err(format!("{file} is for an {of}, and `{reference}` is none of the AVRs that run here: {}", all.join(", ")));
+    let Some(chip) = known.or_else(|| Micro::of(of)) else {
+        let (all, kind) = match image.family {
+            Family::Stm32 => (stm32::Chip::all().collect::<Vec<_>>(), "STM32 chips"),
+            _ => (avr::Chip::all().collect(), "AVRs"),
+        };
+        return Err(format!("{file} is for an {of}, and `{reference}` is none of the {kind} that run here: {}", all.join(", ")));
     };
-    if image.family != Family::Avr || image.device.as_ref().is_some_and(|device| !chip.runs(device)) {
-        return Err(format!("{file} is for an {of}, and `{reference}` is an {}", chip.name));
+    if !fits(image, chip) {
+        return Err(format!("{file} is for an {of}, and `{reference}` is an {}", chip.name()));
     }
-    let hertz = clock(lowered, netlist, reference, chip).unwrap_or(avr::AS_NEW);
-    let board = avr::Board::new(chip, image, hertz, &cache()?)?;
-    Ok(Program { reference: reference.clone(), runs: Runs::Avr(Box::new(board)) })
+    let hertz = clock(lowered, netlist, reference, chip);
+    let runs = match chip {
+        Micro::Avr(chip) => Runs::Avr(Box::new(avr::Board::new(chip, image, hertz.unwrap_or(avr::AS_NEW), &cache()?)?)),
+        Micro::Stm32(chip) => Runs::Stm32(Box::new(stm32::Board::new(chip, image, hertz, &cache()?)?)),
+    };
+    Ok(Program { reference: reference.clone(), runs })
 }
 
 /// Reads the programs of a design and puts them on its circuit.
 pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
     let program = |program: &cw_doc::Firmware| {
         let image = Image::read(&program.file)?;
-        let known = avr(netlist, &program.reference);
-        if image.family == Family::Avr || known.is_some() {
-            return avr_program(lowered, netlist, program, &image, known);
+        let known = micro(netlist, &program.reference);
+        if matches!(image.family, Family::Avr | Family::Stm32) || known.is_some() {
+            return micro_program(lowered, netlist, program, &image, known);
         }
         // A symbol of one's own may say nothing of the chip.
         let symbol = netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == program.reference);
@@ -197,11 +218,12 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
     };
     let mut programs = lowered.firmware.iter().map(program).collect::<Result<Vec<_>, String>>()?;
     let site = |program: &Program| {
-        let avr = match &program.runs {
-            Runs::Avr(board) => Some(board.chip),
+        let chip = match &program.runs {
+            Runs::Avr(board) => Some(Micro::Avr(board.chip)),
+            Runs::Stm32(board) => Some(Micro::Stm32(board.chip)),
             _ => None,
         };
-        Site { avr, ..program.reference.as_str().into() }
+        Site { chip, ..program.reference.as_str().into() }
     };
     let mut chips: Vec<Site> = programs.iter().map(site).collect();
     for fpga in designs(lowered) {
@@ -217,12 +239,12 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
         let design = Design::build(&sources, fpga.top.as_deref(), ports.clone(), &cache()?);
         let design = design.map_err(|why| format!("the design of {}: {why}", fpga.reference))?;
         programs.push(Program { reference: fpga.reference.clone(), runs: Runs::Design(design) });
-        chips.push(Site { reference: fpga.reference.clone(), ports: Some(ports), is_model: false, avr: None });
+        chips.push(Site { reference: fpga.reference.clone(), ports: Some(ports), is_model: false, chip: None });
     }
     for behaviour in &lowered.behaviours {
         let (model, ports) = model(lowered, netlist, behaviour)?;
         programs.push(Program { reference: behaviour.reference.clone(), runs: Runs::Model(Box::new(model)) });
-        chips.push(Site { reference: behaviour.reference.clone(), ports: Some(ports), is_model: true, avr: None });
+        chips.push(Site { reference: behaviour.reference.clone(), ports: Some(ports), is_model: true, chip: None });
     }
     let circuit = Circuit::new(netlist, &lowered.library, &chips)?;
     Ok(Boards { circuit, programs, analog: analog(lowered, netlist) })

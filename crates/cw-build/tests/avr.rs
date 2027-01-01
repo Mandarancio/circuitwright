@@ -93,7 +93,7 @@ fn a_test_runs_it() {
 fn a_chip_gets_a_program_to_start_from() {
     let (folder, mut design) = design("start", BOARD);
     let chips = program::chips(design.lowered.as_ref().unwrap());
-    assert!(chips.len() == 1 && matches!(chips[0].takes, Takes::Avr(_)) && chips[0].family() == "ATmega328", "{chips:?}");
+    assert!(chips.len() == 1 && matches!(chips[0].takes, Takes::Micro(_)) && chips[0].family() == "ATmega328", "{chips:?}");
     let added = program::add(design.lowered.as_ref().unwrap(), &chips[0], &folder, None).unwrap();
     assert_eq!(added.code, "firmware U1 \"firmware/build/app.elf\" clock 1MHz");
     let pins = &added.files.iter().find(|(file, _)| file.ends_with("pins.h")).unwrap().1;

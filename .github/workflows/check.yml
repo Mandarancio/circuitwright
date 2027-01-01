@@ -47,6 +47,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --install-recommends kicad ngspice libngspice0 poppler-utils verilator ghdl yosys nextpnr-ice40 avr-libc gcc-avr libelf-dev
       # Ubuntu's own is too old.
+      - name: Get Renode
+        run: |
+          mkdir ~/renode
+          curl -fL https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.linux-portable.tar.gz | tar -xz -C ~/renode --strip-components=1
       - name: Make simavr
         run: |
           git clone --branch v1.8 --depth 1 https://github.com/buserror/simavr ~/simavr

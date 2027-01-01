@@ -66,7 +66,7 @@ fn board() -> Option<Cosim> {
         ports.retain(|port| port.name != "sda");
     }
     let lowered = cw_doc::lower(&cw_lang::parse(BOARD).0).unwrap();
-    let site = Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false, avr: None };
+    let site = Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false, chip: None };
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
     let design = Design::build(&[source()], Some("top"), ports, &cache()).unwrap();
     Some(Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Design(design) }], None, true).unwrap())
@@ -173,7 +173,7 @@ fn a_design_and_firmware_talk() {
     let design = Design::build(&[source], Some("uart"), ports.clone(), &cache()).unwrap();
     let lowered = cw_doc::lower(&cw_lang::parse(code).0).unwrap();
     for chip in ["rp2040", "rp2350"] {
-        let sites = [Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false, avr: None }, "U2".into()];
+        let sites = [Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false, chip: None }, "U2".into()];
         let circuit = Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap();
         let path = format!("{}/tests/firmware/{chip}/echo.elf", env!("CARGO_MANIFEST_DIR"));
         let image = cw_cosim::Image::read(path.as_ref()).unwrap();
@@ -216,7 +216,7 @@ fn asked(chip: &str, program: &str, module: &str, ports: &[(&str, &str)], wires:
         design => design.unwrap(),
     };
     let lowered = cw_doc::lower(&cw_lang::parse(&code).0).unwrap();
-    let sites = [Site { reference: "U1".into(), ports: Some(ports), is_model: false, avr: None }, "U2".into()];
+    let sites = [Site { reference: "U1".into(), ports: Some(ports), is_model: false, chip: None }, "U2".into()];
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap();
     let path = format!("{}/tests/firmware/{chip}/{program}.elf", env!("CARGO_MANIFEST_DIR"));
     let image = cw_cosim::Image::read(path.as_ref()).unwrap();
@@ -300,7 +300,7 @@ fn alone(source: &str, top: &str, ports: Vec<Port>, loads: &str) -> Option<Cosim
     let (document, errors, _) = cw_lang::parse(&board);
     assert!(errors.is_empty(), "{errors:?}");
     let lowered = cw_doc::lower(&document).unwrap();
-    let site = Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false, avr: None };
+    let site = Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false, chip: None };
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateware").join(source);
     let design = Design::build(&[source], Some(top), ports, &cache()).unwrap_or_else(|error| panic!("{error}"));

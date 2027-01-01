@@ -37,13 +37,13 @@ pub struct Site {
     pub ports: Option<Vec<crate::design::Port>>,
     /// It is a model: its supply may have any of the usual names.
     pub is_model: bool,
-    /// It is this AVR, whose pins have names of their own.
-    pub avr: Option<crate::avr::Chip>,
+    /// It is one of a family with many, whose pins have names of their own.
+    pub chip: Option<Micro>,
 }
 
 impl From<&str> for Site {
     fn from(reference: &str) -> Site {
-        Site { reference: reference.into(), ports: None, is_model: false, avr: None }
+        Site { reference: reference.into(), ports: None, is_model: false, chip: None }
     }
 }
 
@@ -611,13 +611,49 @@ impl Circuit {
     }
 }
 
+/// A microcontroller of a family with many, each with its own pins.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Micro {
+    Avr(crate::avr::Chip),
+    Stm32(crate::stm32::Chip),
+}
+
+impl Micro {
+    /// The chip that a part is, by the name of its symbol or its value.
+    pub fn of(name: &str) -> Option<Micro> {
+        crate::avr::Chip::of(name).map(Micro::Avr).or_else(|| crate::stm32::Chip::of(name).map(Micro::Stm32))
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Micro::Avr(chip) => chip.name,
+            Micro::Stm32(chip) => chip.name(),
+        }
+    }
+
+    /// The number of a pin and what it is called, by its name in a symbol.
+    pub fn pin(&self, name: &str) -> Option<(u8, String)> {
+        match self {
+            Micro::Avr(chip) => chip.pin(name),
+            Micro::Stm32(chip) => chip.pin(name),
+        }
+    }
+
+    fn light(&self) -> Option<u8> {
+        match self {
+            Micro::Avr(chip) => chip.light(),
+            Micro::Stm32(_) => None,
+        }
+    }
+}
+
 fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut [Net]) -> Chip {
     let reference = site.reference.clone();
     let named = drawn.pins.iter().filter_map(|pin| Some((pin.name.as_str(), *pins.get(pin.number.as_str())?)));
     let named: Vec<(&str, usize)> = named.collect();
     let plain = |name: &str| name.replace("~{", "").replace('}', "").to_uppercase();
     let is_module = drawn.lib_id.to_lowercase().contains("pico");
-    let is_arduino = site.avr.is_some_and(|chip| chip.is_arduino);
+    let is_arduino = matches!(site.chip, Some(Micro::Avr(chip)) if chip.is_arduino);
     // The regulators of a module make the supplies themselves.
     for (_, net) in named.iter().filter(|(name, _)| (is_module || is_arduino) && *name == "3V3") {
         nets[*net].supply.get_or_insert(3.3);
@@ -631,13 +667,14 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
         let supplies = named.iter().filter(|(name, _)| is(&plain(name))).filter_map(|(_, net)| nets[*net].supply);
         supplies.into_iter().find(|volts| *volts > 0.0)
     };
-    let volts = match site.avr {
+    let volts = match site.chip {
         // The 3.3 volts on an Arduino are not the chip's.
-        Some(chip) if chip.is_arduino => Some(5.0),
-        Some(_) => supply(&|name| name == "VCC"),
+        Some(_) if is_arduino => Some(5.0),
+        Some(Micro::Stm32(_)) => supply(&|name| name.starts_with("VDD") && name != "VDDA"),
+        Some(Micro::Avr(_)) => supply(&|name| name == "VCC"),
         None => supply(&is_io).or_else(|| supply(&is_any).filter(|_| site.is_model)),
     };
-    let is_reference = |name: &str| ["ADC_VREF", "ADC_AVDD", "VREF", "AREF"].contains(&name);
+    let is_reference = |name: &str| ["ADC_VREF", "ADC_AVDD", "VREF", "VREF+", "VDDA", "AREF"].contains(&name);
     let full = supply(&is_reference);
     let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM"].iter().any(|known| plain(name).split('/').any(|word| word == *known)));
     let mut found: Vec<ChipPin> = Vec::new();
@@ -646,7 +683,7 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
         found.extend(on.map(|(index, port, net)| ChipPin { gpio: index as u8, net, name: format!("{reference}.{}", port.name) }));
     }
     for (name, net) in named.iter().filter(|_| site.ports.is_none()) {
-        if let Some(chip) = site.avr {
+        if let Some(chip) = site.chip {
             if let Some((gpio, name)) = chip.pin(name).filter(|(gpio, _)| found.iter().all(|pin| pin.gpio != *gpio)) {
                 found.push(ChipPin { gpio, net: *net, name: format!("{reference}.{name}") });
             }
@@ -656,7 +693,7 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
             found.push(ChipPin { gpio, net: *net, name: format!("{reference}.GPIO{gpio}") });
         }
     }
-    let light = (is_module && !drawn.lib_id.to_lowercase().contains("pico_w")).then_some(25).or(site.avr.and_then(|chip| chip.light()));
+    let light = (is_module && !drawn.lib_id.to_lowercase().contains("pico_w")).then_some(25).or(site.chip.and_then(|chip| chip.light()));
     // What a model does at its reset is not known.
     let reset = reset.map(|(_, net)| *net).filter(|_| !site.is_model);
     Chip { reference, pins: found, reset, volts: volts.unwrap_or(3.3), full: full.or(volts).unwrap_or(3.3), light }

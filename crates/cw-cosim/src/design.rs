@@ -320,6 +320,21 @@ impl Design {
     }
 }
 
+/// Puts a text of ours into a folder, once, named by what it says. Another of
+/// us may do the same at the same time.
+pub(crate) fn kept(cache: &Path, name: &str, ending: &str, text: &str) -> std::io::Result<PathBuf> {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    let file = cache.join(format!("{name}-{:016x}.{ending}", hasher.finish()));
+    if !file.is_file() {
+        let scratch = Scratch::new(cache).map_err(std::io::Error::other)?;
+        let first = scratch.0.join(name);
+        std::fs::write(&first, text)?;
+        std::fs::rename(first, &file)?;
+    }
+    Ok(file)
+}
+
 pub(crate) type Started = (Child, ChildStdin, BufReader<ChildStdout>);
 
 /// Starts a program that is spoken to over pipes.

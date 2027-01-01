@@ -208,7 +208,7 @@ fn a_model_measures_volts() {
     for (name, pin) in [("CS", "1"), ("CK", "2"), ("DO", "3"), ("IN", "4"), ("REF", "5")] {
         ports[number(name)] = Port { name: name.into(), pin: pin.into(), ..Port::default() };
     }
-    let site = Site { reference: "U2".into(), ports: Some(ports), is_model: true, avr: None };
+    let site = Site { reference: "U2".into(), ports: Some(ports), is_model: true, chip: None };
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
     worker_arguments(&["--exact", "worker", "--nocapture", "--test-threads=1"]);
     let marked = marked(&lowered, &["seen"], Loose { drives: vec!["in".into()], ..Loose::default() });

@@ -30,7 +30,7 @@ fn chips(lowered: &Lowered) -> Vec<Value> {
         json!({
             "part": chip.name,
             "family": chip.family(),
-            "takes": if matches!(chip.takes, program::Takes::Firmware(_) | program::Takes::Avr(_)) { "firmware" } else { "fpga" },
+            "takes": if matches!(chip.takes, program::Takes::Firmware(_) | program::Takes::Micro(_)) { "firmware" } else { "fpga" },
             "supported": chip.is_supported(),
             "programmed": chip.programmed,
         })

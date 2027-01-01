@@ -93,6 +93,15 @@ impl I2c {
         self.add(&[(0, Step::Done)]);
     }
 
+    /// The program decides only now whether the byte that is being read is
+    /// acknowledged.
+    pub fn acknowledge(&mut self, yes: bool) {
+        // After the last bit there is one step more on the data line.
+        if self.read && let Some((_, Step::Data(high))) = self.steps.iter_mut().rev().find(|(_, step)| matches!(step, Step::Data(_))) {
+            *high = !yes;
+        }
+    }
+
     /// When all that it has to do is done, if nobody holds the clock.
     pub fn end(&self) -> Option<Time> {
         (!self.steps.is_empty()).then(|| self.at + self.steps.iter().map(|(after, _)| after).sum::<Time>())
@@ -316,6 +325,18 @@ mod tests {
         assert_eq!(all, "100100001101001011".to_owned() + "0");
         assert_eq!(replies, [I2cReply::Taken, I2cReply::Taken, I2cReply::Refused, I2cReply::Taken]);
         assert!(!i2c.data_low && !i2c.clock_low);
+    }
+
+    #[test]
+    fn an_acknowledge_is_decided_late() {
+        for (first, late) in [(true, false), (false, true)] {
+            let mut i2c = I2c::default();
+            i2c.part(Part::Read { acknowledge: first }, 100_000, 0);
+            (0..20).for_each(|_| assert_eq!(i2c.step(true, true), None));
+            i2c.acknowledge(late);
+            let (seen, reply) = play(&mut i2c, |_| true);
+            assert_eq!((reply, bits(&seen).ends_with('1')), (I2cReply::Byte(0xff), !late));
+        }
     }
 
     #[test]

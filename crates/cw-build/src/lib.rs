@@ -31,6 +31,7 @@ pub mod rules;
 pub mod settings;
 pub mod shape;
 pub mod sim;
+mod stm32;
 pub mod timing;
 pub mod toolchain;
 pub mod trial;

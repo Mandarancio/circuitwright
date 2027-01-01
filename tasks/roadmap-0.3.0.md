@@ -60,8 +60,10 @@ come first in a release.
 
 ## R23: STM32
 
-- [ ] Renode as a process of its own, by its socket
-- [ ] The same fixed programs
+- [x] Renode as a process of its own, by a socket of ours: its processor, with our own parts at the pins, for its timers, clocks and buses are not exact enough
+- [x] The same fixed programs, built with ST's own drivers, by asking, by interrupts and by DMA: the F0, F1, F4 and G0 chips
+- [x] A crystal or `clock` for the clock, a program to start from, projects of STM32CubeMX, and a guide for the Arm compiler and Renode
+- [ ] Later: USB, CAN and the RTC, and the L0, L4, G4 and H7 chips
 
 ## R24: the 3D view
 

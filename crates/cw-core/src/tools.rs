@@ -45,9 +45,10 @@ pub const ARM: &str = "arm";
 pub const PICO_SDK: &str = "pico-sdk";
 pub const AVR: &str = "avr";
 pub const SIMAVR: &str = "simavr";
+pub const RENODE: &str = "renode";
 pub const OLLAMA: &str = "ollama";
 
-pub const TOOLS: [Tool; 16] = [
+pub const TOOLS: [Tool; 17] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -122,7 +123,7 @@ pub const TOOLS: [Tool; 16] = [
             ("brew", "--cask gcc-arm-embedded"),
             ("winget", "Arm.GnuArmEmbeddedToolchain"),
         ],
-        ..program(ARM, "Arm GNU toolchain", "Compiles firmware for the RP2040 and the RP2350", "arm-none-eabi-gcc")
+        ..program(ARM, "Arm GNU toolchain", "Compiles firmware for the RP2040, the RP2350 and STM32 chips", "arm-none-eabi-gcc")
     },
     Tool {
         is_folder: true,
@@ -149,6 +150,12 @@ pub const TOOLS: [Tool; 16] = [
         ..program(SIMAVR, "simavr", "Runs the programs of ATmega chips", "simavr/sim/sim_avr.h")
     },
     Tool {
+        least: Some((1, 17)),
+        site: "https://github.com/renode/renode/releases/latest",
+        packages: &[],
+        ..program(RENODE, "Renode", "Runs the programs of STM32 chips", "renode")
+    },
+    Tool {
         site: "https://ollama.com/download",
         packages: &[("pacman", "ollama"), ("dnf", "ollama"), ("brew", "ollama"), ("winget", "Ollama.Ollama")],
         ..program(OLLAMA, "Ollama", "Runs language models on this computer, for the assistant", "ollama")
@@ -168,7 +175,7 @@ pub struct Goal {
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 9] = [
+pub const GOALS: [Goal; 10] = [
     Goal {
         id: "simulation",
         name: "Simulation",
@@ -198,6 +205,14 @@ pub const GOALS: [Goal; 9] = [
         name: "AVR firmware",
         about: "Programs for the ATmega chips and the Arduino Uno",
         tools: &[CMAKE, AVR, MAKE, COMPILER, SIMAVR],
+        either: &[],
+        then: "The Live view and the tests run the program that a firmware line names.",
+    },
+    Goal {
+        id: "stm32",
+        name: "STM32 firmware",
+        about: "Programs for ST's F0, F1, F4 and G0 chips",
+        tools: &[CMAKE, ARM, RENODE],
         either: &[],
         then: "The Live view and the tests run the program that a firmware line names.",
     },
@@ -292,6 +307,8 @@ fn on_path(name: &str) -> Option<PathBuf> {
     let mut folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
     folders.extend(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"].map(PathBuf::from));
     folders.extend(home().map(|home| home.join(".local/bin")));
+    // As its guide unpacks it.
+    folders.extend(home().map(|home| home.join("renode")).filter(|_| name == "renode"));
     folders.push("/Applications/KiCad/KiCad.app/Contents/MacOS".into());
     folders.push("C:\\Program Files\\KiCad\\10.0\\bin".into());
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
@@ -523,6 +540,29 @@ const SDK_VERSION: &str = "2.3.1";
 const SIMAVR_SITE: &str = "https://github.com/buserror/simavr";
 const SIMAVR_VERSION: &str = "v1.8";
 
+/// Renode as it comes ready for Linux, with all that it needs. Only some
+/// systems have a package, and none of their own. For the others its page has
+/// an installer.
+fn renode_file() -> Option<String> {
+    let kind = match std::env::consts::ARCH {
+        "x86_64" => "",
+        "aarch64" => "-arm64",
+        _ => return None,
+    };
+    let file = format!("https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.linux{kind}-portable.tar.gz");
+    cfg!(target_os = "linux").then_some(file)
+}
+
+/// Fetches and unpacks that into a new folder.
+fn renode_steps(file: &str, folder: &Path) -> [Vec<String>; 2] {
+    let (archive, folder) = (folder.join("renode.tar.gz").display().to_string(), folder.display().to_string());
+    let step = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+    [
+        step(&["curl", "-fL", "--create-dirs", "-o", &archive, file]),
+        step(&["tar", "-xzf", &archive, "-C", &folder, "--strip-components=1"]),
+    ]
+}
+
 fn packages(tool: &Tool, manager: Option<Manager>) -> Option<&'static str> {
     Some(tool.packages.iter().find(|(known, _)| Some(*known) == manager.map(|manager| manager.name))?.1)
 }
@@ -533,6 +573,9 @@ fn command_with(tool: &Tool, manager: Option<Manager>) -> Option<String> {
     }
     if tool.id == SIMAVR {
         return Some(format!("git clone --branch {SIMAVR_VERSION} {SIMAVR_SITE} ~/simavr && make -C ~/simavr/simavr RELEASE=1"));
+    }
+    if tool.id == RENODE {
+        return Some(format!("mkdir ~/renode && curl -fL {} | tar -xz -C ~/renode --strip-components=1", renode_file()?));
     }
     Some(format!("{} {}", manager?.typed, packages(tool, manager)?))
 }
@@ -558,7 +601,16 @@ pub fn plan(ids: &[&str]) -> Plan {
         })
     };
     let sources = (source(PICO_SDK, "pico-sdk"), source(SIMAVR, "simavr"));
-    plan_with(ids, manager(), on_path("pkexec").is_some(), on_path("git").is_some(), sources)
+    let mut plan = plan_with(ids, manager(), on_path("pkexec").is_some(), on_path("git").is_some(), sources);
+    if ids.contains(&RENODE) {
+        let free = home().map(|home| home.join("renode")).filter(|folder| !folder.exists());
+        let can = ["curl", "tar"].iter().all(|name| on_path(name).is_some());
+        match (renode_file().filter(|_| can), free) {
+            (Some(file), Some(folder)) => plan.steps.extend(renode_steps(&file, &folder)),
+            _ => plan.by_hand.push(RENODE),
+        }
+    }
+    plan
 }
 
 /// For what is fetched as its source: where it is, and a folder that it may go
@@ -574,7 +626,7 @@ fn plan_with(ids: &[&str], manager: Option<Manager>, can_ask: bool, has_git: boo
         match packages(tool, manager) {
             Some(names) => words.extend(names.split(' ')),
             // That is told below.
-            None if tool.id == SIMAVR => {}
+            None if [SIMAVR, RENODE].contains(&tool.id) => {}
             None => plan.by_hand.push(tool.id),
         }
     }
@@ -648,6 +700,7 @@ pub fn goal_of(message: &str) -> Option<&'static str> {
     // The first that fits: what needs more goes first.
     let words = [
         ("the timing of an FPGA", "timing"),
+        ("Renode", "stm32"),
         ("AVR", "avr"),
         ("avr-gcc", "avr"),
         ("GHDL", "vhdl"),
@@ -711,6 +764,16 @@ mod tests {
         let there = (None, Some((Some("/home/a/simavr".into()), None)));
         assert_eq!(plan_with(&[SIMAVR], None, true, true, there).lines(), ["make -C /home/a/simavr/simavr RELEASE=1"]);
         assert_eq!(plan_with(&[SIMAVR], None, true, true, (None, Some((None, None)))).by_hand, [SIMAVR]);
+    }
+
+    #[test]
+    fn renode_is_unpacked_into_a_folder_of_its_own() {
+        let steps = renode_steps("https://a/b.tar.gz", Path::new("/home/a/renode"));
+        assert_eq!(Plan { steps: steps.into(), by_hand: vec![] }.lines(), [
+            "curl -fL --create-dirs -o /home/a/renode/renode.tar.gz https://a/b.tar.gz",
+            "tar -xzf /home/a/renode/renode.tar.gz -C /home/a/renode --strip-components=1",
+        ]);
+        assert_eq!(goal_of("Renode, which runs the programs of STM32 chips, is not found: see Settings, Tools"), Some("stm32"));
     }
 
     #[test]

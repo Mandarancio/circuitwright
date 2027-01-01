@@ -55,6 +55,7 @@ What they are for:
 | CMake, the [Arm GNU toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) and the [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2 | building firmware; running it needs none |
 | [avr-gcc with avr-libc](https://www.nongnu.org/avr-libc/) | building firmware for the ATmega chips |
 | [simavr](https://github.com/buserror/simavr) 1.8 and a C++ compiler | running that firmware on the circuit |
+| [Renode](https://renode.io) 1.17 | running the firmware of STM32 chips on the circuit |
 
 On Ubuntu:
 
@@ -102,6 +103,20 @@ make -C ~/simavr/simavr RELEASE=1
 
 Anywhere else, set `SIMAVR_PATH` to it, or name it in **Settings > Tools**.
 
+### For STM32
+
+The Arm compiler builds programs for an STM32, and [Renode](https://renode.io) 1.17 or later runs them on the circuit. Its portable build for
+Linux has all that it needs, in a folder of 200 MB:
+
+```sh
+sudo apt install cmake gcc-arm-none-eabi libnewlib-arm-none-eabi
+sudo pacman -S cmake arm-none-eabi-gcc arm-none-eabi-newlib
+mkdir ~/renode
+curl -fL https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.linux-portable.tar.gz | tar -xz -C ~/renode --strip-components=1
+```
+
+For macOS and Windows [its page](https://github.com/renode/renode/releases/latest) has installers. Anywhere else, name it in **Settings > Tools**.
+
 ### For FPGA designs
 
 Verilator 5 with make and a C++ compiler runs them:
@@ -135,7 +150,7 @@ Start KiCad once, so that it sets up its list of libraries.
 |---|---|
 | `~/.config/circuitwright/` | settings, your layout of the window, latest projects, your own stackups |
 | `~/.local/share/circuitwright/library/` | parts that you import for all projects |
-| `~/.cache/circuitwright/` | FPGA designs that were compiled to run, and what calls simavr; you can delete it |
+| `~/.cache/circuitwright/` | FPGA designs that were compiled to run, and what calls simavr and Renode; you can delete it |
 | `.elec/` in a project | the layout of its window and its routed tracks; you can delete it |
 
 Next: [your first board](getting-started.md).

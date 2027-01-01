@@ -42,13 +42,47 @@ calls it once, at the first run.
 - The USB of an ATmega32U4 is not there: its console is the serial port. An ATtiny, an ATmega328PB and the newer AVRs, such as the
   ATmega4809, do not run.
 
+### On an STM32
+
+The programs of many of ST's chips with an Arm core run too, with their interrupts and DMA. An ELF or HEX file of STM32CubeMX and
+CubeIDE, of PlatformIO or of your own compiler will do:
+
+- **F0**: STM32F030, F031, F042, F051, F070, F071, F072 and F091
+- **F1**: STM32F103
+- **F4**: STM32F401, F405, F407, F411, F415, F417 and F446
+- **G0**: STM32G030, G031, G041, G050, G051, G061, G070, G071, G081, G0B0, G0B1 and G0C1
+
+The chip is known by its whole name, as in KiCad's symbols or as the value: `STM32F103C8T6`, whose last letters tell its flash.
+
+```ecl
+firmware U1 "firmware/build/app.elf"
+```
+
+If the program starts an external clock, put the crystal with its frequency as value on `OSC_IN`, or say `clock 8MHz` after the file.
+Without either the chip stops there, and the message says why.
+
+It needs [Renode](installation.md#for-stm32), an emulator of whole boards, which runs as a program of its own. It takes two or three seconds to
+start. From it are the processor and its interrupts; the parts at the pins are ours.
+
+- The clock is the one that the program sets up. Serial ports, I2C and SPI are real levels on the nets, with the speeds of their registers.
+  The chip is the one that asks.
+- The ADC reads the nets against `VDDA` or `VREF+`. It knows the chip's own temperature, of 25 °C, and its own reference.
+- The timers count, interrupt, make PWM and measure what comes in at their pins. DMA serves the serial ports, I2C, SPI and the ADC.
+- A program that writes or goes to where nothing is stops, and the message says where.
+- **Not there:** USB, CAN, the RTC, the DAC, a low-power serial port, and a start from a bootloader, where the program begins elsewhere in the
+  flash. A part that is not there reads as 0, and a program that waits for it waits forever.
+- How long an instruction takes is an average. Count on the timers for exact times, as on the chip.
+
+A project of STM32CubeMX for CMake is built by **Build** as it is: put it beside the code, and name the ELF file, which has the
+name of the project, in its folder `build`: `firmware U1 "blinky/build/blinky.elf"`.
+
 ## A project with a program
 
 A project is electronics only until its code has such a line, or [the design of an FPGA](#fpgas); the bar at the
-bottom says which it is. When a chip that takes a program is found, an RP2040, an RP2350, a Raspberry Pi Pico, an ATmega or an Arduino Uno, the **Live** view
+bottom says which it is. When a chip that takes a program is found, an RP2040, an RP2350, a Raspberry Pi Pico, an ATmega, an Arduino Uno or an STM32, the **Live** view
 offers to convert the project:
 
-- **Add firmware** adds the line and a folder `firmware` for the Pico SDK or avr-gcc, with a program to start from and `pins.h`, which has the
+- **Add firmware** adds the line and a folder `firmware` for the Pico SDK, avr-gcc or the Arm compiler, with a program to start from and `pins.h`, which has the
   pins by the names of their nets. It writes over nothing. `pins.h` is written once: change it when you move a net.
 - **Use a file…** takes a program that you have.
 - **Programs**, **Remove its program** makes it electronics only again. The files stay; tests that need the program fail.
