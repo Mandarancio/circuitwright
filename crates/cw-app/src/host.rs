@@ -93,12 +93,19 @@ impl Host {
         }
         if let Some((setup, settings)) = &mut self.setup {
             let before = settings.clone();
-            let stays = setup.ui(ctx, settings);
+            let mut stays = setup.ui(ctx, settings);
             let file = self.config.join("settings.toml");
             if *settings != before
                 && let (Err(error), Some(welcome)) = (settings.save_to(&file), &mut self.welcome)
             {
                 welcome.error = Some(format!("The settings are not saved: {error}"));
+            }
+            // The model belongs to the Assistant view, which a project has.
+            if std::mem::take(&mut setup.wants_model) {
+                stays = false;
+                if let Some(welcome) = &mut self.welcome {
+                    welcome.error = Some("Open or create a project: its Assistant view has the choice of the model".into());
+                }
             }
             if !stays {
                 self.setup = None;

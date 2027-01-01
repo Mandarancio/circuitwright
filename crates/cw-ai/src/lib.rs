@@ -10,4 +10,4 @@ pub mod diff;
 pub mod prompt;
 mod provider;
 
-pub use provider::{Finish, Heard, Kind, Message, Provider, Role, base64, chat, models};
+pub use provider::{Finish, Heard, Kind, Message, Provider, Role, base64, chat, models, pull};

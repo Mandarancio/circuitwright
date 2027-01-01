@@ -279,7 +279,13 @@ impl Desk {
         if let Some(mut setup) = self.setup.take()
             && setup.ui(ctx, &mut self.settings)
         {
-            self.setup = Some(setup);
+            if setup.wants_model {
+                self.assistant.setup = true;
+                self.assistant.list_models();
+                self.layout.reveal(View::Assistant);
+            } else {
+                self.setup = Some(setup);
+            }
         }
         if let Some(mut preferences) = self.preferences.take()
             && preferences.ui(ctx, &mut self.settings, &mut self.keys, &mut self.workbench, &mut commands)

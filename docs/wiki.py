@@ -20,6 +20,8 @@ PAGES = {
     "Begin": [
         ("installation.md", "Installation", "the AppImage, from source, and the programs it works with"),
         ("getting-started.md", "Your first board", "from the first line to the Gerbers"),
+        ("tutorial-firmware.md", "Tutorial: firmware", "a button and a lamp on a Raspberry Pi Pico, tested"),
+        ("tutorial-fpga.md", "Tutorial: an FPGA design", "the same by an iCE40 and a little Verilog"),
         ("examples.md", "Examples", "seven projects to open and take apart"),
         ("features.md", "Features", "all it does, in short"),
     ],

@@ -318,6 +318,31 @@ pub fn models(provider: &Provider) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// Has Ollama fetch a model, which is some gigabytes. `tell` hears what it
+/// does and which part of the file it has, 0 to 1. Returns whether it is
+/// there; not so when `stop` ended it, and the next time goes on from there.
+pub fn pull(provider: &Provider, model: &str, stop: &AtomicBool, tell: &mut dyn FnMut(&str, Option<f64>)) -> Result<bool, String> {
+    let request = agent().post(provider.at("api/pull"));
+    let body = checked(provider, request.send_json(json!({ "model": model, "stream": true })))?;
+    for line in BufReader::new(body.into_reader()).lines() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let line = line.map_err(|error| format!("The download broke off: {error}"))?;
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        if let Some(error) = complaint(&value) {
+            return Err(error);
+        }
+        let status = value["status"].as_str().unwrap_or_default();
+        if status == "success" {
+            return Ok(true);
+        }
+        let whole = value["total"].as_f64().filter(|total| *total > 0.0);
+        tell(status, whole.map(|total| value["completed"].as_f64().unwrap_or(0.0) / total));
+    }
+    Err("The download broke off".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

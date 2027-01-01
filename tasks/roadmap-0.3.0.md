@@ -41,15 +41,15 @@ come first in a release.
 - [x] Guides for simulation, KiCad, firmware, FPGA designs and data sheets
 - [x] Firmware is built from the Live view and by `program build`
 - [x] `tools` on the command line and for assistants
-- [ ] A guide to the assistant's model, like the others
-- [ ] The guides as a full wizard: they install after one confirmation, set the paths, then check each tool
-- [ ] The wizard fetches the Pico SDK, for which no package manager has an entry
-- [ ] It ends with a real trial: build and run the lamp's firmware, and a small FPGA design
-- [ ] It is offered on the first start, and wherever a missing tool stops something. The Live view does so already
+- [x] A guide to the assistant's model, like the others
+- [x] The guides as a full wizard: they install after one confirmation, set the paths, then check each tool
+- [x] The wizard fetches the Pico SDK, for which no package manager has an entry
+- [x] It ends with a real trial: build and run the lamp's firmware, and a small FPGA design
+- [x] It is offered on the first start, and wherever a missing tool stops something. The Live view does so already
 - [ ] The language servers of R27 in it
-- [ ] The steps for Verilator, the Arm toolchain and the Pico SDK on the installation page, which only lists them now
-- [ ] Tutorial: firmware on the board, from an empty project to a passing test (also the guide that the release of 0.2.0 asks for)
-- [ ] Tutorial: an FPGA design on the board
+- [x] The steps for Verilator, the Arm toolchain and the Pico SDK on the installation page, which only lists them now
+- [x] Tutorial: firmware on the board, from an empty project to a passing test (also the guide that the release of 0.2.0 asks for)
+- [x] Tutorial: an FPGA design on the board
 
 ## R22: AVR
 

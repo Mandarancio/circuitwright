@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Color32, FontId, Id, Key, KeyboardShortcut, Margin, Modifiers, RichText, Ui, vec2,
 };
 use cw_ai::Kind;
+use cw_core::tools;
 use cw_ai::answer::thoughts;
 use cw_ai::answer::{Piece, pieces};
 use cw_ai::diff::{Hunk, Line, count};
@@ -25,6 +26,9 @@ const STARTERS: [&str; 3] = [
 ];
 /// The sizes of a context to choose from, in tokens.
 const CONTEXTS: [usize; 6] = [8_192, 16_384, 32_768, 65_536, 131_072, 262_144];
+/// Models to begin with: the name at Ollama, the gigabytes to fetch, and the
+/// memory that it wants.
+const MODELS: [(&str, &str, &str); 3] = [("qwen3:4b", "2.5", "6"), ("qwen3:8b", "5.2", "10"), ("gpt-oss:20b", "14", "18")];
 /// The most lines of a diff shown at first.
 const DIFF_LINES: usize = 60;
 
@@ -61,7 +65,7 @@ pub fn show(
     let frame = egui::Frame::NONE.inner_margin(Margin::symmetric(10, 8));
     frame.show(ui, |ui| {
         if assistant.setup {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| setup(ui, assistant));
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| setup(ui, assistant, workbench));
             return;
         }
         let id = ui.id();
@@ -90,7 +94,7 @@ pub fn show(
 
 // ----- the settings ---------------------------------------------------------
 
-fn setup(ui: &mut Ui, assistant: &mut Assistant) {
+fn setup(ui: &mut Ui, assistant: &mut Assistant, workbench: &mut Workbench) {
     ui.heading("The model to talk to");
     ui.add_space(2.0);
     ui.label(
@@ -161,13 +165,11 @@ fn setup(ui: &mut Ui, assistant: &mut Assistant) {
         ui.end_row();
     });
 
+    let mut looks_again = false;
     match &assistant.models {
         Some(Ok(models)) if models.is_empty() => {
             ui.add_space(4.0);
             ui.colored_label(theme::WARN, "The server is there, but has no models yet.");
-            if assistant.provider.kind == Kind::Ollama {
-                ui.weak("Get one with: ollama pull <name>");
-            }
         }
         Some(Ok(models)) => {
             ui.add_space(4.0);
@@ -182,10 +184,35 @@ fn setup(ui: &mut Ui, assistant: &mut Assistant) {
             ui.add_space(4.0);
             ui.colored_label(theme::BAD, error);
             if assistant.provider.kind == Kind::Ollama && assistant.provider.is_local() {
-                ui.weak("Is Ollama installed and running? See ollama.com");
+                ui.horizontal(|ui| {
+                    if tools::place(tools::OLLAMA).is_none() {
+                        ui.weak("Ollama is not found here.");
+                        if ui.button("Set it up…").clicked() {
+                            workbench.wants_setup = Some("assistant");
+                        }
+                    } else {
+                        ui.weak("Ollama is there, but does not run.");
+                        let start = ui.button("Start it").on_hover_text("Runs `ollama serve` until you log out");
+                        if start.clicked() {
+                            let mut serve = tools::command(tools::OLLAMA);
+                            let quiet = || std::process::Stdio::null();
+                            match serve.arg("serve").stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn() {
+                                Ok(_) => looks_again = true,
+                                Err(why) => assistant.error = Some(format!("Ollama does not start: {why}")),
+                            }
+                        }
+                    }
+                });
             }
         }
         None => {}
+    }
+    if looks_again {
+        // The listing waits for it.
+        assistant.list_models_soon();
+    }
+    if assistant.provider.kind == Kind::Ollama && assistant.provider.is_local() && matches!(assistant.models, Some(Ok(_))) {
+        fetch(ui, assistant);
     }
 
     ui.add_space(8.0);
@@ -202,9 +229,62 @@ fn setup(ui: &mut Ui, assistant: &mut Assistant) {
         assistant.setup = false;
         assistant.focus = true;
     }
+    if assistant.trying() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.weak("Asking it something small. The first answer takes longest, for the model is loaded…");
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    } else if ready && ui.button("Try it").on_hover_text("Asks the model one small question, without your code").clicked() {
+        assistant.attempt();
+    }
+    match &assistant.tried {
+        Some(Ok(answer)) => {
+            ui.colored_label(theme::GOOD, "It answers:");
+            ui.label(answer);
+        }
+        Some(Err(why)) => _ = ui.colored_label(theme::BAD, why),
+        None => {}
+    }
     // Once a field is finished, not at every key.
     if !ui.ctx().wants_keyboard_input() {
         assistant.keep_settings();
+    }
+}
+
+/// The way to a model of Ollama's library.
+fn fetch(ui: &mut Ui, assistant: &mut Assistant) {
+    ui.add_space(8.0);
+    if let Some(fetching) = &assistant.fetching {
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(format!("Fetching {}", fetching.model));
+            stop = ui.button("Stop").on_hover_text("The next time goes on from here").clicked();
+        });
+        match fetching.part {
+            Some(part) => _ = ui.add(egui::ProgressBar::new(part as f32).show_percentage().desired_width(320.0)),
+            None => _ = ui.weak(&fetching.told),
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        if stop {
+            assistant.fetching = None;
+        }
+        return;
+    }
+    ui.weak("Fetch a model, by what the computer has room for:");
+    let mut wanted = None;
+    ui.horizontal_wrapped(|ui| {
+        for (name, size, needs) in MODELS {
+            let hint = format!("{size} GB to fetch. Wants about {needs} GB of memory, best that of a graphics card");
+            if ui.button(format!("{name}  {size} GB")).on_hover_text(hint).clicked() {
+                wanted = Some(name);
+            }
+        }
+        ui.hyperlink_to("Others", "https://ollama.com/library");
+    });
+    if let Some(name) = wanted {
+        assistant.fetch(name);
     }
 }
 

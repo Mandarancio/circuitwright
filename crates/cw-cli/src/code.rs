@@ -167,6 +167,14 @@ pub fn tools() -> Value {
     json!({ "tools": TOOLS.iter().map(tool).collect::<Vec<_>>() })
 }
 
+/// `circuitwright-cli tools try`: whether they do what they are for.
+pub fn try_tools(goal: &str) -> Result<Value, CliError> {
+    let failed = |message: String| CliError::new("trial_failed", message);
+    let settings = cw_build::Settings::load().map_err(|error| failed(error.to_string()))?;
+    let told = cw_build::trial::run(goal, &settings).map_err(failed)?;
+    Ok(json!({ "purpose": goal, "works": told }))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProgramChange {
     /// Only tell.

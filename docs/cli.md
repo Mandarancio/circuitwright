@@ -31,6 +31,7 @@ circuitwright-cli --project blinker check --strict --kicad   # and KiCad's own c
 circuitwright-cli --project blinker sim            # operating point, curves, heat, tests
 circuitwright-cli --project blinker sim --csv out  # and the curves as tables in out/
 circuitwright-cli --project blinker test           # only the tests; exit code 1 if one fails
+circuitwright-cli tools try firmware               # build and run something small, to see that the tools for it work
 circuitwright-cli --project blinker build          # files for other tools in blinker/build/
 circuitwright-cli --project blinker export         # a KiCad project in blinker/kicad/
 circuitwright-cli import amp/amp.kicad_pro amp-ecl # a project of code from one of KiCad

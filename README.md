@@ -96,6 +96,7 @@ To start from a KiCad project, choose **Import from KiCad…** in the welcome di
 All of it is also in the [wiki](https://github.com/Mandarancio/circuitwright/wiki).
 
 - [Your first board](docs/getting-started.md), step by step
+- Tutorials: [firmware on the board](docs/tutorial-firmware.md), [an FPGA design on the board](docs/tutorial-fpga.md)
 - [The window](docs/application.md), its views and keys
 - [Designing a board](docs/boards.md)
 - [Simulation, tests and heat](docs/simulation.md)

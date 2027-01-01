@@ -95,8 +95,8 @@ instead, see [Other editors](editors.md).
 
 It is optional, and off until you choose a model in its view:
 
-- **Ollama** runs a model on your own computer. Install [Ollama](https://ollama.com), get a model with
-  `ollama pull <name>`, and press **Find models**.
+- **Ollama** runs a model on your own computer. **File > Set up tools… > Assistant** installs [Ollama](https://ollama.com). **Find
+  models** then lists what it has, with buttons that fetch one by what your computer has room for, and **Try it** asks it a small question.
 - **OpenAI-compatible** is any other server that speaks that protocol, such as LM Studio, llama.cpp or a
   service on the internet. With one that is not on your computer, your code and questions are sent there; the view
   names the host.

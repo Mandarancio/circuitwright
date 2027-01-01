@@ -432,6 +432,42 @@ fn a_build_asks_about_unsaved_sources() {
     assert!(window.desk.waiting.is_none());
 }
 
+/// All that is missing is installed after one click, whose commands are shown.
+#[cfg(unix)]
+#[test]
+fn a_guide_installs_what_is_missing() {
+    let steps = |last: &str| {
+        let words = |words: [&str; 3]| words.map(String::from).to_vec();
+        cw_core::tools::Plan { steps: vec![words(["sh", "-c", "echo fetched"]), words(["sh", "-c", last])], by_hand: vec![] }
+    };
+    let wait = |window: &mut Window, text: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let shown = window.frame(vec![]);
+            if find(&shown, text).is_some() {
+                return shown;
+            }
+            assert!(std::time::Instant::now() < end, "{text}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let mut window = Window::open();
+    window.desk.setup = Some(super::setup::Setup::planned("firmware", "cmake", steps("exit 4")));
+    wait(&mut window, "sh -c \"echo fetched\"");
+    window.click("Install");
+    let shown = wait(&mut window, "sh failed with the number 4: see what it says");
+    assert!(find(&shown, "fetched").is_some());
+    // Then it goes on tool by tool, as the system has it.
+    window.click("Go on");
+    wait(&mut window, "Back");
+    assert!(find(&window.frame(vec![]), "These commands install what is missing:").is_none());
+
+    window.desk.setup = Some(super::setup::Setup::planned("firmware", "cmake", steps("true")));
+    wait(&mut window, "These commands install what is missing:");
+    window.click("Tool by tool");
+    wait(&mut window, "This page notices by itself when it is there.");
+}
+
 /// The button is there for a design, and tells how the check went.
 #[test]
 fn the_timing_is_checked_from_the_live_view() {
@@ -479,6 +515,11 @@ fn a_guide_leads_to_the_tools() {
     while find(&window.frame(vec![]), "Looking for what is there already…").is_some() {
         assert!(std::time::Instant::now() < end);
         std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Where something is missing, all of it is offered at once.
+    if find(&window.frame(vec![]), "Tool by tool").is_some() {
+        window.click("Tool by tool");
+        window.frame(vec![]);
     }
     window.click("3  Pico SDK");
     assert!(find(&window.frame(vec![]), "The library that firmware for the RP2040 and the RP2350 is built with").is_some());

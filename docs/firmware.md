@@ -8,6 +8,8 @@ are heard, sensors answer, and tests try it all again after each change.
 To see it, open [`examples/lamp`](examples.md) and press `Shift+F5`, then the button in the schematic. The source of its program is in
 its folder `firmware`.
 
+The tutorials begin with an empty project: [firmware](tutorial-firmware.md) and [an FPGA design](tutorial-fpga.md).
+
 ## The program
 
 Name the file that your own tools build, an ELF, HEX or UF2:

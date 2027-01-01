@@ -144,6 +144,8 @@ impl Welcome {
         let mut choice = None;
         if self.projects.is_empty() {
             ui.label("No projects yet. A new one starts with a small circuit to change.");
+            ui.add_space(6.0);
+            ui.label("Simulation, KiCad's parts, firmware and FPGA designs need other programs. Set up tools… finds and installs them, now or later.");
         } else {
             ui.label(RichText::new("Latest projects").strong());
             ui.add_space(2.0);

@@ -167,17 +167,6 @@ impl LiveState {
         std::mem::take(&mut self.then_run) && !self.is_on() && matches!(self.built, Some(Ok(_)))
     }
 
-    /// Why there is no program, and the guide that helps with it.
-    fn helps(why: &str) -> Option<&'static str> {
-        let goal = match () {
-            () if why.contains("the timing of an FPGA") => "timing",
-            () if why.contains("GHDL") => "vhdl",
-            () if why.contains("Verilator") => "fpga",
-            () => "firmware",
-        };
-        why.contains("see Settings, Tools").then_some(goal)
-    }
-
     /// Tells how the build went. Returns the guide that the user asks for.
     pub fn told(&self, ui: &mut Ui) -> Option<&'static str> {
         let state = self.live.as_ref().and_then(|live| live.state().error.clone());
@@ -191,7 +180,7 @@ impl LiveState {
         })).chain(state.map(|why| (false, why))) {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(if good { theme::GOOD } else { theme::BAD }, &text);
-                if let Some(goal) = Self::helps(&text).filter(|_| !good)
+                if let Some(goal) = cw_core::tools::goal_of(&text).filter(|_| !good)
                     && ui.button("Set it up…").clicked()
                 {
                     wanted = Some(goal);
@@ -534,11 +523,11 @@ mod tests {
     #[test]
     fn what_is_missing_has_its_guide() {
         let verilator = "the design of U1: Verilator, which reads designs, is not found: see Settings, Tools";
-        assert_eq!(LiveState::helps(verilator), Some("fpga"));
-        assert_eq!(LiveState::helps("the design of U1: GHDL, which reads VHDL, is not found: see Settings, Tools"), Some("vhdl"));
+        assert_eq!(cw_core::tools::goal_of(verilator), Some("fpga"));
+        assert_eq!(cw_core::tools::goal_of("the design of U1: GHDL, which reads VHDL, is not found: see Settings, Tools"), Some("vhdl"));
         let cmake = "CMake is needed to build firmware, and is not found: see Settings, Tools";
-        assert_eq!(LiveState::helps(cmake), Some("firmware"));
-        assert_eq!(LiveState::helps("main.c:3: error: expected ';'"), None);
+        assert_eq!(cw_core::tools::goal_of(cmake), Some("firmware"));
+        assert_eq!(cw_core::tools::goal_of("main.c:3: error: expected ';'"), None);
     }
 
     #[test]

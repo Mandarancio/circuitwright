@@ -43,8 +43,9 @@ pub const COMPILER: &str = "cxx";
 pub const CMAKE: &str = "cmake";
 pub const ARM: &str = "arm";
 pub const PICO_SDK: &str = "pico-sdk";
+pub const OLLAMA: &str = "ollama";
 
-pub const TOOLS: [Tool; 13] = [
+pub const TOOLS: [Tool; 14] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -128,6 +129,11 @@ pub const TOOLS: [Tool; 13] = [
         packages: &[],
         ..program(PICO_SDK, "Pico SDK", "The library that firmware for the RP2040 and the RP2350 is built with", "pico_sdk_init.cmake")
     },
+    Tool {
+        site: "https://ollama.com/download",
+        packages: &[("pacman", "ollama"), ("dnf", "ollama"), ("brew", "ollama"), ("winget", "Ollama.Ollama")],
+        ..program(OLLAMA, "Ollama", "Runs language models on this computer, for the assistant", "ollama")
+    },
 ];
 
 /// What tools are for, each a guide to set them up by.
@@ -137,16 +143,19 @@ pub struct Goal {
     pub name: &'static str,
     pub about: &'static str,
     pub tools: &'static [&'static str],
+    /// Those of them of which one will do.
+    pub either: &'static [&'static str],
     /// What to do once they are there.
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 7] = [
+pub const GOALS: [Goal; 8] = [
     Goal {
         id: "simulation",
         name: "Simulation",
         about: "Voltages, curves, heat and tests of a circuit",
         tools: &[NGSPICE],
+        either: &[],
         then: "Run simulates the circuit and its tests.",
     },
     Goal {
@@ -154,6 +163,7 @@ pub const GOALS: [Goal; 7] = [
         name: "KiCad",
         about: "All parts and footprints, Gerbers and the 3D view",
         tools: &[KICAD],
+        either: &[],
         then: "The Parts view has KiCad's libraries, and \u{201c}Check with KiCad\u{201d} runs its checks.",
     },
     Goal {
@@ -161,6 +171,7 @@ pub const GOALS: [Goal; 7] = [
         name: "Firmware",
         about: "Building programs for the RP2040 and the RP2350",
         tools: &[CMAKE, ARM, PICO_SDK],
+        either: &[],
         then: "The Live view builds the firmware of the project and runs it on the circuit.",
     },
     Goal {
@@ -168,6 +179,7 @@ pub const GOALS: [Goal; 7] = [
         name: "FPGA designs",
         about: "Running a design in Verilog on the circuit",
         tools: &[VERILATOR, MAKE, COMPILER],
+        either: &[],
         then: "The Live view and the tests run the design that an fpga block names.",
     },
     Goal {
@@ -175,6 +187,7 @@ pub const GOALS: [Goal; 7] = [
         name: "FPGA designs in VHDL",
         about: "Running a design in VHDL on the circuit",
         tools: &[GHDL, VERILATOR, MAKE, COMPILER],
+        either: &[],
         then: "GHDL makes Verilog of a design in VHDL, and the rest is as for one in Verilog.",
     },
     Goal {
@@ -182,6 +195,7 @@ pub const GOALS: [Goal; 7] = [
         name: "FPGA timing",
         about: "Whether a design is fast enough on its iCE40 or ECP5",
         tools: &[VERILATOR, YOSYS, NEXTPNR_ICE40, NEXTPNR_ECP5],
+        either: &[NEXTPNR_ICE40, NEXTPNR_ECP5],
         then: "\u{201c}Check the timing of the FPGA\u{201d} tells the fastest clock. Of the two nextpnr only the one for your FPGA is needed.",
     },
     Goal {
@@ -189,9 +203,27 @@ pub const GOALS: [Goal; 7] = [
         name: "Data sheets",
         about: "Reading rules and parts from a PDF",
         tools: &[POPPLER],
+        either: &[],
         then: "The Parts view learns rules from a part's data sheet, and the assistant reads them.",
     },
+    Goal {
+        id: "assistant",
+        name: "Assistant",
+        about: "A language model on this computer, to ask and to help",
+        tools: &[OLLAMA],
+        either: &[],
+        then: "Now it needs a model, which the settings of the Assistant view fetch. A server elsewhere needs no Ollama: give its address there.",
+    },
 ];
+
+impl Goal {
+    /// Its tools that are still to be had, when `is_there` tells of those
+    /// that are there.
+    pub fn missing(&self, is_there: impl Fn(&str) -> bool) -> Vec<&'static str> {
+        let has_one = self.either.iter().any(|id| is_there(id));
+        self.tools.iter().copied().filter(|id| !(is_there(id) || has_one && self.either.contains(id))).collect()
+    }
+}
 
 pub fn tool(id: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.id == id)
@@ -396,27 +428,154 @@ pub fn look(tool: &Tool) -> Standing {
     Standing::There { place, version }
 }
 
-/// The manager of packages of this system, and how it installs.
-fn manager() -> Option<(&'static str, &'static str)> {
-    const KNOWN: [(&str, &str); 6] = [
-        ("pacman", "sudo pacman -S"),
-        ("apt", "sudo apt install"),
-        ("dnf", "sudo dnf install"),
-        ("zypper", "sudo zypper install"),
-        ("brew", "brew install"),
-        ("winget", "winget install"),
-    ];
-    let is_mac = cfg!(target_os = "macos");
-    KNOWN.into_iter().filter(|(name, _)| !is_mac || *name == "brew").find(|(name, _)| on_path(name).is_some())
+/// A manager of packages, and how it installs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Manager {
+    name: &'static str,
+    /// For the user to type.
+    typed: &'static str,
+    /// Without any question, for there is no terminal to answer in.
+    silent: &'static [&'static str],
+    /// Whether it needs the rights of the administrator.
+    root: bool,
 }
 
-fn command_with(tool: &Tool, manager: Option<(&str, &str)>) -> Option<String> {
+const MANAGERS: [Manager; 6] = [
+    Manager { name: "pacman", typed: "sudo pacman -S", silent: &["pacman", "-S", "--needed", "--noconfirm"], root: true },
+    Manager { name: "apt", typed: "sudo apt install", silent: &["apt-get", "install", "-y"], root: true },
+    Manager { name: "dnf", typed: "sudo dnf install", silent: &["dnf", "install", "-y"], root: true },
+    Manager { name: "zypper", typed: "sudo zypper install", silent: &["zypper", "--non-interactive", "install"], root: true },
+    Manager { name: "brew", typed: "brew install", silent: &["brew", "install"], root: false },
+    Manager {
+        name: "winget",
+        typed: "winget install",
+        silent: &["winget", "install", "--accept-package-agreements", "--accept-source-agreements"],
+        root: false,
+    },
+];
+
+/// The one of this system.
+fn manager() -> Option<Manager> {
+    let is_mac = cfg!(target_os = "macos");
+    MANAGERS.into_iter().filter(|manager| !is_mac || manager.name == "brew").find(|manager| on_path(manager.name).is_some())
+}
+
+/// Where the Pico SDK is from, and the version that is fetched.
+const SDK_SITE: &str = "https://github.com/raspberrypi/pico-sdk";
+const SDK_VERSION: &str = "2.3.1";
+
+fn packages(tool: &Tool, manager: Option<Manager>) -> Option<&'static str> {
+    Some(tool.packages.iter().find(|(known, _)| Some(*known) == manager.map(|manager| manager.name))?.1)
+}
+
+fn command_with(tool: &Tool, manager: Option<Manager>) -> Option<String> {
     if tool.id == PICO_SDK {
-        return Some("git clone --recurse-submodules https://github.com/raspberrypi/pico-sdk ~/pico-sdk".into());
+        return Some(format!("git clone --branch {SDK_VERSION} --recurse-submodules {SDK_SITE} ~/pico-sdk"));
     }
-    let (name, install) = manager?;
-    let packages = tool.packages.iter().find(|(known, _)| *known == name)?.1;
-    Some(format!("{install} {packages}"))
+    Some(format!("{} {}", manager?.typed, packages(tool, manager)?))
+}
+
+/// What installs several tools at once.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plan {
+    /// Programs with their arguments, one after the other.
+    pub steps: Vec<Vec<String>>,
+    /// Those that it has no command for, by their ids.
+    pub by_hand: Vec<&'static str>,
+}
+
+/// The commands that install tools on this system. Those of the system's
+/// manager of packages ask for the password by the system's own dialog.
+pub fn plan(ids: &[&str]) -> Plan {
+    let sdk = ids.contains(&PICO_SDK).then(|| {
+        // One that is there only lacks what it is made of.
+        let there = place(PICO_SDK);
+        let free = home().map(|home| home.join("pico-sdk")).filter(|folder| !folder.exists());
+        (there, free)
+    });
+    plan_with(ids, manager(), on_path("pkexec").is_some(), on_path("git").is_some(), sdk)
+}
+
+/// For the Pico SDK: where it is, and a folder that it may go to.
+type Sdk = Option<(Option<PathBuf>, Option<PathBuf>)>;
+
+fn plan_with(ids: &[&str], manager: Option<Manager>, can_ask: bool, has_git: bool, sdk: Sdk) -> Plan {
+    let mut plan = Plan::default();
+    let manager = manager.filter(|manager| !manager.root || can_ask);
+    let mut words: Vec<&str> = Vec::new();
+    for tool in ids.iter().filter_map(|id| tool(id)).filter(|tool| tool.id != PICO_SDK) {
+        match packages(tool, manager) {
+            Some(names) => words.extend(names.split(' ')),
+            None => plan.by_hand.push(tool.id),
+        }
+    }
+    if sdk.is_some() && !has_git {
+        words.push(if manager.is_some_and(|manager| manager.name == "winget") { "Git.Git" } else { "git" });
+    }
+    let mut step = |words: &[&str]| plan.steps.push(words.iter().map(|word| word.to_string()).collect());
+    if let Some(manager) = manager {
+        // A cask of Homebrew's is a command of its own.
+        let casks = words.iter().position(|word| *word == "--cask").unwrap_or(words.len());
+        let (mut plain, mut special) = (words[..casks].to_vec(), Vec::new());
+        let mut rest = words[casks..].iter();
+        while let Some(word) = rest.next() {
+            match (*word == "--cask", rest.as_slice().first()) {
+                (true, Some(name)) => {
+                    special.push(*name);
+                    rest.next();
+                }
+                _ => plain.push(word),
+            }
+        }
+        let mut once = std::collections::BTreeSet::new();
+        plain.retain(|word| once.insert(*word));
+        let root: &[&str] = if manager.root { &["pkexec"] } else { &[] };
+        if !plain.is_empty() {
+            step(&[root, manager.silent, &plain].concat());
+        }
+        if !special.is_empty() {
+            step(&[manager.silent, &["--cask"], &special].concat());
+        }
+    }
+    match sdk {
+        None => {}
+        Some((Some(place), _)) => {
+            let place = place.display().to_string();
+            step(&["git", "-C", &place, "submodule", "update", "--init", "--depth", "1"]);
+        }
+        Some((None, Some(folder))) if has_git || manager.is_some() => {
+            let folder = folder.display().to_string();
+            step(&["git", "clone", "--branch", SDK_VERSION, "--depth", "1", "--recurse-submodules", "--shallow-submodules", SDK_SITE, &folder]);
+        }
+        Some(_) => plan.by_hand.push(PICO_SDK),
+    }
+    plan
+}
+
+impl Plan {
+    /// The commands as one reads them.
+    pub fn lines(&self) -> Vec<String> {
+        let quoted = |word: &String| if word.contains(' ') { format!("\"{word}\"") } else { word.clone() };
+        self.steps.iter().map(|step| step.iter().map(quoted).collect::<Vec<_>>().join(" ")).collect()
+    }
+}
+
+/// The guide to what a message says is missing.
+pub fn goal_of(message: &str) -> Option<&'static str> {
+    let lacks = ["see Settings, Tools", "not found", "No such file"].iter().any(|word| message.contains(word));
+    // The first that fits: what needs more goes first.
+    let words = [
+        ("the timing of an FPGA", "timing"),
+        ("GHDL", "vhdl"),
+        ("Verilator", "fpga"),
+        ("to build firmware", "firmware"),
+        ("to build this firmware", "firmware"),
+        ("ngspice", "simulation"),
+        ("kicad-cli", "kicad"),
+        ("pdftotext", "datasheets"),
+        ("pdftoppm", "datasheets"),
+    ];
+    words.iter().find(|(word, _)| lacks && message.contains(word)).map(|(_, goal)| *goal)
 }
 
 /// The command that installs a tool on this system, for the user to run.
@@ -448,9 +607,42 @@ mod tests {
     #[test]
     fn the_command_is_that_of_the_system() {
         let verilator = tool(VERILATOR).unwrap();
-        assert_eq!(command_with(verilator, Some(("apt", "sudo apt install"))).unwrap(), "sudo apt install verilator");
-        assert_eq!(command_with(verilator, Some(("winget", "winget install"))), None);
+        let by = |name: &str| MANAGERS.into_iter().find(|manager| manager.name == name);
+        assert_eq!(command_with(verilator, by("apt")).unwrap(), "sudo apt install verilator");
+        assert_eq!(command_with(verilator, by("winget")), None);
         assert!(command_with(tool(PICO_SDK).unwrap(), None).unwrap().starts_with("git clone"));
+    }
+
+    #[test]
+    fn several_tools_are_installed_at_once() {
+        let by = |name: &str| MANAGERS.into_iter().find(|manager| manager.name == name);
+        let firmware = [CMAKE, ARM, PICO_SDK];
+        let free = || Some((None, Some(PathBuf::from("/home/a b/pico-sdk"))));
+        let plan = plan_with(&firmware, by("apt"), true, false, free());
+        assert_eq!(
+            plan.lines(),
+            [
+                "pkexec apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib git",
+                "git clone --branch 2.3.1 --depth 1 --recurse-submodules --shallow-submodules https://github.com/raspberrypi/pico-sdk \"/home/a b/pico-sdk\"",
+            ]
+        );
+        assert!(plan.by_hand.is_empty());
+        // One package for two, and a cask beside a formula.
+        assert_eq!(plan_with(&[NEXTPNR_ICE40, NEXTPNR_ECP5], by("dnf"), true, true, None).lines(), ["pkexec dnf install -y nextpnr"]);
+        assert_eq!(plan_with(&[GHDL, VERILATOR, KICAD], by("brew"), false, true, None).lines(), ["brew install verilator", "brew install --cask ghdl kicad"]);
+        // Nobody to ask for the password, no package, and no free folder.
+        assert_eq!(plan_with(&[CMAKE], by("pacman"), false, true, None), Plan { steps: vec![], by_hand: vec![CMAKE] });
+        assert_eq!(plan_with(&[GHDL], by("pacman"), true, true, None).by_hand, [GHDL]);
+        assert_eq!(plan_with(&[PICO_SDK], None, false, true, Some((None, None))).by_hand, [PICO_SDK]);
+        let there = Some((Some("/opt/pico-sdk".into()), None));
+        assert!(plan_with(&[PICO_SDK], None, false, true, there).lines()[0].starts_with("git -C /opt/pico-sdk submodule"));
+    }
+
+    #[test]
+    fn a_message_leads_to_its_guide() {
+        assert_eq!(goal_of("ngspice not found or failed to run: No such file or directory (os error 2)"), Some("simulation"));
+        assert_eq!(goal_of("kicad-cli not found on PATH: x"), Some("kicad"));
+        assert_eq!(goal_of("ngspice: timestep too small"), None);
     }
 
     /// All that changes the choice for the whole program is in this one test.

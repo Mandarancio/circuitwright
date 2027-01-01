@@ -4,9 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use cw_core::tools::{self, GOALS, Goal, Standing, Tool};
+use cw_build::install::Installing;
+use cw_core::tools::{self, GOALS, Goal, Plan, Standing, Tool};
 use eframe::egui::{self, Color32, Id, RichText, Ui, vec2};
 
 use crate::settings::Settings;
@@ -16,6 +18,18 @@ const WIDTH: f32 = 560.0;
 const HEIGHT: f32 = 330.0;
 /// How often a guide looks whether a missing tool has come, in seconds.
 const AGAIN: f64 = 2.0;
+
+/// What is being installed, and for which guide. It goes on when the dialog
+/// is closed, and there is one at a time.
+static INSTALLING: Mutex<Option<(&str, Installing)>> = Mutex::new(None);
+
+fn installing() -> Option<(&'static str, Installing)> {
+    INSTALLING.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn set_installing(to: Option<(&'static str, Installing)>) {
+    *INSTALLING.lock().unwrap_or_else(PoisonError::into_inner) = to;
+}
 
 /// How it stands with the tools, found out on a thread.
 #[derive(Debug, Default)]
@@ -194,10 +208,31 @@ pub struct Setup {
     looked: f64,
     /// Whether the command was copied, for this step.
     copied: bool,
+    /// What installs all that is missing, and whether the user rather goes
+    /// through it tool by tool.
+    plan: Option<Plan>,
+    singly: bool,
+    /// The trial, while it runs, and how it went.
+    trying: Option<Receiver<Result<String, String>>>,
+    tried: Option<Result<String, String>>,
+    /// Whether the user wants to choose the assistant's model.
+    pub wants_model: bool,
     toolbox: Toolbox,
 }
 
 impl Setup {
+    /// With this to install, whatever the system has.
+    #[cfg(test)]
+    pub fn planned(goal: &str, missing: &'static str, plan: Plan) -> Self {
+        let mut setup = Self::new(Some(goal));
+        for tool in &tools::TOOLS {
+            let there = Standing::There { place: PathBuf::from("/"), version: None };
+            setup.toolbox.found.insert(tool.id, if tool.id == missing { Standing::Missing } else { there });
+        }
+        setup.plan = Some(plan);
+        setup
+    }
+
     /// The guide to a goal, or one that asks for it first.
     pub fn new(goal: Option<&str>) -> Self {
         Self { goal: goal.and_then(|id| GOALS.iter().find(|goal| goal.id == id)), ..Self::default() }
@@ -229,12 +264,15 @@ impl Setup {
         ui.label("What do you want to do? Circuits, schematics and boards need nothing else.");
         ui.add_space(8.0);
         for goal in &GOALS {
-            let missing = goal.tools.iter().filter(|id| !self.toolbox.is_there(id)).count();
+            let missing = self.missing(goal);
+            // Of some only one is needed.
+            let spare = missing.iter().filter(|id| goal.either.contains(id)).count().saturating_sub(1);
+            let missing = missing.len() - spare;
             let known = goal.tools.iter().all(|id| self.toolbox.found.contains_key(id));
             ui.horizontal(|ui| {
                 ui.set_min_height(38.0);
-                if ui.add(egui::Button::new(goal.name).min_size(vec2(140.0, 28.0))).clicked() {
-                    (self.goal, self.step) = (Some(goal), None);
+                if ui.add(egui::Button::new(goal.name).min_size(vec2(160.0, 28.0))).clicked() {
+                    self.choose(Some(goal));
                 }
                 ui.label(goal.about);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match (known, missing) {
@@ -246,7 +284,121 @@ impl Setup {
         }
     }
 
+    fn choose(&mut self, goal: Option<&'static Goal>) {
+        (self.goal, self.step, self.plan, self.singly) = (goal, None, None, false);
+        (self.trying, self.tried) = (None, None);
+    }
+
+    fn missing(&self, goal: &Goal) -> Vec<&'static str> {
+        goal.missing(|id| self.toolbox.is_there(id))
+    }
+
+    /// What installs all at once. The user reads the commands, and says yes
+    /// once.
+    fn offer(&mut self, ui: &mut Ui, goal: &'static Goal, missing: &[&'static str]) {
+        let names = |ids: &[&str]| ids.iter().filter_map(|id| Some(tools::tool(id)?.name)).collect::<Vec<_>>().join(", ");
+        let Some(plan) = &self.plan else { return };
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Missing:");
+            ui.strong(names(missing));
+        });
+        ui.add_space(8.0);
+        ui.label("These commands install what is missing:");
+        ui.add_space(4.0);
+        egui::Frame::NONE.fill(theme::CANVAS).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(WIDTH - 16.0);
+            for line in plan.lines() {
+                ui.add(egui::Label::new(RichText::new(line).monospace()).wrap().selectable(true));
+            }
+        });
+        ui.add_space(4.0);
+        if plan.steps.iter().any(|step| step[0] == "pkexec") {
+            ui.weak("Your system will ask for your password. Circuitwright does not see it.");
+        }
+        if !plan.by_hand.is_empty() {
+            ui.add_space(4.0);
+            ui.colored_label(theme::WARN, format!("Your system has no package for {}: that comes after, step by step.", names(&plan.by_hand)));
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new(RichText::new("Install").strong()).min_size(vec2(96.0, 28.0))).clicked() {
+                let ctx = ui.ctx().clone();
+                set_installing(Some((goal.id, Installing::start(plan.clone(), move || ctx.request_repaint()))));
+            }
+            if ui.button("Tool by tool").on_hover_text("With the command for each, to run it yourself").clicked() {
+                self.singly = true;
+            }
+        });
+    }
+
+    /// What is being installed, and how it went. `goal` is the guide that is
+    /// open.
+    fn progress(&mut self, ui: &mut Ui, settings: &mut Settings, goal: &'static Goal, of: &'static str, installing: &Installing) {
+        let (lines, done) = {
+            let state = installing.state();
+            (state.lines.clone(), state.done.clone())
+        };
+        ui.horizontal(|ui| match &done {
+            None => {
+                ui.spinner();
+                ui.label("Installing. This may take some minutes. It goes on if you close this.");
+            }
+            Some(Ok(())) => _ = ui.colored_label(theme::GOOD, "Installed"),
+            Some(Err(why)) => _ = ui.add(egui::Label::new(RichText::new(why).color(theme::BAD)).wrap()),
+        });
+        ui.add_space(6.0);
+        egui::Frame::NONE.fill(theme::CANVAS).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(WIDTH - 16.0);
+            egui::ScrollArea::vertical().max_height(HEIGHT - 90.0).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                for line in &lines {
+                    ui.add(egui::Label::new(RichText::new(line.trim_end()).monospace().size(11.0)).wrap().selectable(true));
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let Some(done) = done else { return };
+        if done.is_ok() && of == goal.id || ui.button("Go on").clicked() {
+            set_installing(None);
+            self.choose(Some(goal));
+            self.installed(ui.ctx(), settings, done.is_ok());
+        }
+    }
+
+    /// Looks at all tools anew. What the settings say of one that is not
+    /// there gives way to what the system has now.
+    fn installed(&mut self, ctx: &egui::Context, settings: &mut Settings, well: bool) {
+        for id in self.goal.map_or(&[][..], |goal| goal.tools) {
+            if !self.toolbox.is_there(id) && settings.tool_place(id).is_some() {
+                settings.place_tool(id, "");
+            }
+        }
+        settings.use_tools();
+        self.toolbox.found.clear();
+        self.toolbox.look(ctx, tools::TOOLS.iter().map(|tool| tool.id).collect());
+        // No second offer of what has just been done or has failed.
+        self.singly = true;
+        if well {
+            self.looked = 0.0;
+        }
+    }
+
+    /// Runs the trial of this guide on a thread.
+    fn attempt(&mut self, ctx: &egui::Context, settings: &Settings, goal: &'static Goal) {
+        let (sender, receiver) = channel();
+        (self.trying, self.tried) = (Some(receiver), None);
+        let (ctx, settings) = (ctx.clone(), settings.clone());
+        std::thread::spawn(move || {
+            // The dialog may be closed by now.
+            let _ = sender.send(cw_build::trial::run(goal.id, &settings));
+            ctx.request_repaint();
+        });
+    }
+
     fn guide(&mut self, ui: &mut Ui, settings: &mut Settings, goal: &'static Goal) {
+        if let Some((of, installing)) = installing() {
+            self.progress(ui, settings, goal, of, &installing);
+            return;
+        }
         if self.step.is_none() {
             if goal.tools.iter().any(|id| !self.toolbox.found.contains_key(id)) {
                 ui.horizontal(|ui| {
@@ -255,8 +407,16 @@ impl Setup {
                 });
                 return;
             }
+            let missing = self.missing(goal);
+            if !missing.is_empty() && !self.singly {
+                let plan = self.plan.get_or_insert_with(|| tools::plan(&missing));
+                if !plan.steps.is_empty() {
+                    self.offer(ui, goal, &missing);
+                    return;
+                }
+            }
             // Right to the first that is missing.
-            self.step = Some(goal.tools.iter().position(|id| !self.toolbox.is_there(id)).unwrap_or(goal.tools.len()));
+            self.step = Some(goal.tools.iter().position(|id| missing.contains(id)).unwrap_or(goal.tools.len()));
         }
         let step = self.step.unwrap_or_default();
         ui.horizontal(|ui| {
@@ -272,7 +432,7 @@ impl Setup {
         ui.add_space(8.0);
         match goal.tools.get(step).and_then(|id| tools::tool(id)) {
             Some(tool) => self.tool(ui, settings, tool),
-            None => self.end(ui, goal),
+            None => self.end(ui, settings, goal),
         }
     }
 
@@ -334,21 +494,54 @@ impl Setup {
         ui.weak("This page notices by itself when it is there.");
     }
 
-    fn end(&self, ui: &mut Ui, goal: &Goal) {
-        let missing: Vec<&str> = goal
-            .tools
-            .iter()
-            .filter(|id| !self.toolbox.is_there(id))
-            .filter_map(|id| Some(tools::tool(id)?.name))
-            .collect();
+    fn end(&mut self, ui: &mut Ui, settings: &Settings, goal: &'static Goal) {
+        let missing: Vec<&str> = self.missing(goal).iter().filter_map(|id| Some(tools::tool(id)?.name)).collect();
         if missing.is_empty() {
             ui.colored_label(theme::GOOD, RichText::new("All is there").strong());
             ui.add_space(8.0);
             ui.label(goal.then);
+            ui.add_space(12.0);
+            self.trial(ui, settings, goal);
         } else {
             ui.colored_label(theme::WARN, RichText::new(format!("Still missing: {}", missing.join(", "))).strong());
             ui.add_space(8.0);
             ui.label("Come back at any time, from Settings, Tools. All else works without.");
+        }
+    }
+
+    /// The real trial, and how it went.
+    fn trial(&mut self, ui: &mut Ui, settings: &Settings, goal: &'static Goal) {
+        if goal.id == "assistant" {
+            if ui.button("Choose a model…").clicked() {
+                self.wants_model = true;
+            }
+            return;
+        }
+        if !cw_build::trial::has(goal.id) {
+            return;
+        }
+        match self.trying.as_ref().map(Receiver::try_recv) {
+            Some(Err(TryRecvError::Empty)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Trying it with something small. The first time this may take minutes…");
+                });
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            Some(Ok(tried)) => (self.trying, self.tried) = (None, Some(tried)),
+            Some(Err(TryRecvError::Disconnected)) => (self.trying, self.tried) = (None, Some(Err("The trial broke off".into()))),
+            None => {}
+        }
+        match &self.tried {
+            Some(Ok(told)) => _ = ui.add(egui::Label::new(RichText::new(format!("It works. {told}.")).color(theme::GOOD)).wrap()),
+            Some(Err(why)) => _ = ui.add(egui::Label::new(RichText::new(why).color(theme::BAD)).wrap().selectable(true)),
+            None => {}
+        }
+        ui.add_space(4.0);
+        let word = if self.tried.is_some() { "Try it again" } else { "Try it" };
+        if ui.button(word).on_hover_text("Builds and runs something small in a folder of its own, which goes away after").clicked() {
+            self.attempt(ui.ctx(), settings, goal);
         }
     }
 
@@ -360,7 +553,7 @@ impl Setup {
         if self.goal.is_some() && ui.button("Back").clicked() {
             match step {
                 Some(step) if step > 0 => self.go(step - 1),
-                _ => (self.goal, self.step) = (None, None),
+                _ => self.choose(None),
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match step.filter(|step| *step < count) {

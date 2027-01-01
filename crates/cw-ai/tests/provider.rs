@@ -5,7 +5,7 @@ mod common;
 use std::sync::atomic::AtomicBool;
 
 use common::{Server, ollama};
-use cw_ai::{Finish, Heard, Kind, Message, Provider, chat, models};
+use cw_ai::{Finish, Heard, Kind, Message, Provider, chat, models, pull};
 
 fn provider(kind: Kind, url: &str) -> Provider {
     Provider { kind, url: url.into(), model: "small".into(), key: "s3cret".into(), context: 9000, web: true }
@@ -135,4 +135,19 @@ fn only_a_server_on_this_computer_is_local() {
     assert!(local("http://localhost:11434") && local("http://127.0.0.1:1/v1") && local("http://[::1]:8"));
     assert!(!local("https://api.example.com/v1") && !local("http://localhost.example.com"));
     assert!(!local("http://localhost@example.com/"));
+}
+
+#[test]
+fn ollama_fetches_a_model() {
+    let fetched = |body: &str| {
+        let server = Server::new(vec![(200, body.to_string())]);
+        let mut told = Vec::new();
+        let end = pull(&provider(Kind::Ollama, &server.url), "tiny:1b", &AtomicBool::new(false), &mut |what, part| told.push((what.to_string(), part)));
+        assert!(server.asked()[0].starts_with("POST /api/pull ") && server.asked()[0].contains("tiny:1b"));
+        (end, told)
+    };
+    let (end, told) = fetched("{\"status\":\"pulling manifest\"}\n{\"status\":\"pulling ab\",\"total\":200,\"completed\":50}\n{\"status\":\"success\"}\n");
+    assert_eq!((end, told), (Ok(true), vec![("pulling manifest".into(), None), ("pulling ab".into(), Some(0.25))]));
+    assert_eq!(fetched("{\"error\":\"pull model manifest: file does not exist\"}\n").0, Err("pull model manifest: file does not exist".into()));
+    assert!(fetched("{\"status\":\"pulling manifest\"}\n").0.unwrap_err().contains("broke off"));
 }

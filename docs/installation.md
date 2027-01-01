@@ -35,8 +35,10 @@ This installs `circuitwright` and `circuitwright-cli`, their short names `cw` an
 ## The other programs
 
 The `blinker` example works without any of them. **File > Set up tools…**, also on the first dialog, asks what you want to do,
-shows what is missing, and gives the command that installs it. It installs nothing by itself. **Settings > Tools** lists all of them
-with their versions; there you say where one is that is not found. `circuitwright-cli tools` tells the same.
+shows what is missing, and the commands that install it. **Install** runs them, with your system's own question for the password; or go
+tool by tool and run them yourself. Each guide ends with a trial, which builds and runs something small. **Settings > Tools** lists all
+of them with their versions; there you say where one is that is not found. `circuitwright-cli tools` tells the same, and
+`circuitwright-cli tools try firmware` does the trial.
 
 What they are for:
 
@@ -47,6 +49,7 @@ What they are for:
 | ngspice as a library, `libngspice` | firmware that reads `analog` nets |
 | [Poppler](https://poppler.freedesktop.org) | rules out of data sheets |
 | [Verilator](https://verilator.org) 5, make and a C++ compiler | running an FPGA's design on the circuit |
+| [Ollama](https://ollama.com) | the assistant, with a model on this computer |
 | [GHDL](https://github.com/ghdl/ghdl/releases) 3 | an FPGA's design in VHDL |
 | [Yosys and nextpnr](https://github.com/YosysHQ/oss-cad-suite-build/releases) for your FPGA, `nextpnr-ice40` or `nextpnr-ecp5` | the timing of an FPGA's design |
 | CMake, the [Arm GNU toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) and the [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2 | building firmware; running it needs none |
@@ -65,7 +68,48 @@ On Arch Linux:
 sudo pacman -S kicad kicad-library kicad-library-3d ngspice poppler
 ```
 
-On Arch Linux the library comes with ngspice. Where it is not found, set `CIRCUITWRIGHT_LIBNGSPICE` to its file.
+### For firmware
+
+CMake, the Arm toolchain and the Pico SDK, on Ubuntu and on Arch Linux:
+
+```sh
+sudo apt install cmake gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib git
+sudo pacman -S cmake arm-none-eabi-gcc arm-none-eabi-newlib git
+```
+
+No system has a package of the Pico SDK. Fetch it into your home folder, where it is found by itself:
+
+```sh
+git clone --branch 2.3.1 --depth 1 --recurse-submodules --shallow-submodules https://github.com/raspberrypi/pico-sdk ~/pico-sdk
+```
+
+Anywhere else, set `PICO_SDK_PATH` to it, or name it in **Settings > Tools**. If a guide says that it is without its submodules, run
+`git -C ~/pico-sdk submodule update --init`.
+
+### For FPGA designs
+
+Verilator 5 with make and a C++ compiler runs them:
+
+```sh
+sudo apt install verilator make g++
+sudo pacman -S verilator make gcc
+```
+
+Ubuntu 24.04 has Verilator 5.020, which cannot run a design with `inout` ports on the board; all else works. Ubuntu 22.04 has version 4,
+which is too old: build it as [its page](https://verilator.org/guide/latest/install.html) says.
+
+Designs in VHDL need GHDL too (`sudo apt install ghdl`; for Arch from its page). The timing needs Yosys and nextpnr:
+
+```sh
+sudo apt install yosys nextpnr-ice40 nextpnr-ecp5
+```
+
+Arch has Yosys as a package, and nextpnr in the AUR. Or unpack the
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases), which has all of these, and say in **Settings > Tools** where each is.
+
+### The libraries
+
+On Arch Linux the library of ngspice comes with it. Where it is not found, set `CIRCUITWRIGHT_LIBNGSPICE` to its file.
 
 Start KiCad once, so that it sets up its list of libraries.
 

@@ -6,6 +6,7 @@
 //! not. Taking it changes the texts in the editor and saves nothing.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -144,6 +145,28 @@ impl Drop for Job {
 
 type Listing = Result<Vec<String>, String>;
 
+/// A model on its way from Ollama's library.
+#[derive(Debug)]
+pub struct Fetching {
+    pub model: String,
+    pub told: String,
+    pub part: Option<f64>,
+    events: Receiver<Fetched>,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
+enum Fetched {
+    At(String, Option<f64>),
+    End(Result<bool, String>),
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 pub struct Assistant {
     pub provider: Provider,
     /// `provider` as the file has it.
@@ -159,6 +182,10 @@ pub struct Assistant {
     /// The models the server has, once it has been asked.
     pub models: Option<Listing>,
     listing: Option<Receiver<Listing>>,
+    pub fetching: Option<Fetching>,
+    /// A first question to the model, while it runs, and how it went.
+    trying: Option<Receiver<Result<String, String>>>,
+    pub tried: Option<Result<String, String>>,
     job: Option<Job>,
     /// From where data sheets may be fetched.
     reach: Reach,
@@ -187,6 +214,9 @@ impl Assistant {
             focus: false,
             models: None,
             listing: None,
+            fetching: None,
+            trying: None,
+            tried: None,
             job: None,
             reach: Reach::Internet,
             error,
@@ -219,12 +249,87 @@ impl Assistant {
 
     /// Asks the server for its models.
     pub fn list_models(&mut self) {
+        self.list_models_within(Duration::ZERO);
+    }
+
+    /// The same of a server that is only starting.
+    pub fn list_models_soon(&mut self) {
+        self.models = None;
+        self.list_models_within(Duration::from_secs(10));
+    }
+
+    fn list_models_within(&mut self, patience: Duration) {
         let provider = self.with_key();
         let (sender, receiver) = channel();
         std::thread::spawn(move || {
-            let _ = sender.send(cw_ai::models(&provider));
+            let end = Instant::now() + patience;
+            let mut models = cw_ai::models(&provider);
+            while models.is_err() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(300));
+                models = cw_ai::models(&provider);
+            }
+            let _ = sender.send(models);
         });
         self.listing = Some(receiver);
+    }
+
+    /// Has Ollama fetch a model, and takes it once it is there.
+    pub fn fetch(&mut self, model: &str) {
+        let (sender, events) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (provider, name, until) = (self.with_key(), model.to_string(), stop.clone());
+        std::thread::spawn(move || {
+            let end = cw_ai::pull(&provider, &name, &until, &mut |what, part| {
+                let _ = sender.send(Fetched::At(what.into(), part));
+            });
+            let _ = sender.send(Fetched::End(end));
+        });
+        self.error = None;
+        self.fetching = Some(Fetching { model: model.into(), told: String::new(), part: None, events, stop });
+    }
+
+    fn poll_fetching(&mut self) {
+        let Some(fetching) = &mut self.fetching else { return };
+        let end = loop {
+            match fetching.events.try_recv() {
+                Ok(Fetched::At(told, part)) => (fetching.told, fetching.part) = (told, part),
+                Ok(Fetched::End(end)) => break end,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => break Err("The download broke off".into()),
+            }
+        };
+        match end {
+            Ok(true) => {
+                self.provider.model = fetching.model.clone();
+                self.list_models();
+            }
+            Ok(false) => {}
+            Err(why) => self.error = Some(format!("{}: {why}", fetching.model)),
+        }
+        self.fetching = None;
+    }
+
+    /// Asks the model something small, to see that it answers.
+    pub fn attempt(&mut self) {
+        let provider = self.with_key();
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let mut answer = String::new();
+            let question = [cw_ai::Message::user("Answer with one short sentence: what does a resistor do?")];
+            let end = cw_ai::chat(&provider, &question, &AtomicBool::new(false), &mut |heard| {
+                if let Heard::Text(text) = heard {
+                    answer += text;
+                }
+            });
+            let empty = || "It answered nothing".to_string();
+            let answer = answer.split_once("</think>").map_or(answer.as_str(), |parts| parts.1).trim().to_string();
+            let _ = sender.send(end.and_then(|_| (!answer.is_empty()).then_some(answer).ok_or_else(empty)));
+        });
+        (self.trying, self.tried) = (Some(receiver), None);
+    }
+
+    pub fn trying(&self) -> bool {
+        self.trying.is_some()
     }
 
     pub fn listing(&self) -> bool {
@@ -320,6 +425,12 @@ impl Assistant {
 
     /// Takes in what has arrived. Returns whether there is more to come.
     pub fn poll(&mut self, workbench: &Workbench) -> bool {
+        self.poll_fetching();
+        match self.trying.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => {}
+            Some(Ok(tried)) => (self.trying, self.tried) = (None, Some(tried)),
+            Some(Err(TryRecvError::Disconnected)) => self.trying = None,
+        }
         if let Some(listing) = &self.listing {
             match listing.try_recv() {
                 Ok(models) => {

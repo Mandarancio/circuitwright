@@ -52,6 +52,9 @@ circuit code:
                                    Yosys and nextpnr
   tools                            the other programs: which are there, what
                                    each is for, and how to install the rest
+  tools try <purpose>              build and run something small with them:
+                                   simulation, kicad, firmware, fpga, vhdl
+                                   or timing
   import <KiCad project> <folder>  make a project of code from one of KiCad:
                                    its circuit, its board and its tracks
   check [--kicad] [--strict]       look for errors, broken design rules and
@@ -242,6 +245,8 @@ enum Command {
     Timing,
     /// The other programs that ours calls.
     Tools,
+    /// A real trial of those for one guide.
+    TryTools(String),
     /// What kind of project it is, and the programs of its chips.
     Program(code::ProgramChange),
     /// Make a project of circuit code from a KiCad project.
@@ -323,6 +328,7 @@ impl Command {
             Self::BuildPrograms => "program build",
             Self::Timing => "program timing",
             Self::Tools => "tools",
+            Self::TryTools(_) => "tools try",
             Self::Import { .. } => "import",
             Self::Export { .. } => "export",
             Self::Check(_) => "check",
@@ -375,6 +381,7 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
         Command::BuildPrograms => code::build_programs(cwd, project),
         Command::Timing => code::timing(cwd, project),
         Command::Tools => Ok(code::tools()),
+        Command::TryTools(goal) => code::try_tools(goal),
         Command::Program(change) => code::program(cwd, project, change),
         Command::Import { from, folder } => code::import(cwd, from, folder),
         Command::Export { out, force } => code::export_kicad(cwd, project, out.as_deref(), *force),
@@ -493,6 +500,11 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
         ["program", "timing"] => Ok(Command::Timing),
         ["program", ..] => Err("program takes add <part>, remove <part>, build or timing".to_string()),
         ["tools"] => Ok(Command::Tools),
+        ["tools", "try", goal] if cw_build::trial::has(goal) => Ok(Command::TryTools(goal.to_string())),
+        ["tools", ..] => {
+            let goals = cw_core::tools::GOALS.iter().map(|goal| goal.id).filter(|goal| cw_build::trial::has(goal));
+            Err(format!("tools takes try and one of {}", goals.collect::<Vec<_>>().join(", ")))
+        }
         ["import", from, folder] if ![from, folder].iter().any(|word| word.starts_with('-')) => {
             if project.is_some() {
                 return Err("--project does not apply to import".to_string());

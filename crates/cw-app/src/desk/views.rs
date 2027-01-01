@@ -270,6 +270,7 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
                     if wireframe { DrawMode::Wireframe } else { DrawMode::Shaded };
             }
             fit_button(ui, view, state);
+            help(ui, workbench.view3d.error(), &mut workbench.wants_setup);
             if let Some(file) = workbench.view3d.file().map(str::to_owned)
                 && ui.button("Show board").on_hover_text(format!("Close {file}")).clicked() {
                     workbench.view3d.board_changed();
@@ -287,6 +288,7 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             if workbench.sim.ran && workbench.sim.outdated {
                 ui.colored_label(theme::WARN, "Older than the code");
             }
+            help(ui, workbench.sim.error.as_deref(), &mut workbench.wants_setup);
         }
         View::Live => {
             let on = workbench.live.is_on();
@@ -337,8 +339,19 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
             if ui.button("Settings").on_hover_text("What counts as an error, and the project's KiCad rules").clicked() {
                 context.commands.push(Command::CheckSettings);
             }
+            let why = workbench.kicad.said.as_ref().and_then(|said| said.as_ref().err()).cloned();
+            help(ui, why.as_deref(), &mut workbench.wants_setup);
         }
         View::Sheet => {}
+    }
+}
+
+/// Where a missing program stops something, the way to its guide.
+fn help(ui: &mut Ui, why: Option<&str>, wanted: &mut Option<&'static str>) {
+    if let Some(goal) = why.and_then(cw_core::tools::goal_of)
+        && ui.button(RichText::new("Set it up…").color(theme::WARN)).on_hover_text("A program is missing for this: the guide installs it").clicked()
+    {
+        *wanted = Some(goal);
     }
 }
 

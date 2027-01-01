@@ -20,6 +20,7 @@ pub mod reuse;
 pub mod export;
 pub mod find;
 pub mod import;
+pub mod install;
 pub mod kicad;
 pub mod live;
 pub mod model;
@@ -32,6 +33,7 @@ pub mod shape;
 pub mod sim;
 pub mod timing;
 pub mod toolchain;
+pub mod trial;
 
 pub use carried::Carried;
 pub use settings::Settings;
