@@ -58,7 +58,7 @@ What they are for:
 | [avr-gcc with avr-libc](https://www.nongnu.org/avr-libc/) | building firmware for the ATmega chips |
 | [simavr](https://github.com/buserror/simavr) 1.8 and a C++ compiler | running that firmware on the circuit |
 | [Renode](https://renode.io) 1.17 | running the firmware of STM32 chips on the circuit |
-| [esp-emu](https://github.com/espressif/esp-emulator/releases) 1.7 | running the firmware of the ESP32-C3 on the circuit. Unpack it into `~/esp-emu`, or say in **Settings > Tools** where it is |
+| [esp-emu](https://github.com/espressif/esp-emulator/releases) 1.7 | running the firmware of ESP32 chips on the circuit. Unpack it into `~/esp-emu`, or say in **Settings > Tools** where it is |
 | GDB for the chip: `arm-none-eabi-gdb`, `avr-gdb` or `gdb-multiarch` | [looking into firmware](firmware.md#look-into-the-program) that runs on the circuit |
 
 On Ubuntu:

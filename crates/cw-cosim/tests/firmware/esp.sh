@@ -4,10 +4,11 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 build=${1:?a folder for the build}
-for chip in c3; do
+for chip in ${CHIPS:-c3 esp32 s2 s3 c5 c6 h2}; do
+    name=esp32${chip#esp32}
     # Without the places of this computer.
     map="-ffile-prefix-map=$HOME=/home -fmacro-prefix-map=$HOME=/home"
-    arduino-cli compile --fqbn "esp32:esp32:esp32$chip" --build-path "$build/$chip" \
+    arduino-cli compile --fqbn "esp32:esp32:$name" --build-path "$build/$chip" \
         --build-property "compiler.c.extra_flags=$map" --build-property "compiler.cpp.extra_flags=$map" \
         --build-property "compiler.S.extra_flags=$map" "$here/esp"
     # The end of the flash is empty.

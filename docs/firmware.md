@@ -231,8 +231,8 @@ a PWM.
 
 ## On an ESP32
 
-The ESP32-C3 runs by [esp-emu](installation.md#the-other-programs), Espressif's own emulator, with the program as it goes on the board. Name the merged image, which has
-the bootloader and the partitions too:
+The ESP32, S2, S3, C3, C5, C6 and H2 run by [esp-emu](installation.md#the-other-programs), Espressif's own emulator, with the program as it goes on the
+board. Name the merged image, which has the bootloader and the partitions too:
 
 ```ecl
 firmware U1 "build/blink.ino.merged.bin"
@@ -241,13 +241,14 @@ firmware U1 "build/blink.ino.merged.bin"
 Arduino makes it with **Sketch > Export Compiled Binary**, or `arduino-cli compile --output-dir build`. ESP-IDF makes it with `idf.py merge-bin`, and for others there is
 `esptool merge-bin`. The ELF file is not enough.
 
-- The pins, their pulls and open drains, PWM, the first serial port, I2C, SPI with a select of the program or of the controller, and the converter are on the nets.
-- It begins some 45 ms after the start: the chip reads its program out of the flash first. What the boot ROM says is on the console, but for its first lines.
+- The pins, their pulls and open drains, PWM, the first serial port, I2C, SPI with a select of the program or of the controller, and the first converter are on the nets.
+  Chips with two controllers of I2C or SPI have both.
+- It begins some 40 to 80 ms after the start: the chip reads its program out of the flash first. What the boot ROM says is on the console, but not on the ESP32 and the S3.
 - It hears a change at a pin up to 10 µs late.
 - When the program changes the speed or the mode of SPI less than 10 µs before a transfer, that one still goes as before.
-- A read of 31 bytes or more on I2C ends without the last byte being refused.
+- Of the selects that an SPI controller gives by itself, only its first one works. A select that the program gives by a pin always does.
 - Wi-Fi and Bluetooth lead nowhere: a program on the circuit does not get at your network.
-- The second serial port, the USB port, a look into it with GDB and the other ESP32s are still to come.
+- The other serial ports, the USB port, the DACs and a look into it with GDB are still to come. So are the C2, C61 and P4.
 
 ## FPGAs
 
@@ -309,7 +310,7 @@ A clock comes in best on a pin that is made for it, such as `IOT_46b_G0`. The ru
 
 ## What is not there yet
 
-- Other microcontrollers than the RP2040, the RP2350, [these AVRs](#on-an-avr-or-an-arduino), [these STM32s](#on-an-stm32) and the [ESP32-C3](#on-an-esp32).
+- Other microcontrollers than the RP2040, the RP2350, [these AVRs](#on-an-avr-or-an-arduino), [these STM32s](#on-an-stm32) and [these ESP32s](#on-an-esp32).
 - Of USB there is only the serial port: a keyboard, a drive or a device of your own finds no computer that knows it.
 - The second core, PIO and DMA are those of the emulator, [picoem](https://github.com/Mandarancio/picoem), and not part of our tests. Its
   timing is good to some microseconds.

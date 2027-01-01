@@ -3,16 +3,20 @@
 #include <SPI.h>
 #include <Wire.h>
 
-#define LED 4
-#define KEY 5
-#define SENSE 3
-#define DATA 6
-#define CLOCK 7
-#define OUT 10
-#define BACK 1
-#define BEAT 0
-#define SELECT 8
-#define DIM 9
+// Each has its own pins, some above 31.
+#if CONFIG_IDF_TARGET_ESP32
+enum { LED = 4, KEY = 13, SENSE = 34, DATA = 21, CLOCK = 22, OUT = 23, BACK = 19, BEAT = 18, SELECT = 27, DIM = 33 };
+#elif CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
+enum { LED = 4, KEY = 5, SENSE = 3, DATA = 8, CLOCK = 9, OUT = 11, BACK = 13, BEAT = 12, SELECT = 38, DIM = 40 };
+#elif CONFIG_IDF_TARGET_ESP32C5
+enum { LED = 4, KEY = 5, SENSE = 3, DATA = 0, CLOCK = 1, OUT = 8, BACK = 9, BEAT = 10, SELECT = 6, DIM = 7 };
+#elif CONFIG_IDF_TARGET_ESP32C6
+enum { LED = 4, KEY = 5, SENSE = 3, DATA = 6, CLOCK = 7, OUT = 19, BACK = 20, BEAT = 21, SELECT = 18, DIM = 10 };
+#elif CONFIG_IDF_TARGET_ESP32H2
+enum { LED = 4, KEY = 5, SENSE = 3, DATA = 12, CLOCK = 22, OUT = 25, BACK = 11, BEAT = 10, SELECT = 0, DIM = 2 };
+#else
+enum { LED = 4, KEY = 5, SENSE = 3, DATA = 6, CLOCK = 7, OUT = 10, BACK = 1, BEAT = 0, SELECT = 8, DIM = 9 };
+#endif
 
 static volatile int presses = 0;
 static void IRAM_ATTR pressed() { presses++; }

@@ -334,6 +334,8 @@ impl Remote {
                     b'S' => Part::Start,
                     b'W' => Part::Send(word.value as u8),
                     b'R' => Part::Read { acknowledge: word.value != 0 },
+                    b'L' => Part::Listen,
+                    b'A' => Part::Answer { acknowledge: word.value != 0 },
                     b'P' => Part::Stop,
                     // It is off, and lets go.
                     _ => {
@@ -672,7 +674,7 @@ impl Remote {
                     talk.add("refused");
                 }
             }
-            (Part::Read { .. }, I2cReply::Byte(byte)) => talk.byte(byte),
+            (Part::Read { .. } | Part::Listen, I2cReply::Byte(byte)) => talk.byte(byte),
             (Part::Stop, _) => talk.end(),
             _ => {}
         }
@@ -829,7 +831,7 @@ impl Engine for Remote {
 
     fn sets_up(&self) -> Time {
         // An ESP32 reads its program out of the flash first.
-        if self.link.arch == Arch::RiscV { SECOND / 5 } else { SECOND / 50 }
+        if self.link.name == "esp-emu" { SECOND / 5 } else { SECOND / 50 }
     }
 
     fn passed(&mut self) -> String {

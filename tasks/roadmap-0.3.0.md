@@ -154,13 +154,19 @@ What the trial showed, to be kept in mind:
 - It answers on its port for GDB only when it is granted 1 µs or more, and not at all while a transfer waits. So the registers of SPI are those of the step before.
 - SPI goes to a claim whose pin the program drives low, and to none when two are. So we claim one pad of its flash alone, made a GPIO and driven low from outside,
   and the real select is a level on the nets. That works for a select by the program and by the controller.
+- It runs by itself until it has heard of us, so it is reset right after: from there each run is the same.
+- On the ESP32 a select by a pin of the program reaches no claim. Routing the controller's own select (`CS0`) to the pad of the flash does, on all chips.
+- The ESP32's driver reads the last byte on I2C by a request of its own, as others do from the 32nd on. So whether a byte is refused is known only later.
+- The ESP32 has the pulls of its RTC pins elsewhere (`RTC_IO`), and the older ones run their bus at the crystal's 40 MHz until the bootloader is through.
+- It has no third serial port, and on the ESP32 and S3 it keeps what the ROM says to itself.
 - `EnDrive` low and high is the reset; the emulator's time then starts at 0 again.
 
 - [x] The engine: clock, pins, pulls and the serial port, for the ESP32-C3
 - [x] I2C, SPI and ADC on the nets
 - [ ] The second serial port, the console on USB, and being a device on I2C and SPI
 - [x] The fixed program, built with Arduino
-- [ ] The ESP32, S3 and C6, and the others that pass
+- [x] The ESP32, S2, S3, C5, C6 and H2, each passing the same program
+- [ ] The selects of SPI beside the first, which ESP-IDF gives to the second device on a bus
 - [ ] The tool with its guide, a program to start from, building it, and the merged image that the emulator takes
 - [ ] GDB for the user
 

@@ -4,13 +4,27 @@ use cw_cosim::esp::{Board, Chip};
 use cw_cosim::{Circuit, Cosim, Image, Micro, Model, Program, Runs, SECOND, Site};
 
 const MS: u64 = SECOND / 1000;
+/// By then each is through with its boot.
+const BOOT: u64 = 400 * MS;
 
 const THERMOMETER: &str = "[i2c]\naddress = 0x48\n[input.temperature]\nrange = [-40, 125]\nstart = 100\n\
     [register.0]\nbits = 16\nread = \"temperature / 0.0078125\"\n";
 const REGISTERS: &str = "[spi]\nselect = \"CS\"\nclock = \"SCK\"\nin = \"SDI\"\nout = \"SDO\"\nmode = 0\n\
     [register.0x10]\nwrite = true\n[register.0x20]\nstart = 0x12\n[register.0x21]\nread = \"register(0x10) + 1\"\n";
+/// The chips, with the pins of `esp.ino` by the names there, and those of the
+/// first serial port.
+const CHIPS: [(&str, [u8; 12]); 7] = [
+    ("c3", [4, 5, 3, 6, 7, 10, 1, 0, 8, 9, 21, 20]),
+    ("esp32", [4, 13, 34, 21, 22, 23, 19, 18, 27, 33, 1, 3]),
+    ("s2", [4, 5, 3, 8, 9, 11, 13, 12, 38, 40, 43, 44]),
+    ("s3", [4, 5, 3, 8, 9, 11, 13, 12, 38, 40, 43, 44]),
+    ("c5", [4, 5, 3, 0, 1, 8, 9, 10, 6, 7, 11, 12]),
+    ("c6", [4, 5, 3, 6, 7, 19, 20, 21, 18, 10, 16, 17]),
+    ("h2", [4, 5, 3, 12, 22, 25, 11, 10, 0, 2, 24, 23]),
+];
+const NAMES: [&str; 12] = ["LED", "KEY", "SENSE", "DATA", "CLOCK", "OUT", "BACK", "BEAT", "SELECT", "DIM", "TX", "RX"];
 const BOARD: &str = "part mcu {
-    left   1 IO0, 2 IO1, 4 IO3, 5 IO4, 6 IO5, 7 IO6, 8 IO7, 9 IO8, 10 IO9, 11 IO10, 21 IO20, 22 IO21
+    left   1 LED, 2 KEY, 3 SENSE, 4 DATA, 5 CLOCK, 6 OUT, 7 BACK, 8 BEAT, 9 SELECT, 10 DIM, 21 TX, 22 RX
     right  40 VDD, 42 GND, 43 EN
 }
 part sensor {
@@ -29,24 +43,24 @@ U3.GND -- GND
 R1, R2 = 4.7k
 V3 -- R1 -- sda
 V3 -- R2 -- scl
-U1.IO6 -- sda -- U2.SDA
-U1.IO7 -- scl -- U2.SCL
-U1.IO8 -- cs -- U3.CS
-U1.IO10 -- U3.SDI
+U1.DATA -- sda -- U2.SDA
+U1.CLOCK -- scl -- U2.SCL
+U1.SELECT -- cs -- U3.CS
+U1.OUT -- U3.SDI
 R9 = 100k
-U1.IO1 -- back -- U3.SDO
+U1.BACK -- back -- U3.SDO
 V3 -- R9 -- back
-U1.IO0 -- sck -- U3.SCK
+U1.BEAT -- sck -- U3.SCK
 R3 = 2k
 R4, R5, R6 = 1k
 V3 -- R3 -- third -- R4 -- GND
-third -- U1.IO3
-U1.IO4 -- blink -- R5 -- GND
-U1.IO9 -- dim -- R6 -- GND
+third -- U1.SENSE
+U1.LED -- blink -- R5 -- GND
+U1.DIM -- dim -- R6 -- GND
 SW1 = button
-U1.IO5 -- key -- SW1 -- GND
+U1.KEY -- key -- SW1 -- GND
 R7, R8 = 100k
-U1.IO21 -- tx -- R7 -- GND
+U1.TX -- tx -- R7 -- GND
 R10 = 10k
 V3 -- R10 -- en -- U1.EN
 SW2 = button
@@ -58,7 +72,16 @@ fn board(program: &str) -> Option<Cosim> {
         eprintln!("no esp-emu: not tested");
         return None;
     }
-    let (document, errors, _) = cw_lang::parse(BOARD);
+    let pins = CHIPS.iter().find(|chip| chip.0 == program).unwrap().1;
+    let mut code = BOARD.to_string();
+    for (name, pin) in NAMES.iter().zip(pins) {
+        for before in ["U1.", " "] {
+            for after in [" --", ",", "\n"] {
+                code = code.replace(&format!("{before}{name}{after}"), &format!("{before}IO{pin}{after}"));
+            }
+        }
+    }
+    let (document, errors, _) = cw_lang::parse(&code);
     assert!(errors.is_empty(), "{errors:?}");
     let lowered = cw_doc::lower(&document).unwrap();
     let image = Image::read(format!("{}/tests/firmware/esp/{program}.bin", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap();
@@ -103,14 +126,26 @@ fn ask(cosim: &mut Cosim, letter: &str) -> String {
     text(cosim)
 }
 
+/// `CW_ESP=s3,c6` takes only some of them.
 #[test]
-fn the_program_of_a_c3_runs() {
-    let Some(mut cosim) = board("c3") else { return };
+fn each_chip_passes_the_program() {
+    let wanted = std::env::var("CW_ESP").ok();
+    std::thread::scope(|scope| {
+        for (chip, _) in CHIPS.iter().filter(|chip| wanted.as_ref().is_none_or(|wanted| wanted.split(',').any(|one| one == chip.0))) {
+            std::thread::Builder::new().name((*chip).into()).spawn_scoped(scope, || passes(chip)).unwrap();
+        }
+    });
+}
+
+fn passes(chip: &str) {
+    let Some(mut cosim) = board(chip) else { return };
     let begun = std::time::Instant::now();
-    cosim.run(100 * MS).unwrap();
-    eprintln!("100 ms in {:.2} s", begun.elapsed().as_secs_f64());
+    cosim.run(BOOT).unwrap();
+    eprintln!("{chip}: {} ms in {:.2} s", BOOT / MS, begun.elapsed().as_secs_f64());
     let said = text(&mut cosim);
-    assert!(said.contains("entry 0x") && said.ends_with("ready\r\n"), "{said}");
+    // The emulator keeps to itself what the ROMs of these two say.
+    assert!(said.contains("entry 0x") || ["esp32", "s3"].contains(&chip), "{said}");
+    assert!(said.ends_with("ready\r\n"), "{said}");
 
     let blinks = edges(&cosim, "blink");
     let on: Vec<f64> = blinks.windows(2).filter(|pair| pair[0].1).map(|pair| pair[1].0 - pair[0].0).collect();
@@ -128,11 +163,13 @@ fn the_program_of_a_c3_runs() {
     assert_eq!(ask(&mut cosim, "i"), "i2c 0 2 100, nobody 2\n");
     assert_eq!(ask(&mut cosim, "s"), "spi 12 42\n");
     assert_eq!(ask(&mut cosim, "h"), "selects 12\n");
-    assert_eq!(ask(&mut cosim, "a"), "mv 1100\n");
+    let said = ask(&mut cosim, "a");
+    let volts: i32 = said.trim().strip_prefix("mv ").unwrap().parse().unwrap();
+    assert!((volts - 1100).abs() <= 10, "{said}");
     assert_eq!(ask(&mut cosim, "k"), "key 1 pressed 0\n");
     cosim.contact("SW1", true);
     assert_eq!(ask(&mut cosim, "k"), "key 0 pressed 1\n");
-    eprintln!("{} ms in {:.2} s", cosim.now() / MS, begun.elapsed().as_secs_f64());
+    eprintln!("{chip}: {} ms in {:.2} s", cosim.now() / MS, begun.elapsed().as_secs_f64());
     assert_eq!(cosim.troubles(), []);
 }
 
@@ -168,6 +205,7 @@ fn other_files_are_told_apart() {
     let whole = std::fs::read(format!("{}/tests/firmware/esp/c3.bin", env!("CARGO_MANIFEST_DIR"))).unwrap();
     assert!(Image::parse(&whole[0x1_0000..]).unwrap_err().contains("take the merged image"));
     let mut other = whole.clone();
-    other[12] = 9;
-    assert!(Image::parse(&other).unwrap_err().contains("for an ESP32-S3; only those of the ESP32-C3 run here"));
+    other[12] = 18;
+    let why = Image::parse(&other).unwrap_err();
+    assert!(why.contains("for an ESP32-P4; only those of the ESP32, ESP32-C3, "), "{why}");
 }

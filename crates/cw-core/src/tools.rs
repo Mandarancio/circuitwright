@@ -267,7 +267,7 @@ pub const GOALS: [Goal; 13] = [
     Goal {
         id: "esp32",
         name: "ESP32 firmware",
-        about: "Programs for Espressif's ESP32-C3",
+        about: "Programs for Espressif's ESP32 chips",
         tools: &[ESP_EMU],
         either: &[],
         then: "The Live view and the tests run the program that a firmware line names: the merged image that Arduino and ESP-IDF make.",

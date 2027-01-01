@@ -33,6 +33,10 @@ pub(crate) enum Part {
     /// An address is a byte too.
     Send(u8),
     Read { acknowledge: bool },
+    /// The eight bits of that alone, and then the ninth, for a program that
+    /// reads on or not only as it has the byte.
+    Listen,
+    Answer { acknowledge: bool },
     Stop,
 }
 
@@ -80,7 +84,7 @@ impl I2c {
     pub fn part(&mut self, part: Part, hz: u64, now: Time) {
         let quarter = SECOND / hz.max(1) / 4;
         (self.at, self.quarter, self.refused) = (self.at.max(now), quarter, None);
-        self.read = matches!(part, Part::Read { .. });
+        self.read = matches!(part, Part::Read { .. } | Part::Listen);
         match part {
             Part::Start => self.start(),
             Part::Send(byte) => {
@@ -88,6 +92,8 @@ impl I2c {
                 self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise), (1, Step::Hear), (1, Step::Clock(false))]);
             }
             Part::Read { acknowledge } => self.take(acknowledge),
+            Part::Listen => self.listen(),
+            Part::Answer { acknowledge } => self.answer(acknowledge),
             Part::Stop => self.stop(),
         }
         self.add(&[(0, Step::Done)]);
@@ -113,11 +119,19 @@ impl I2c {
     }
 
     fn take(&mut self, acknowledge: bool) {
+        self.listen();
+        self.answer(acknowledge);
+    }
+
+    fn listen(&mut self) {
         self.add(&[(1, Step::Data(true))]);
         for bit in 0..8 {
             self.add(&[(u8::from(bit > 0), Step::Clock(true)), (0, Step::Rise), (1, Step::Take), (1, Step::Clock(false))]);
             self.add(if bit < 7 { &[(1, Step::Data(true))] } else { &[] });
         }
+    }
+
+    fn answer(&mut self, acknowledge: bool) {
         self.add(&[(1, Step::Data(!acknowledge)), (1, Step::Clock(true)), (0, Step::Rise), (2, Step::Clock(false))]);
     }
 

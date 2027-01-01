@@ -22,17 +22,63 @@ use crate::remote::{Link, PARTS, Process, Remote, UARTS};
 const STEP: Time = 10_000_000;
 /// The least that it runs at all.
 const LEAST: Time = 1_000_000;
+/// How far it runs at a time while its program sets up pins, and for how long
+/// after: it may use them at once.
+const SHORT: Time = 2_000_000;
+const BRISK: u32 = 25;
+/// How long a bus is held for the chip to read on.
+const HELD: Time = 50_000_000;
 /// After as many steps all registers are read.
 const RARELY: u64 = 10;
 const NANO: Time = 1000;
 const PATIENCE: Duration = Duration::from_secs(20);
-/// Its crystal, and the clock of most of its parts.
-const CRYSTAL: u64 = 40_000_000;
+/// The clock of most of its parts.
 const BUS: u64 = 80_000_000;
 /// No pin.
 const NO: u8 = u8::MAX;
 
-/// Chips with the same things at the same places.
+/// One of the serial ports: its registers, its numbers in the matrix of the pins,
+/// the pins that are its own without that, and where its clock is set when that
+/// is not among them.
+#[derive(Debug, PartialEq)]
+struct Uart {
+    at: u32,
+    sends: u32,
+    hears: usize,
+    own: Option<(u8, u8)>,
+}
+
+#[derive(Debug, PartialEq)]
+struct I2c {
+    at: u32,
+    clock: u32,
+    data: u32,
+}
+
+/// A controller of SPI: what the emulator calls it, its registers, and its
+/// numbers in the matrix and its own pins, each MOSI, MISO, SCK and the select.
+#[derive(Debug, PartialEq)]
+struct Spi {
+    bus: u64,
+    at: u32,
+    signals: [u32; 4],
+    own: [u8; 4],
+    function: u32,
+}
+
+/// How the clocks of its parts are set.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Clocks {
+    /// 80 MHz, or 1 MHz that stays the same.
+    Old,
+    /// In the registers of each part.
+    Own,
+    /// In those of the PCR: the sources of the serial ports, where that of SPI
+    /// is, and its sources.
+    Pcr { uart: [u64; 4], spi_at: usize, spi: [u64; 4] },
+}
+
+/// Chips with the same things at the same places, by the headers of ESP-IDF.
 #[derive(Debug, PartialEq)]
 struct Kind {
     /// As one writes it.
@@ -41,17 +87,272 @@ struct Kind {
     called: &'static str,
     id: u16,
     pins: u8,
-    /// The pads that go to its flash, and that of them which selects for us:
-    /// see `SELECT`.
+    /// The pads that go to its flash, and those of them which select for us,
+    /// one for each SPI: see `follow`.
     flash: Bits,
-    spare: u8,
-    /// Those with a converter.
+    /// The numbers that no pad has, which are in `flash` too.
+    missing: Bits,
+    spares: [u8; 2],
+    /// Those with a converter that works beside the radio.
     analog: &'static [u8],
+    /// Pins that symbols call by something else than their number.
+    names: &'static [(&'static str, u8)],
+    crystal: u64,
+    clocks: Clocks,
+    /// Where it says whether its bus has the 80 MHz yet, and by which bits; until
+    /// then it goes by the crystal.
+    bus: (u32, u32),
+    /// The registers of its pins, and from there: the directions, the open
+    /// drains, what each part hears and what each pin gives.
+    gpio: u32,
+    enable: u32,
+    pads: u32,
+    hears: u32,
+    gives: u32,
+    /// Of what a part hears the bit that it is from a pin, and of what a pin
+    /// gives the number of the signal.
+    matrix: u32,
+    signals: u32,
+    /// The functions and pulls of the pins: of the first one, or in an order of
+    /// its own, and the function by which a pin is on the matrix.
+    mux: u32,
+    order: &'static [u8],
+    plain: u32,
+    uarts: [Uart; 2],
+    i2c: &'static [I2c],
+    spi: &'static [Spi],
+    /// Of SPI the clock, the edges with their bit, and the selects, with those
+    /// that it has beside the first.
+    spi_at: [u32; 3],
+    edge: u32,
+    others: u32,
 }
 
+const fn own(at: u32, sends: u32, pins: Option<(u8, u8)>) -> Uart {
+    Uart { at, sends, hears: sends as usize, own: pins }
+}
+
+/// What most of them have in common: the C3.
+const C3: Kind = Kind {
+    name: "ESP32-C3",
+    called: "esp32c3",
+    id: 5,
+    pins: 22,
+    flash: 0x3_f800,
+    missing: 0,
+    spares: [11, NO],
+    analog: &[0, 1, 2, 3, 4, 5],
+    names: &[],
+    crystal: 40_000_000,
+    clocks: Clocks::Own,
+    bus: (0x600c_0058, 10),
+    gpio: 0x6000_4000,
+    enable: 0x20,
+    pads: 0x74,
+    hears: 0x154,
+    gives: 0x554,
+    matrix: 1 << 6,
+    signals: 0xff,
+    mux: 0x6000_9004,
+    order: &[],
+    plain: 1,
+    uarts: [own(0x6000_0000, 6, Some((21, 20))), own(0x6001_0000, 9, None)],
+    i2c: &[I2c { at: 0x6001_3000, clock: 53, data: 54 }],
+    spi: &[Spi { bus: 2, at: 0x6002_4000, signals: [65, 64, 63, 68], own: [7, 2, 6, 10], function: 2 }],
+    spi_at: [0x0c, 0x10, 0x20],
+    edge: 1 << 9,
+    others: 0x3e,
+};
+
+const C6: Kind = Kind {
+    name: "ESP32-C6",
+    called: "esp32c6",
+    id: 13,
+    pins: 31,
+    flash: 0x7f00_0000,
+    spares: [27, NO],
+    analog: &[0, 1, 2, 3, 4, 5, 6],
+    clocks: Clocks::Pcr { uart: [0, 80_000_000, 17_500_000, 40_000_000], spi_at: 0xc4, spi: [40_000_000, 80_000_000, 17_500_000, 0] },
+    gpio: 0x6009_1000,
+    matrix: 1 << 7,
+    mux: 0x6009_0004,
+    uarts: [own(0x6000_0000, 6, Some((16, 17))), own(0x6000_1000, 9, None)],
+    i2c: &[I2c { at: 0x6000_4000, clock: 45, data: 46 }],
+    spi: &[Spi { bus: 2, at: 0x6008_1000, signals: [65, 64, 63, 68], own: [7, 2, 6, 16], function: 2 }],
+    ..C3
+};
+
+/// The pins of the S2 and the S3 with names of their own.
+const JTAG: &[(&str, u8)] = &[
+    ("XTAL_32K_P", 15), ("XTAL_32K_N", 16), ("DAC_1", 17), ("DAC_2", 18), ("USB_D-", 19), ("USB_D+", 20),
+    ("MTCK", 39), ("MTDO", 40), ("MTD0", 40), ("MTDI", 41), ("MDTI", 41), ("MTMS", 42), ("SPICLK_P", 47), ("SPICLK_N", 48),
+];
+
+const S3: Kind = Kind {
+    name: "ESP32-S3",
+    called: "esp32s3",
+    id: 9,
+    pins: 49,
+    flash: 0x1_fc00_0000 | 0x3c0_0000,
+    missing: 0x3c0_0000,
+    spares: [26, 27],
+    analog: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    names: JTAG,
+    bus: (0x600c_0060, 10),
+    matrix: 1 << 7,
+    signals: 0x1ff,
+    uarts: [own(0x6000_0000, 12, Some((43, 44))), own(0x6001_0000, 15, None)],
+    i2c: &[I2c { at: 0x6001_3000, clock: 89, data: 90 }, I2c { at: 0x6002_7000, clock: 91, data: 92 }],
+    spi: &[
+        Spi { bus: 2, at: 0x6002_4000, signals: [103, 102, 101, 110], own: [11, 13, 12, 10], function: 4 },
+        Spi { bus: 3, at: 0x6002_5000, signals: [68, 67, 66, 71], own: [NO; 4], function: 0 },
+    ],
+    ..C3
+};
+
 /// Only those that pass the program of `tests/esp.rs`.
-const KINDS: [Kind; 1] =
-    [Kind { name: "ESP32-C3", called: "esp32c3", id: 5, pins: 22, flash: 0x3_f800, spare: 11, analog: &[0, 1, 2, 3, 4, 5] }];
+const KINDS: [Kind; 7] = [
+    C3,
+    C6,
+    S3,
+    Kind {
+        name: "ESP32",
+        called: "esp32",
+        id: 0,
+        pins: 40,
+        flash: 0xfc0 | 0xf100_0000,
+        missing: 0xf100_0000,
+        spares: [9, 10],
+        analog: &[36, 37, 38, 39, 32, 33, 34, 35],
+        names: &[("SENSOR_VP", 36), ("SENSOR_CAPP", 37), ("SENSOR_CAPN", 38), ("SENSOR_VN", 39), ("VP", 36), ("VN", 39)],
+        clocks: Clocks::Old,
+        bus: (0x3ff4_8070, 27),
+        gpio: 0x3ff4_4000,
+        pads: 0x88,
+        hears: 0x130,
+        gives: 0x530,
+        mux: 0x3ff4_9000,
+        order: &[
+            0x44, 0x88, 0x40, 0x84, 0x48, 0x6c, 0x60, 0x64, 0x68, 0x54, 0x58, 0x5c, 0x34, 0x38, 0x30, 0x3c, 0x4c, 0x50, 0x70, 0x74, 0x78, 0x7c, 0x80,
+            0x8c, 0x90, 0x24, 0x28, 0x2c, 0, 0, 0, 0, 0x1c, 0x20, 0x14, 0x18, 0x04, 0x08, 0x0c, 0x10,
+        ],
+        plain: 2,
+        uarts: [own(0x3ff4_0000, 14, Some((1, 3))), own(0x3ff5_0000, 17, None)],
+        i2c: &[I2c { at: 0x3ff5_3000, clock: 29, data: 30 }, I2c { at: 0x3ff6_7000, clock: 95, data: 96 }],
+        spi: &[
+            Spi { bus: 2, at: 0x3ff6_4000, signals: [10, 9, 8, 11], own: [13, 12, 14, 15], function: 1 },
+            Spi { bus: 3, at: 0x3ff6_5000, signals: [65, 64, 63, 68], own: [23, 19, 18, 5], function: 1 },
+        ],
+        spi_at: [0x18, 0x1c, 0x34],
+        edge: 1 << 7,
+        others: 6,
+        ..S3
+    },
+    Kind {
+        name: "ESP32-S2",
+        called: "esp32s2",
+        id: 2,
+        pins: 47,
+        clocks: Clocks::Old,
+        bus: (0x3f4c_008c, 10),
+        gpio: 0x3f40_4000,
+        mux: 0x3f40_9004,
+        uarts: [own(0x3f40_0000, 14, Some((43, 44))), own(0x3f41_0000, 17, None)],
+        i2c: &[I2c { at: 0x3f41_3000, clock: 29, data: 30 }, I2c { at: 0x3f42_7000, clock: 95, data: 96 }],
+        spi: &[
+            Spi { bus: 2, at: 0x3f42_4000, signals: [110, 109, 108, 117], own: [11, 13, 12, 10], function: 4 },
+            Spi { bus: 3, at: 0x3f42_5000, signals: [74, 73, 72, 76], own: [NO; 4], function: 0 },
+        ],
+        spi_at: [0x14, 0x18, 0x2c],
+        ..S3
+    },
+    Kind {
+        name: "ESP32-H2",
+        called: "esp32h2",
+        id: 16,
+        pins: 28,
+        flash: 0x3f_80c0,
+        spares: [19, NO],
+        analog: &[1, 2, 3, 4, 5],
+        crystal: 32_000_000,
+        clocks: Clocks::Pcr { uart: [0, 48_000_000, 8_000_000, 32_000_000], spi_at: 0xc0, spi: [32_000_000, 48_000_000, 8_000_000, 0] },
+        uarts: [own(0x6000_0000, 6, Some((24, 23))), own(0x6000_1000, 9, None)],
+        spi: &[Spi { bus: 2, at: 0x6008_1000, signals: [65, 64, 63, 68], own: [5, 0, 4, 1], function: 2 }],
+        ..C6
+    },
+    Kind {
+        name: "ESP32-C5",
+        called: "esp32c5",
+        id: 23,
+        pins: 29,
+        flash: 0x7f_0000,
+        spares: [19, NO],
+        analog: &[1, 2, 3, 4, 5, 6],
+        crystal: 48_000_000,
+        clocks: Clocks::Pcr {
+            uart: [48_000_000, 17_500_000, 80_000_000, 0],
+            spi_at: 0xc8,
+            spi: [48_000_000, 160_000_000, 17_500_000, 120_000_000],
+        },
+        enable: 0x34,
+        pads: 0xd4,
+        hears: 0x2d4,
+        gives: 0xad4,
+        matrix: 1 << 8,
+        signals: 0x1ff,
+        mux: 0x6009_0000,
+        uarts: [own(0x6000_0000, 6, Some((11, 12))), own(0x6000_1000, 9, None)],
+        i2c: &[I2c { at: 0x6000_4000, clock: 46, data: 47 }],
+        spi: &[Spi { bus: 2, at: 0x6008_1000, signals: [58, 57, 56, 61], own: [7, 2, 6, 10], function: 2 }],
+        ..C6
+    },
+];
+/// Where the PCR is, and in it the clocks of the serial ports and of I2C.
+const PCR: u32 = 0x6009_6000;
+const PCR_UARTS: [usize; 2] = [0x04, 0x10];
+const PCR_I2C: usize = 0x24;
+/// Where the original ESP32 has the pulls of some of its pins, for its part that
+/// stays awake: the pin, the register, and the bits for up and down.
+const PULLS: (u32, usize) = (0x3ff4_8484, 0x30);
+const PULLED: [(u8, usize, u32, u32); 12] = [
+    (25, 0x00, 27, 28), (26, 0x04, 27, 28), (33, 0x08, 27, 28), (32, 0x08, 22, 23),
+    (4, 0x10, 27, 28), (0, 0x14, 27, 28), (2, 0x18, 27, 28), (15, 0x1c, 27, 28),
+    (13, 0x20, 27, 28), (12, 0x24, 27, 28), (14, 0x28, 27, 28), (27, 0x2c, 27, 28),
+];
+
+impl Kind {
+    fn mux(&self, pin: u8) -> u32 {
+        self.mux + self.order.get(usize::from(pin)).map_or(4 * u32::from(pin), |at| u32::from(*at))
+    }
+
+    /// The registers that tell how the pins are set up: where, and how many bytes.
+    /// The first two are read at each step, the others when those have changed
+    /// and now and then, and those of SPI, which come last, also while it is in
+    /// use.
+    fn looks(&self) -> Vec<(u32, usize)> {
+        let pins = usize::from(self.pins);
+        let wide = if self.pins > 32 { 0x0c } else { 0 };
+        let heard = self.uarts.iter().map(|uart| uart.hears).chain(self.spi.iter().map(|spi| spi.signals[1] as usize)).max().unwrap_or(0);
+        let mut looks = vec![
+            (self.gpio + 4, self.enable as usize + wide), // the levels and directions
+            (self.gpio + self.gives, 4 * pins),
+            (self.gpio + self.hears, 4 * (heard + 1)),
+            (self.gpio + self.pads, 4 * pins),
+            (self.mux, if self.order.is_empty() { 4 * pins } else { 0x94 }),
+            // Further clocks or pulls, for those that have them.
+            match self.clocks {
+                Clocks::Pcr { .. } => (PCR, 0xcc),
+                _ if self.id == 0 => PULLS,
+                _ => (self.gpio + 4, 4),
+            },
+            (if matches!(self.clocks, Clocks::Pcr { .. }) { self.gpio + 4 } else { self.bus.0 }, 4),
+        ];
+        looks.extend(self.uarts.iter().map(|uart| (uart.at + 0x14, if self.clocks == Clocks::Own { 0x68 } else { 0x10 })));
+        looks.extend(self.i2c.iter().map(|i2c| (i2c.at, 0x58)));
+        looks.extend(self.spi.iter().map(|spi| (spi.at + 8, self.spi_at[2] as usize - 4)));
+        looks
+    }
+}
 
 /// A chip of Espressif's that we know.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,9 +364,13 @@ impl Chip {
     /// The chip that a part is, by the name of its symbol or its value:
     /// `ESP32-C3-WROOM-02`, `esp32c3`.
     pub fn of(name: &str) -> Option<Chip> {
-        let name: String = name.rsplit(':').next()?.to_uppercase().chars().filter(char::is_ascii_alphanumeric).collect();
-        let after = &name[name.find("ESP32")?..];
-        KINDS.iter().find(|kind| after.starts_with(&kind.called.to_uppercase())).map(|kind| Chip { kind })
+        let name = name.rsplit(':').next()?.to_uppercase();
+        let after = name[name.find("ESP32")? + 5..].trim_start_matches(['-', '_', ' ']);
+        // Its family is a letter with a number, such as the C3 of `C3FH4`; the
+        // first one has none.
+        let digits = after.chars().skip(1).take_while(char::is_ascii_digit).count();
+        let family = if digits > 0 && after.starts_with(['C', 'H', 'P', 'S']) { &after[..1 + digits] } else { "" };
+        KINDS.iter().find(|kind| kind.name.strip_prefix("ESP32").map(|own| own.trim_start_matches('-')) == Some(family)).map(|kind| Chip { kind })
     }
 
     pub fn name(&self) -> &'static str {
@@ -74,7 +379,9 @@ impl Chip {
 
     /// Those that run here, as one writes them.
     pub fn all() -> impl Iterator<Item = &'static str> {
-        KINDS.iter().map(|kind| kind.name)
+        let mut names = KINDS.map(|kind| kind.name);
+        names.sort_unstable();
+        names.into_iter()
     }
 
     /// What its programs are for: `esp32c3`.
@@ -85,15 +392,16 @@ impl Chip {
     /// The number of a pin and what it is called, by its name in a symbol:
     /// `GPIO4`, `IO4`, `GPIO20/U0RXD`, `U0TXD`.
     pub fn pin(&self, name: &str) -> Option<(u8, String)> {
-        let number = name.to_uppercase().split(['/', '-', '_', '(', ')', ' ']).find_map(|word| {
-            let digits = word.strip_prefix("GPIO").or(word.strip_prefix("IO"))?;
-            digits.parse::<u8>().ok()
-        });
-        // The modules call these two by what they usually are.
-        let number = number.or_else(|| match name.to_uppercase().as_str() {
-            "U0RXD" | "RXD0" | "RXD" | "RX" => Some(20),
-            "U0TXD" | "TXD0" | "TXD" | "TX" => Some(21),
-            _ => None,
+        let name = name.to_uppercase();
+        let number = |word: &str| word.strip_prefix("GPIO").or(word.strip_prefix("IO"))?.parse::<u8>().ok();
+        // As a whole word first: a symbol has `DAC_1/GPIO2_CH8/GPIO25`.
+        let number = name.split('/').find_map(number).or_else(|| name.split(['/', '-', '_', '(', ')', ' ']).find_map(number));
+        let (sends, hears) = self.kind.uarts[0].own?;
+        // The modules call some by what they usually are.
+        let number = number.or_else(|| match name.as_str() {
+            "U0RXD" | "RXD0" | "RXD" | "RX" => Some(hears),
+            "U0TXD" | "TXD0" | "TXD" | "TX" => Some(sends),
+            _ => self.kind.names.iter().find(|(known, _)| *known == name).map(|known| known.1),
         })?;
         (number < self.kind.pins && self.kind.flash >> number & 1 == 0).then(|| (number, format!("GPIO{number}")))
     }
@@ -118,7 +426,8 @@ impl Board {
         tools::place(tools::ESP_EMU).ok_or("esp-emu, which runs the programs of ESP32 chips, is not found: see Settings, Tools")?;
         let (_, bytes) = image.parts.first().ok_or("there is no program in it")?;
         // The size of the flash is in the head of the bootloader.
-        let size = 0x10_0000usize << (bytes.get(3).copied().unwrap_or(0x20) >> 4).min(4);
+        let head = [0, 0x1000, 0x2000].into_iter().find(|at| bytes.get(*at) == Some(&0xe9)).unwrap_or(0);
+        let size = 0x10_0000usize << (bytes.get(head + 3).copied().unwrap_or(0x20) >> 4).min(4);
         let mut flash = bytes.clone();
         flash.resize(size.max(bytes.len()), 0xff);
         Ok(Board { chip, flash, cache: cache.to_path_buf() })
@@ -213,10 +522,16 @@ struct Transfer {
     /// Whether the chip waits for the answer.
     asks: bool,
     is_spi: bool,
+    /// Which of its buses.
+    unit: usize,
     /// The parts of I2C, and the words of SPI, that are still to come.
     parts: VecDeque<(u8, u8)>,
     /// The one that is on the wires.
     part: u8,
+    /// Of I2C whether the bus is held after it, for it may be read on, and
+    /// whether it is such a going on.
+    holds: bool,
+    goes_on: bool,
     /// Of SPI how many words go before those that are read.
     head: usize,
     wanted: usize,
@@ -244,14 +559,26 @@ struct Setup {
     open: Bits,
     uart: [Port; 2],
     /// SDA, SCL and the clock.
-    i2c: (u8, u8, u64),
+    i2c: [(u8, u8, u64); 2],
+    spi: [Lead; 2],
+}
+
+/// A controller of SPI.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lead {
     /// MOSI, MISO, SCK and what it selects with itself.
-    spi: [u8; 4],
-    spi_hertz: u64,
+    pins: [u8; 4],
+    hertz: u64,
     rests_high: bool,
     second_edge: bool,
     /// The select of the controller that it has left on for no reason.
     selects: u32,
+}
+
+impl Default for Lead {
+    fn default() -> Lead {
+        Lead { pins: [NO; 4], hertz: 1_000_000, rests_high: false, second_edge: false, selects: 0 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -270,100 +597,124 @@ impl Default for Port {
     }
 }
 
-/// The registers that tell how the pins are set up: where, and how many bytes.
-/// The first two are read at each step, the others when those have changed and
-/// now and then, and those of SPI, which come last, also while it is in use.
-const LOOKS: [(u32, usize); 9] = [
-    (0x6000_4004, 0x20), // the levels and directions
-    (0x6000_4554, 0x58), // what each pin gives
-    (0x6000_4154, 0x104), // which pin each part hears
-    (0x6000_4074, 0x58), // open drain
-    (0x6000_9004, 0x58), // the function and the pulls of each pin
-    (0x6000_0014, 0x68), // the first serial port
-    (0x6001_0014, 0x68), // the second
-    (0x6001_3000, 0x58), // I2C
-    (0x6002_4008, 0x1c), // SPI
-];
-/// The numbers of the signals in the matrix of its pins.
-const U0TXD: u32 = 6;
-const U0RXD: usize = 6;
-const U1TXD: u32 = 9;
-const U1RXD: usize = 9;
-const SCL: u32 = 53;
-const SDA: u32 = 54;
-const SPI_CLOCK: u32 = 63;
-const SPI_MISO: usize = 64;
-const SPI_MOSI: u32 = 65;
-const SPI_SELECT: u32 = 68;
-/// The register with the selects of SPI.
-const MISC: u32 = 0x6002_4020;
-
 fn word(bytes: &[u8], at: usize) -> u32 {
     bytes.get(at..at + 4).map_or(0, |four| u32::from_le_bytes([four[0], four[1], four[2], four[3]]))
 }
 
 impl Setup {
-    /// Reads the registers of `LOOKS`.
+    /// Reads the registers of `looks`.
     fn of(kind: &Kind, read: &[Vec<u8>]) -> Setup {
-        let mut new = Setup { i2c: (NO, NO, 100_000), spi: [NO; 4], ..Setup::default() };
+        let mut new = Setup { i2c: [(NO, NO, 100_000); 2], ..Setup::default() };
         // Its first words come before anything can be read.
-        new.uart[0] = Port { sends: 21, hears: 20, ..Port::default() };
-        let [pins, gives, hears, pads, mux, u0, u1, i2c, spi] = read else { return new };
-        new.enabled = Bits::from(word(pins, 0x1c));
-        let gives = |pin: u8| word(gives, 4 * usize::from(pin)) & 0xff;
-        let mux = |pin: u8| word(mux, 4 * usize::from(pin));
+        let (sends, hears) = kind.uarts[0].own.unwrap_or((NO, NO));
+        new.uart[0] = Port { sends, hears, ..Port::default() };
+        let Some(([pins, gives, hears, pads, mux, more, bus], parts)) = read.split_first_chunk() else { return new };
+        if parts.len() < 2 + kind.i2c.len() + kind.spi.len() {
+            return new;
+        }
+        let (uarts, parts) = parts.split_at(2);
+        let (i2cs, spis) = parts.split_at(kind.i2c.len());
+        let enable = kind.enable as usize - 4;
+        let bus = if word(bus, 0) >> kind.bus.1 & 3 == 1 { BUS } else { kind.crystal };
+        new.enabled = Bits::from(word(pins, enable)) | if kind.pins > 32 { Bits::from(word(pins, enable + 0x0c)) << 32 } else { 0 };
+        let gives = |pin: u8| word(gives, 4 * usize::from(pin)) & kind.signals;
+        let mux = |pin: u8| word(mux, (kind.mux(pin) - kind.mux) as usize);
         let function = |pin: u8| mux(pin) >> 12 & 7;
         let all = || (0..kind.pins).filter(|pin| kind.flash >> pin & 1 == 0);
         // By the matrix, or as the function that a pin has of its own.
         let giver = |signal: u32, own: Option<(u8, u32)>| {
-            let given = all().find(|pin| function(*pin) == 1 && gives(*pin) == signal);
-            given.or(own.filter(|(pin, needs)| function(*pin) == *needs).map(|(pin, _)| pin)).unwrap_or(NO)
+            let given = all().find(|pin| function(*pin) == kind.plain && gives(*pin) == signal);
+            given.or(own.filter(|(pin, needs)| *pin != NO && function(*pin) == *needs).map(|(pin, _)| pin)).unwrap_or(NO)
         };
         let hearer = |signal: usize, own: Option<(u8, u32)>| {
             let set = word(hears, 4 * signal);
-            let heard = (set & 1 << 6 != 0).then_some((set & 0x1f) as u8).filter(|pin| *pin < kind.pins);
-            heard.or(own.filter(|(pin, needs)| function(*pin) == *needs).map(|(pin, _)| pin)).unwrap_or(NO)
+            let heard = (set & kind.matrix != 0).then_some((set & (kind.matrix / 2 - 1)) as u8).filter(|pin| *pin < kind.pins && kind.flash >> pin & 1 == 0);
+            heard.or(own.filter(|(pin, needs)| *pin != NO && function(*pin) == *needs).map(|(pin, _)| pin)).unwrap_or(NO)
         };
         for pin in all() {
             let bit = 1 << pin;
-            new.up |= if mux(pin) & 1 << 8 != 0 { bit } else { 0 };
-            new.down |= if mux(pin) & 1 << 7 != 0 { bit } else { 0 };
+            let (mut up, mut down) = (mux(pin) >> 8 & 1, mux(pin) >> 7 & 1);
+            if let Some((_, at, high, low)) = PULLED.iter().find(|pulled| kind.id == 0 && pulled.0 == pin) {
+                (up, down) = (word(more, *at) >> high & 1, word(more, *at) >> low & 1);
+            }
+            new.up |= if up != 0 { bit } else { 0 };
+            new.down |= if down != 0 { bit } else { 0 };
             new.open |= if word(pads, 4 * usize::from(pin)) & 4 != 0 { bit } else { 0 };
         }
-        let port = |sends: u8, hears: u8, set: &[u8]| {
-            let (divider, form, clock) = (word(set, 0), word(set, 0x0c), word(set, 0x64));
-            let source = match clock >> 20 & 3 {
-                1 => BUS,
-                2 => 17_500_000,
-                _ => CRYSTAL,
+        for (n, (uart, set)) in kind.uarts.iter().zip(uarts).enumerate() {
+            let (divider, form) = (word(set, 0), word(set, 0x0c));
+            let clock = match kind.clocks {
+                Clocks::Old => 0,
+                Clocks::Own => word(set, 0x64),
+                Clocks::Pcr { .. } => word(more, PCR_UARTS[n]),
             };
+            let sources = match kind.clocks {
+                Clocks::Old if form >> 27 & 1 != 0 => [bus; 4],
+                Clocks::Old => [1_000_000; 4],
+                Clocks::Own => [0, bus, 17_500_000, kind.crystal],
+                Clocks::Pcr { uart, .. } => uart,
+            };
+            let source = sources[(clock >> 20 & 3) as usize];
+            let whole = divider & if kind.clocks == Clocks::Old { 0xf_ffff } else { 0xfff };
             // In sixteenths.
-            let by = (u64::from(divider & 0xfff) * 16 + u64::from(divider >> 20 & 0xf)) * (u64::from(clock >> 12 & 0xff) + 1);
+            let by = (u64::from(whole) * 16 + u64::from(divider >> 20 & 0xf)) * (u64::from(clock >> 12 & 0xff) + 1);
             let parity = if form & 2 == 0 { 0 } else { 4 | (form as u8 & 1) << 3 };
             let stops = if form >> 4 & 3 > 1 { 16 } else { 0 };
-            Port { sends, hears, baud: if by == 0 { 115_200 } else { source * 16 / by }, flags: parity | stops, bits: 5 + (form >> 2 & 3) as u8 }
-        };
-        new.uart = [
-            port(giver(U0TXD, Some((21, 0))), hearer(U0RXD, Some((20, 0))), u0),
-            port(giver(U1TXD, None), hearer(U1RXD, None), u1),
-        ];
-        let clock = word(i2c, 0x54);
-        let source = if clock >> 20 & 1 == 0 { CRYSTAL } else { 17_500_000 } / (u64::from(clock & 0xff) + 1);
-        let (low, high) = (word(i2c, 0) & 0x1ff, word(i2c, 0x38));
-        let period = u64::from(low + 1 + (high & 0x1ff) + (high >> 9 & 0x7f));
-        new.i2c = (giver(SDA, None), giver(SCL, None), if low == 0 { 100_000 } else { source / period });
-        new.spi = [
-            giver(SPI_MOSI, Some((7, 2))),
-            hearer(SPI_MISO, Some((2, 2))),
-            giver(SPI_CLOCK, Some((6, 2))),
-            giver(SPI_SELECT, Some((10, 2))),
-        ];
-        let clock = word(spi, 4);
-        new.spi_hertz = if clock >> 31 != 0 { BUS } else { BUS / (u64::from(clock >> 18 & 0xf) + 1) / (u64::from(clock >> 12 & 0x3f) + 1) };
-        new.selects = word(spi, 0x18);
-        new.rests_high = new.selects >> 29 & 1 != 0;
-        new.second_edge = new.rests_high != (word(spi, 8) >> 9 & 1 != 0);
+            new.uart[n] = Port {
+                sends: giver(uart.sends, uart.own.map(|own| (own.0, 0))),
+                hears: hearer(uart.hears, uart.own.map(|own| (own.1, 0))),
+                baud: if by == 0 || source == 0 { 115_200 } else { source * 16 / by },
+                flags: parity | stops,
+                bits: 5 + (form >> 2 & 3) as u8,
+            };
+        }
+        for (n, (i2c, set)) in kind.i2c.iter().zip(i2cs).enumerate() {
+            let (low, high) = (word(set, 0) & 0x3fff, word(set, 0x38));
+            let (source, period) = match kind.clocks {
+                // The first one has its delays beside what is set.
+                Clocks::Old if kind.id == 0 => (bus, low + 1 + (high & 0x3fff) + 7),
+                Clocks::Old => (if word(set, 4) >> 11 & 1 != 0 { bus } else { 1_000_000 }, low + 1 + (high & 0x3fff) + (high >> 14 & 0x3fff)),
+                _ => {
+                    let own = word(set, 0x54);
+                    let (slow, by) = match kind.clocks {
+                        Clocks::Pcr { .. } => (word(more, PCR_I2C) >> 20 & 1, word(more, PCR_I2C) >> 12 & 0xff),
+                        _ => (own >> 20 & 1, own & 0xff),
+                    };
+                    let source = if slow == 0 { kind.crystal } else { 17_500_000 };
+                    (source / (u64::from(by) + 1), (low & 0x1ff) + 1 + (high & 0x1ff) + (high >> 9 & 0x7f))
+                }
+            };
+            new.i2c[n] = (giver(i2c.data, None), giver(i2c.clock, None), if low == 0 { 100_000 } else { source / u64::from(period) });
+        }
+        for (n, (spi, set)) in kind.spi.iter().zip(spis).enumerate() {
+            let own = |n: usize| Some((spi.own[n], spi.function));
+            let [clock, edges, selects] = kind.spi_at.map(|at| word(set, at as usize - 8));
+            let source = match kind.clocks {
+                Clocks::Pcr { spi_at, spi, .. } => {
+                    let set = word(more, spi_at);
+                    // Only the C5 divides it there.
+                    spi[(set >> 20 & 3) as usize] / if kind.id == 23 { u64::from(set >> 12 & 0xff) + 1 } else { 1 }
+                }
+                _ => bus,
+            };
+            let before = clock >> 18 & if kind.clocks == Clocks::Old { 0x1fff } else { 0xf };
+            let rests_high = selects >> 29 & 1 != 0;
+            new.spi[n] = Lead {
+                pins: [giver(spi.signals[0], own(0)), hearer(spi.signals[1] as usize, own(1)), giver(spi.signals[2], own(2)), giver(spi.signals[3], own(3))],
+                hertz: if clock >> 31 != 0 { source } else { source / (u64::from(before) + 1) / (u64::from(clock >> 12 & 0x3f) + 1) },
+                rests_high,
+                second_edge: rests_high != (edges & kind.edge != 0),
+                selects,
+            };
+        }
         new
+    }
+
+    /// The pins that are on a bus.
+    fn buses(&self) -> Bits {
+        let pins = self.uart[..1].iter().flat_map(|port| [port.sends, port.hears]);
+        let pins = pins.chain(self.i2c.iter().flat_map(|i2c| [i2c.0, i2c.1])).chain(self.spi.iter().flat_map(|spi| spi.pins));
+        pins.filter(|pin| *pin != NO).fold(0, |all, pin| all | 1 << pin)
     }
 }
 
@@ -384,17 +735,24 @@ struct Side {
     /// What has happened up to there and the board does not know.
     events: VecDeque<(Time, Event)>,
     transfer: Option<Transfer>,
+    /// A bus of I2C that is held after a byte, and until when the chip may read
+    /// on. Drivers read in pieces, and the original ESP32 takes the last byte by
+    /// itself.
+    open: Option<(usize, Time)>,
     setup: Setup,
+    looks: Vec<(u32, usize)>,
     /// What was read for it, how often, and whether the rest has to be read.
     read: Vec<Vec<u8>>,
     steps: u64,
     stirred: bool,
+    /// How many steps are still to be short, for the program is setting up pins.
+    brisk: u32,
     /// What was told of the wiring, and the levels at the pins.
-    claimed: Option<[u8; 7]>,
+    claimed: Option<Vec<u8>>,
     driven: Option<Bits>,
     levels: Bits,
-    /// The select of SPI that the controller gives now, if it does.
-    selected: bool,
+    /// Whether each controller of SPI gives its own select now.
+    selected: [bool; 2],
     /// Whose voltage is asked for, when, and which is next.
     measures: Option<u8>,
     measured: Time,
@@ -455,7 +813,7 @@ impl Side {
     /// select that the board has is a level on its nets like others.
     fn register(&mut self) -> std::io::Result<()> {
         let setup = &self.setup;
-        let pins = (1u64 << self.kind.pins) - 1;
+        let pins = ((1u64 << self.kind.pins) - 1) & !(self.kind.missing as u64);
         let mut claims = [inner(1, &[number(1, pins), number(2, pins)].concat()), inner(23, &[]), inner(19, &[])].concat();
         for pin in self.kind.analog {
             claims.extend(inner(5, &number(1, (*pin).into())));
@@ -465,14 +823,17 @@ impl Side {
         if is(&[port.sends, port.hears]) && port.sends != port.hears {
             claims.extend(inner(4, &[number(1, port.sends.into()), number(2, port.hears.into())].concat()));
         }
-        let (data, clock, _) = setup.i2c;
-        if is(&[data, clock]) {
-            for address in 0..128 {
-                claims.extend(inner(2, &[number(1, address), number(2, clock.into()), number(3, data.into())].concat()));
+        for (data, clock, _) in setup.i2c {
+            if is(&[data, clock]) {
+                for address in 0..128 {
+                    claims.extend(inner(2, &[number(1, address), number(2, clock.into()), number(3, data.into())].concat()));
+                }
             }
         }
-        if is(&[setup.spi[2]]) {
-            claims.extend(inner(3, &[number(1, self.kind.spare.into()), number(2, setup.spi[2].into())].concat()));
+        for (spi, spare) in setup.spi.iter().zip(self.kind.spares) {
+            if is(&[spi.pins[2]]) {
+                claims.extend(inner(3, &[number(1, spare.into()), number(2, spi.pins[2].into())].concat()));
+            }
         }
         // All claims are the same field again.
         let mut all = Vec::new();
@@ -536,6 +897,7 @@ impl Side {
         let mut new = Transfer { id: of_field(asked, 1), asks: true, ..Transfer::default() };
         if let Some(i2c) = in_field(asked, 2) {
             let i2c = fields(i2c);
+            new.unit = (of_field(&i2c, 1) as usize).min(1);
             let (address, read) = ((of_field(&i2c, 2) as u8) << 1, of_field(&i2c, 4) as usize);
             let write = in_field(&i2c, 3).unwrap_or_default();
             let goes_on = of_field(&i2c, 5) != 0;
@@ -548,18 +910,19 @@ impl Side {
                 if !goes_on {
                     new.parts.extend([(b'S', 0), (b'W', address | 1)]);
                 }
-                // The last byte is refused, for the device to let go, unless
-                // that is where a driver cuts a long read.
-                let cut = read >= 31;
-                new.parts.extend((1..=read).map(|n| (b'R', u8::from(n < read || cut))));
-                if cut {
-                    return new;
-                }
+                // Whether the last byte is taken or refused, for the device to
+                // let go, is known by what comes after: see `open`.
+                new.parts.extend((1..read).map(|_| (b'R', 1)));
+                new.parts.push_back((b'L', 0));
+                (new.holds, new.goes_on) = (true, goes_on);
+                return new;
             }
             new.parts.push_back((b'P', 0));
         } else if let Some(spi) = in_field(asked, 3) {
             let spi = fields(spi);
             (new.is_spi, new.wanted) = (true, of_field(&spi, 4) as usize);
+            let bus = of_field(&spi, 1);
+            new.unit = self.kind.spi.iter().position(|spi| spi.bus == bus).unwrap_or(0);
             new.asks = new.wanted > 0;
             for phase in [6, 7] {
                 new.parts.extend(in_field(&spi, phase).and_then(|phase| in_field(&fields(phase), 3)).unwrap_or_default().iter().map(|byte| (b'X', *byte)));
@@ -587,12 +950,15 @@ impl Side {
     /// was when it began, for it answers this before anything else.
     fn step(&mut self) -> std::io::Result<()> {
         let behind = self.now.saturating_sub(self.granted);
-        let step = STEP.max(behind).next_multiple_of(LEAST);
+        self.brisk = if self.stirred { BRISK } else { self.brisk.saturating_sub(1) };
+        let step = if self.brisk > 0 { SHORT } else { STEP }.max(behind).next_multiple_of(LEAST);
         self.steps += 1;
         let all = self.stirred || self.steps.is_multiple_of(RARELY);
-        let uses_spi = self.setup.spi[2] != NO;
-        let looks = |n: usize| n < 2 || all || (n + 1 == LOOKS.len() && uses_spi);
-        for (_, (at, length)) in LOOKS.iter().enumerate().filter(|(n, _)| looks(*n)) {
+        let uses_spi = self.setup.spi.iter().any(|spi| spi.pins[2] != NO);
+        let (count, spis) = (self.looks.len(), self.kind.spi.len());
+        let looks = |n: usize| n < 2 || all || (n + spis >= count && uses_spi);
+        for n in (0..count).filter(|n| looks(*n)) {
+            let (at, length) = self.looks[n];
             self.order(&format!("m{at:x},{length:x}"))?;
         }
         self.granted += step;
@@ -600,12 +966,13 @@ impl Side {
         let stands = self.pass()?;
         let mut changed = false;
         self.stirred = false;
-        for n in (0..LOOKS.len()).filter(|n| looks(*n)) {
+        for n in (0..count).filter(|n| looks(*n)) {
             let text = self.answered()?;
             let byte = |at: usize| u8::from_str_radix(text.get(at..at + 2)?, 16).ok();
             let read: Vec<u8> = (0..text.len()).step_by(2).map_while(byte).collect();
             // The levels themselves come as events.
-            let is_new = self.read[n] != read && (n > 0 || self.read[0].get(0x1c..) != read.get(0x1c..));
+            let from = if n == 0 { self.kind.enable as usize - 4 } else { 0 };
+            let is_new = self.read[n].get(from..) != read.get(from..);
             self.stirred |= is_new && n < 2;
             changed |= is_new;
             self.read[n] = read;
@@ -625,32 +992,38 @@ impl Side {
     /// Goes after the program when it has given a bus other pins.
     fn follow(&mut self) -> std::io::Result<()> {
         let setup = &self.setup;
-        let now = [setup.uart[0].sends, setup.uart[0].hears, setup.i2c.0, setup.i2c.1, setup.spi[2], setup.spi[3], 0];
-        if self.claimed != Some(now) {
-            let clock = setup.spi[2];
+        let pins = [setup.uart[0].sends, setup.uart[0].hears].into_iter().chain(setup.i2c.iter().flat_map(|i2c| [i2c.0, i2c.1]));
+        let now: Vec<u8> = pins.chain(setup.spi.iter().flat_map(|spi| [spi.pins[2], spi.pins[3]])).collect();
+        if self.claimed.as_ref() != Some(&now) {
             self.claimed = Some(now);
             self.register()?;
-            if clock != NO {
-                let spare = self.kind.spare;
-                let mux = 0x6000_9004 + 4 * u32::from(spare);
-                self.put(mux, 1 << 12)?;
-                self.put(0x6000_4024, 1 << spare)?;
-                // And both answers, in their turn.
-                self.granted += LEAST;
-                self.send(&inner(40, &number(1, LEAST / NANO)))?;
-                self.pass()?;
-                self.answered()?;
-                self.answered()?;
+            for n in (0..self.kind.spi.len()).filter(|n| self.setup.spi[*n].pins[2] != NO).collect::<Vec<_>>() {
+                let spare = self.kind.spares[n];
+                self.put(self.kind.mux(spare), self.kind.plain << 12)?;
+                // Its own select goes there, whatever the program does with it.
+                self.put(self.kind.gpio + self.kind.gives + 4 * u32::from(spare), self.kind.spi[n].signals[3])?;
+                self.put(self.kind.gpio + self.kind.enable + 4, 1 << spare)?;
+                self.settle(3)?;
             }
         }
         // Arduino leaves all selects of the controller on, of which a board has
         // one at a pin. The emulator takes that for no device.
-        let on = self.setup.selects;
-        if self.setup.spi[3] != NO && on & 0x3f == 0 {
-            self.put(MISC, on | 0x3e)?;
-            self.granted += LEAST;
-            self.send(&inner(40, &number(1, LEAST / NANO)))?;
-            self.pass()?;
+        for (n, spi) in self.kind.spi.iter().enumerate() {
+            let (pins, on) = (self.setup.spi[n].pins, self.setup.spi[n].selects);
+            if pins[2] != NO && on & (self.kind.others | 1) == 0 {
+                self.put(spi.at + self.kind.spi_at[2], on | self.kind.others)?;
+                self.settle(1)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets it do what was `put`, and takes the answers.
+    fn settle(&mut self, answers: usize) -> std::io::Result<()> {
+        self.granted += LEAST;
+        self.send(&inner(40, &number(1, LEAST / NANO)))?;
+        self.pass()?;
+        for _ in 0..answers {
             self.answered()?;
         }
         Ok(())
@@ -660,7 +1033,7 @@ impl Side {
     fn drive(&mut self, levels: Bits) -> std::io::Result<()> {
         // What it drives itself is no input, and a bus is told as bytes.
         let setup = &self.setup;
-        let buses = [setup.i2c.0, setup.i2c.1].iter().filter(|pin| **pin != NO).fold(0, |all, pin| all | 1 << pin);
+        let buses = setup.i2c.iter().flat_map(|i2c| [i2c.0, i2c.1]).filter(|pin| *pin != NO).fold(0, |all, pin| all | 1 << pin);
         let levels = (levels | setup.enabled & !setup.open | buses) & ((1 << self.kind.pins) - 1) & !self.kind.flash;
         let changed = self.driven.map_or(Bits::MAX, |before| before ^ levels);
         for pin in (0..self.kind.pins).filter(|pin| changed >> pin & 1 != 0 && self.kind.flash >> pin & 1 == 0) {
@@ -681,14 +1054,19 @@ impl Side {
         let Some(transfer) = &mut self.transfer else { return Ok(()) };
         if let Some((what, value)) = transfer.parts.pop_front() {
             transfer.part = what;
+            let unit = transfer.unit as u8;
             match what {
-                b'X' => self.tell(b'X', 0, value.into(), 0),
-                _ => self.tell(b'T', 0, value.into(), what.into()),
+                b'X' => self.tell(b'X', unit, value.into(), 0),
+                _ => self.tell(b'T', unit, value.into(), what.into()),
             }
             return Ok(());
         }
         let Some(done) = self.transfer.take() else { return Ok(()) };
-        self.selected = done.is_spi && done.selects;
+        if done.is_spi {
+            self.selected[done.unit] = done.selects;
+        } else if done.holds {
+            self.open = Some((done.unit, self.now + HELD));
+        }
         if done.asks {
             let read = if done.is_spi { done.read.get(done.head..).unwrap_or_default() } else { &done.read[..] };
             let op = if done.is_spi { 2 } else { 1 };
@@ -707,10 +1085,10 @@ impl Side {
         let Some(transfer) = &mut self.transfer else { return };
         match (what, value) {
             (b'x', _) => transfer.read.push(value as u8),
-            (b't', 0) if transfer.part == b'R' => transfer.read.push(more as u8),
+            (b't', 0) if matches!(transfer.part, b'R' | b'L') => transfer.read.push(more as u8),
             (b't', 0) => {}
             _ => {
-                transfer.refused = true;
+                (transfer.refused, transfer.holds) = (true, false);
                 transfer.read.clear();
                 transfer.parts.clear();
                 // One that has lost the wires lets go of them.
@@ -763,21 +1141,34 @@ impl Side {
                     }
                     Event::Said(port, bytes) => bytes.iter().for_each(|byte| self.tell(b'U', port, (*byte).into(), 0)),
                     Event::Reset => {
-                        (self.levels, self.selected) = (Bits::MAX, false);
-                        self.claimed = None;
+                        (self.levels, self.selected) = (Bits::MAX, [false; 2]);
+                        (self.claimed, self.open) = (None, None);
                         self.tell(b'Z', 0, 0, 0);
                     }
-                    Event::Transfer(transfer) => {
-                        let selects = transfer.is_spi && self.setup.spi[3] != NO && !self.selected;
+                    Event::Transfer(mut transfer) => {
+                        if let Some((_, _)) = self.open.take_if(|(unit, _)| !transfer.is_spi && *unit == transfer.unit) {
+                            if !transfer.goes_on {
+                                transfer.parts.push_front((b'P', 0));
+                            }
+                            transfer.parts.push_front((b'A', transfer.goes_on.into()));
+                        }
+                        let unit = transfer.unit;
+                        let selects = transfer.is_spi && self.setup.spi[unit].pins[3] != NO && !self.selected[unit];
                         self.transfer = Some(transfer);
                         // A select of its own first, for the device to see.
                         if selects {
-                            self.selected = true;
+                            self.selected[unit] = true;
                             self.now += 500_000;
                         }
                         self.go_on()?;
                     }
                 }
+                return Ok(());
+            }
+            // It has read all that it wants.
+            if let Some((unit, _)) = self.open.take_if(|(_, end)| self.granted >= *end && *end <= until.max(self.now)) {
+                self.transfer = Some(Transfer { unit, parts: [(b'A', 0), (b'P', 0)].into(), ..Transfer::default() });
+                self.go_on()?;
                 return Ok(());
             }
             if self.granted >= until {
@@ -805,9 +1196,9 @@ impl Side {
     /// The next of the pins with a converter that may be an analog input.
     fn next_measured(&self) -> Option<u8> {
         let setup = &self.setup;
-        let (pins, [port, _]) = (self.kind.analog, setup.uart);
-        let on_bus = [port.sends, port.hears, setup.i2c.0, setup.i2c.1, setup.spi[0], setup.spi[1], setup.spi[2], setup.spi[3]];
-        let may = |pin: &u8| (setup.enabled | setup.up | setup.down) >> pin & 1 == 0 && !on_bus.contains(pin);
+        let pins = self.kind.analog;
+        let used = setup.enabled | setup.up | setup.down | setup.buses();
+        let may = |pin: &u8| used >> pin & 1 == 0;
         let last = self.measures.and_then(|last| pins.iter().position(|pin| *pin == last)).map_or(0, |last| last + 1);
         pins.iter().cycle().skip(last).take(pins.len()).copied().find(may)
     }
@@ -819,12 +1210,15 @@ impl Side {
         let mine = ((1 << self.kind.pins) - 1) & !self.kind.flash;
         let mut driven = (setup.enabled & !setup.open | !self.levels) & mine;
         let mut high = self.levels & driven;
-        let select = if setup.spi[3] == NO { 0 } else { 1 << setup.spi[3] };
-        for pin in [setup.spi[0], setup.spi[2]].into_iter().filter(|pin| *pin != NO) {
-            driven |= 1 << pin;
+        for (spi, selected) in setup.spi.iter().zip(self.selected) {
+            for pin in [spi.pins[0], spi.pins[2], spi.pins[3]].into_iter().filter(|pin| *pin != NO) {
+                driven |= 1 << pin;
+            }
+            if spi.pins[3] != NO {
+                let select = 1 << spi.pins[3];
+                high = if selected { high & !select } else { high | select };
+            }
         }
-        driven |= select;
-        high = if self.selected { high & !select } else { high | select };
         [driven, high & driven, setup.up & !driven, setup.down & !driven]
     }
 
@@ -850,16 +1244,19 @@ impl Side {
             }
         }
         for n in 0..PARTS {
-            let [out, back, clock, _] = setup.spi;
-            if n == 0 && clock != NO {
-                bus(bit(setup.spi_hertz), u8::from(setup.rests_high) << 1 | u8::from(setup.second_edge) << 2, 8, [out, back, clock]);
-            } else {
-                bus(0, 0, 0, [NO; 3]);
+            match setup.spi.get(n).filter(|spi| spi.pins[2] != NO) {
+                Some(spi) => {
+                    let [out, back, clock, _] = spi.pins;
+                    bus(bit(spi.hertz), u8::from(spi.rests_high) << 1 | u8::from(spi.second_edge) << 2, 8, [out, back, clock]);
+                }
+                None => bus(0, 0, 0, [NO; 3]),
             }
         }
         for n in 0..PARTS {
-            let (data, clock, hertz) = setup.i2c;
-            if n == 0 && data != NO && clock != NO { bus(bit(hertz), 0, 0, [data, clock, NO]) } else { bus(0, 0, 0, [NO; 3]) }
+            match setup.i2c.get(n).filter(|i2c| i2c.0 != NO && i2c.1 != NO) {
+                Some((data, clock, hertz)) => bus(bit(*hertz), 0, 0, [*data, *clock, NO]),
+                None => bus(0, 0, 0, [NO; 3]),
+            }
         }
         answer.extend([0; 4]);
         let trouble = self.trouble.as_bytes();
@@ -914,8 +1311,9 @@ impl Side {
             }
         }
         self.events.clear();
+        self.open = None;
         self.words.clear();
-        (self.levels, self.selected, self.claimed) = (Bits::MAX, false, None);
+        (self.levels, self.selected, self.claimed) = (Bits::MAX, [false; 2], None);
         // The time that this took is none of the board's.
         (self.granted, self.stopped.1) = (self.now, self.now);
         (self.setup, self.stirred) = (Setup::of(self.kind, &[]), true);
@@ -1035,14 +1433,17 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
         stopped: (0, 0),
         events: VecDeque::new(),
         transfer: None,
+        open: None,
+        brisk: 0,
         setup: Setup::of(kind, &[]),
-        read: vec![Vec::new(); LOOKS.len()],
+        read: vec![Vec::new(); kind.looks().len()],
+        looks: kind.looks(),
         steps: 0,
         stirred: true,
         claimed: None,
         driven: None,
         levels: Bits::MAX,
-        selected: false,
+        selected: [false; 2],
         measures: None,
         measured: 0,
         words: Vec::new(),
@@ -1055,7 +1456,10 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
         side.order("QStartNoAckMode")?;
         side.answered()?;
         side.gdb.get_mut().write_all(b"+")?;
-        side.register_first()
+        side.register_first()?;
+        // It ran on by itself until it heard of us: from its start again, so that
+        // nothing is missed and each run is as the one before.
+        side.reset()
     };
     begin().map_err(io)?;
     let end = End(std::rc::Rc::new(std::cell::RefCell::new(side)));
@@ -1089,13 +1493,27 @@ mod tests {
         for name in ["RF_Module:ESP32-C3-WROOM-02", "esp32c3", "MCU_Espressif:ESP32-C3", "ESP32-C3-MINI-1-N4"] {
             assert_eq!(Chip::of(name).map(|chip| chip.name()), Some("ESP32-C3"), "{name}");
         }
-        for name in ["ESP32-S3", "ESP32-WROOM-32", "ESP8266", "STM32F103C8T6"] {
+        for (name, chip) in [
+            ("RF_Module:ESP32-WROOM-32E", "ESP32"), ("ESP32-D0WD", "ESP32"), ("ESP32-PICO-D4", "ESP32"), ("esp32", "ESP32"), ("ESP32-S3FN8", "ESP32-S3"),
+            ("ESP32-S2-SOLO", "ESP32-S2"), ("ESP32-C6-MINI-1", "ESP32-C6"),
+        ] {
+            assert_eq!(Chip::of(name).map(|chip| chip.name()), Some(chip), "{name}");
+        }
+        for name in ["ESP32-P4", "ESP32-C61", "ESP32-C2", "ESP8266", "STM32F103C8T6"] {
             assert_eq!(Chip::of(name), None, "{name}");
         }
         let chip = Chip::of("ESP32-C3").unwrap();
         let pin = |name: &str| chip.pin(name).map(|pin| pin.0);
         assert_eq!([pin("IO4"), pin("GPIO20/U0RXD"), pin("TXD"), pin("GPIO0/ADC1_CH0/XTAL_32K_P")], [Some(4), Some(20), Some(21), Some(0)]);
         assert_eq!([pin("GPIO12"), pin("IO22"), pin("3V3"), pin("EN")], [None; 4]);
+        // As KiCad's symbols have them, one of them with a slip.
+        for (chip, name, wanted) in [
+            ("ESP32", "SENSOR_VP", Some(36)), ("ESP32", "TXD0/IO1", Some(1)), ("ESP32", "SD_CLK/GPIO6", None), ("ESP32", "GPIO24", None),
+            ("ESP32", "DAC_1/GPIO2_CH8/GPIO25", Some(25)), ("ESP32", "32K_XN/GPIO33/ADC1_CH5", Some(33)), ("ESP32-S3", "U0TXD/PROG/GPIO43", Some(43)),
+            ("ESP32-S3", "RXD0", Some(44)), ("ESP32-S3", "USB_D-", Some(19)), ("ESP32-S2", "IO05", Some(5)), ("ESP32-C6", "TXD0", Some(16)),
+        ] {
+            assert_eq!(Chip::of(chip).unwrap().pin(name).map(|pin| pin.0), wanted, "{chip} {name}");
+        }
     }
 
     #[test]

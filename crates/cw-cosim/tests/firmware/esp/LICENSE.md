@@ -1,6 +1,6 @@
 # What is in these programs
 
-`c3.bin` is built from `esp.ino` by `../esp.sh`, with the package 3.3.0 of
+These are built from `esp.ino` by `../esp.sh`, one for each chip, with the package 3.3.0 of
 [arduino-esp32](https://github.com/espressif/arduino-esp32). Besides our own code it has parts of:
 
 - the Arduino core for the ESP32 and its libraries `SPI` and `Wire`: LGPL 2.1 or later, whose source is at that address, tag 3.3.0
