@@ -129,7 +129,7 @@ pub(crate) fn designs(lowered: &Lowered) -> impl Iterator<Item = &cw_doc::Fpga> 
 
 /// Where the programs made of designs are kept: with the user, not in the
 /// project, which may be someone else's.
-pub(crate) fn cache() -> Result<PathBuf, String> {
+pub fn cache() -> Result<PathBuf, String> {
     let named = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
     let folder = named("XDG_CACHE_HOME").or_else(|| named("LOCALAPPDATA")).or_else(|| Some(named("HOME")?.join(".cache")));
     Ok(folder.ok_or("there is no folder for what is built")?.join("circuitwright/gateware"))

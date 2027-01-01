@@ -3,6 +3,7 @@
 
 pub mod colours;
 pub mod language;
+pub mod server;
 
 pub use colours::{Colour, colours};
-pub use language::{LANGUAGES, Language, language_of};
+pub use language::{LANGUAGES, Language, language_of, languages};

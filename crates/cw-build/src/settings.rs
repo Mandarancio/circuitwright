@@ -34,6 +34,11 @@ pub fn take_along(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A folder as it is known however it was come to.
+fn whole(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+}
+
 /// How the code is edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -51,6 +56,28 @@ impl Editing {
     /// All of them, with their names.
     pub const ALL: [(Self, &'static str); 3] =
         [(Self::Standard, "Standard"), (Self::Vim, "Vim"), (Self::Helix, "Helix")];
+}
+
+/// What the user says of a language other than `.ecl`, where it is not as
+/// usual.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Language {
+    /// The language server, a program. An empty one is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    /// The endings of its files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    /// A command that takes the code and gives it back in order, with
+    /// `{file}` for its name. Without one, the server does it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formatter: Option<String>,
+    /// What begins a comment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 /// The application settings.
@@ -88,6 +115,14 @@ pub struct Settings {
     /// ids of `cw_core::tools`: `verilator = "/opt/verilator/bin/verilator"`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, String>,
+    /// The languages that are not as usual, or added:
+    /// `[languages.zig]`, `server = "zls"`, `files = ["zig"]`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub languages: BTreeMap<String, Language>,
+    /// The folders of the projects whose own commands may run: building
+    /// firmware does that, and some language servers do.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trusted: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -103,6 +138,8 @@ impl Default for Settings {
             strict: false,
             save_before_build: false,
             tools: BTreeMap::new(),
+            languages: BTreeMap::new(),
+            trusted: Vec::new(),
             scale: 1.0,
             keys: BTreeMap::new(),
         }
@@ -151,6 +188,19 @@ impl Settings {
             self.ambient_c = usual.ambient_c;
         }
         self
+    }
+
+    /// Whether the commands of a project may run.
+    pub fn trusts(&self, root: &Path) -> bool {
+        let root = whole(root);
+        self.trusted.iter().any(|trusted| root.starts_with(trusted))
+    }
+
+    /// The user says that they may.
+    pub fn trust(&mut self, root: &Path) {
+        if !self.trusts(root) {
+            self.trusted.push(whole(root));
+        }
     }
 
     /// Has all that calls other programs find them by these settings.

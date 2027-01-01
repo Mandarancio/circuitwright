@@ -21,6 +21,8 @@ use uuid::Uuid;
 use crate::drawing::Drawing;
 use crate::highlight::Highlight;
 
+pub mod code;
+
 /// How long an edit waits for the board's tracks. Most are there by then,
 /// and nothing flickers.
 const AT_ONCE: Duration = Duration::from_millis(30);
@@ -184,6 +186,8 @@ pub struct Workbench {
     /// Where in the buffer, in bytes, the editor should put the cursor
     /// for the user to go on there.
     pub pending_cursor: Option<usize>,
+    /// What is known of files in other languages.
+    pub code: code::Code,
     /// What the names in the project mean.
     names: Option<cw_lsp::Project>,
     /// What the code calls each part, by its reference.
@@ -289,6 +293,7 @@ impl Workbench {
             simulated: Vec::new(),
             selected_net: None,
             pending_cursor: None,
+            code: code::Code::default(),
             names: None,
             selected: None,
             nets: None,
@@ -438,6 +443,7 @@ impl Workbench {
             self.diagnostics.clear();
             self.names = None;
             self.watch(Vec::new());
+            self.serve();
             return;
         }
         let (document, mut diagnostics, files) = match self.open_file.clone() {
@@ -625,6 +631,7 @@ impl Workbench {
             },
         };
         self.visit(&path);
+        self.left();
         self.stash();
         self.buffer = draft.buffer;
         self.saved = draft.saved;
@@ -781,6 +788,7 @@ impl Workbench {
             write_file(&path, &self.buffer)?;
             self.saved = self.buffer.clone();
             self.rewatch(&path);
+            self.told_saved(&path);
         }
         Ok(())
     }
@@ -910,19 +918,28 @@ impl Workbench {
 
     /// What can be written at a byte of the buffer, and where the word there
     /// begins.
-    pub fn completions(&self, offset: usize) -> Option<(usize, Vec<cw_lsp::Completion>)> {
+    pub fn completions(&mut self, offset: usize) -> Option<(usize, Vec<cw_lsp::Completion>)> {
+        if let Some(language) = self.language() {
+            return self.code_completions(language, offset);
+        }
         let (names, file) = self.names()?;
         Some(names.complete(file, &self.buffer, offset))
     }
 
     /// Where what is at a byte of the buffer is defined.
-    pub fn definition(&self, offset: usize) -> Option<cw_lsp::Place> {
+    pub fn definition(&mut self, offset: usize) -> Option<cw_lsp::Place> {
+        if self.language().is_some() {
+            return self.code_definition(offset);
+        }
         let (names, file) = self.names()?;
         names.definition(file, offset)
     }
 
     /// The name at a byte of the buffer.
     pub fn name_at(&self, offset: usize) -> Option<(usize, usize)> {
+        if self.language().is_some() {
+            return self.code_name_at(offset);
+        }
         let (names, file) = self.names()?;
         names.index.at(file, offset).map(|used| (used.span.start, used.span.end))
     }
@@ -939,14 +956,20 @@ impl Workbench {
 
     /// Every place in the project that means what is at a byte of the
     /// buffer.
-    pub fn uses(&self, offset: usize) -> Vec<cw_lsp::Place> {
+    pub fn uses(&mut self, offset: usize) -> Vec<cw_lsp::Place> {
+        if self.language().is_some() {
+            return self.code_uses(offset);
+        }
         let Some(open) = &self.open_file else { return Vec::new() };
         cw_lsp::references(&self.root, open, offset, &|path| self.unsaved_text(path))
     }
 
     /// What there is to tell about the name at a byte of the buffer, as
     /// Markdown, with what the last simulation says of it.
-    pub fn hover(&self, offset: usize) -> Option<String> {
+    pub fn hover(&mut self, offset: usize) -> Option<String> {
+        if self.language().is_some() {
+            return self.code_hover(offset);
+        }
         let (names, file) = self.names()?;
         let hover = names.hover(file, offset)?;
         let mut text = hover.text;
@@ -965,13 +988,20 @@ impl Workbench {
 
     /// The name at a byte of the buffer, or why it cannot be another.
     pub fn renamable(&self, offset: usize) -> Result<String, String> {
+        if self.language().is_some() {
+            return self.code_renamable(offset);
+        }
         let (names, file) = self.names().ok_or("There is no name here")?;
         cw_lsp::renamable(names, file, offset).map(|name| name.0)
     }
 
     /// Gives what is at a byte of the buffer another name in every file of
-    /// the project, without saving them. The cursor stays at the name.
-    pub fn rename(&mut self, offset: usize, new: &str) -> Result<(), String> {
+    /// the project, without saving them. The cursor stays at the name. Returns
+    /// `false` while the language server of another language thinks.
+    pub fn rename(&mut self, offset: usize, new: &str) -> Result<bool, String> {
+        if self.language().is_some() {
+            return self.code_rename(offset, new);
+        }
         let open = self.open_file.clone().ok_or("There is no name here")?;
         let edits =
             cw_lsp::rename(&self.root, &open, offset, new, &|path| self.unsaved_text(path))?;
@@ -1003,7 +1033,7 @@ impl Workbench {
                 _ => format!("Renamed in {count} places of {files} files, not saved yet"),
             });
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Opens a file with the cursor at a place in it.

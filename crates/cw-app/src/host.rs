@@ -31,13 +31,17 @@ pub struct Host {
     title: Option<String>,
     /// The guide to the tools, over the welcome dialog.
     setup: Option<(Setup, Settings)>,
+    /// Whether the editor may start language servers.
+    servers: bool,
+    /// Whether the project that is entered next was made here just now.
+    made: bool,
 }
 
 impl Host {
     /// The window on a project.
     pub fn open(launched: Launched, config: PathBuf) -> Self {
         let mut host =
-            Self { config, desk: None, root: None, welcome: None, next: None, told: None, title: None, setup: None };
+            Self { config, desk: None, root: None, welcome: None, next: None, told: None, title: None, setup: None, servers: false, made: false };
         host.enter(launched);
         host
     }
@@ -56,7 +60,18 @@ impl Host {
             told: None,
             title: Some("Circuitwright".into()),
             setup: None,
+            servers: false,
+            made: false,
         }
+    }
+
+    /// The same with language servers, which are programs of their own.
+    pub fn with_servers(mut self) -> Self {
+        self.servers = true;
+        if let Some(desk) = &mut self.desk {
+            desk.servers = true;
+        }
+        self
     }
 
     /// Draws a frame, once [`theme::apply`] has been.
@@ -167,7 +182,11 @@ impl Host {
                 return;
             }
             Choice::Open(path) => launch::existing(&path),
-            Choice::Create { parent, name, kind } => launch::create(&parent, &name, kind),
+            Choice::Create { parent, name, kind } => {
+                let made = launch::create(&parent, &name, kind);
+                self.made = made.is_ok();
+                made
+            }
             Choice::Imported { entry, told } => {
                 self.told = Some(told);
                 launch::existing(&entry)
@@ -219,7 +238,13 @@ impl Host {
         }
         // Not worth a word: the next one may be kept again.
         let _ = Recent::add(&self.recent(), &file);
-        self.desk = Some(Desk::new(workbench, shell, files));
+        let mut desk = Desk::new(workbench, shell, files);
+        desk.servers = self.servers;
+        if std::mem::take(&mut self.made) {
+            // All that is in it is ours.
+            desk.trust();
+        }
+        self.desk = Some(desk);
         self.root = Some(file);
     }
 

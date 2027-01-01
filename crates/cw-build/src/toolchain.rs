@@ -75,6 +75,8 @@ pub fn build(recipe: &Recipe) -> Result<String, String> {
     };
     let mut prepare = cmake();
     prepare.arg("-S").arg(&recipe.source).arg("-B").arg(&recipe.build);
+    // By this the language server finds the headers.
+    prepare.arg("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON");
     // A project of STM32CubeMX has its compiler in a file, which only its own
     // presets name.
     let file = recipe.source.join("cmake/gcc-arm-none-eabi.cmake");

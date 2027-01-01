@@ -52,8 +52,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Invocation::Welcome => show(Host::welcome(&cwd, config())),
-        Invocation::Open(launched) => show(Host::open(*launched, config())),
+        Invocation::Welcome => show(Host::welcome(&cwd, config()).with_servers()),
+        Invocation::Open(launched) => show(Host::open(*launched, config()).with_servers()),
     }
 }
 

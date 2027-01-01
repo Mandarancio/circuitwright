@@ -122,6 +122,7 @@ pub fn show(
     };
 
     ui.painter().rect_filled(ui.max_rect(), 0.0, theme::CANVAS);
+    super::languages::note(ui, workbench);
     if modes.on() {
         egui::TopBottomPanel::bottom(id.with("mode"))
             .frame(egui::Frame::NONE)
@@ -240,16 +241,12 @@ pub fn show(
         }
 
         let mut told = false;
-        for problem in &workbench.diagnostics {
-            if problem.span.is_empty() || !workbench.is_here(problem.span) {
-                continue;
-            }
-            let colour = match problem.severity {
-                cw_lang::Severity::Error => theme::BAD,
-                cw_lang::Severity::Warning => theme::WARN,
-            };
+        let own = workbench.diagnostics.iter().filter(|problem| !problem.span.is_empty() && workbench.is_here(problem.span));
+        let own = own.map(|problem| (problem.span.start..problem.span.end, problem.severity == cw_lang::Severity::Error, problem.message.as_str()));
+        for (span, is_error, message) in own.chain(workbench.code_problems_here()) {
+            let colour = if is_error { theme::BAD } else { theme::WARN };
             let text = &workbench.buffer;
-            let (start, end) = (place(text, problem.span.start), place(text, problem.span.end));
+            let (start, end) = (place(text, span.start), place(text, span.end));
             // Over several lines, only the first is marked.
             let right = if end.top() > start.top() { start.right() + 24.0 } else { end.left() };
             let mark =
@@ -259,7 +256,7 @@ pub fn show(
             let row = Rect::from_x_y_ranges(gutter.left()..=mark.right(), mark.y_range());
             if ui.rect_contains_pointer(row) {
                 told = true;
-                output.response.clone().on_hover_text_at_pointer(&problem.message);
+                output.response.clone().on_hover_text_at_pointer(message);
             }
         }
 

@@ -46,7 +46,7 @@ come first in a release.
 - [x] The wizard fetches the Pico SDK, for which no package manager has an entry
 - [x] It ends with a real trial: build and run the lamp's firmware, and a small FPGA design
 - [x] It is offered on the first start, and wherever a missing tool stops something. The Live view does so already
-- [ ] The language servers of R27 in it
+- [x] The language servers of R27 in it
 - [x] The steps for Verilator, the Arm toolchain and the Pico SDK on the installation page, which only lists them now
 - [x] Tutorial: firmware on the board, from an empty project to a passing test (also the guide that the release of 0.2.0 asks for)
 - [x] Tutorial: an FPGA design on the board
@@ -95,10 +95,10 @@ GDB on the simulated board.
 
 - [x] Tree-sitter colours for C, C++, Rust, Verilog, VHDL, CMake and TOML, in place of today's Rust colours for all
 - [x] A Tree-sitter grammar for `.ecl`, which other editors can use too
-- [ ] Language servers for completion, live errors, go to definition and rename
-  - [ ] The usual ones: clangd for C and C++, rust-analyzer for Rust, and one each for Verilog and VHDL
-  - [ ] clangd gets the `compile_commands.json` of the build
-- [ ] A page of the settings for languages: server, arguments, file types and formatter, with usual ones that work and a way to add a language
+- [x] Language servers for completion, live errors, go to definition and rename
+  - [x] The usual ones: clangd for C and C++, rust-analyzer for Rust, and one each for Verilog and VHDL
+  - [x] clangd gets the `compile_commands.json` of the build
+- [x] A page of the settings for languages: server, arguments, file types and formatter, with usual ones that work and a way to add a language
 
 ## R28: building programs
 
@@ -110,4 +110,4 @@ GDB on the simulated board.
 - [ ] Errors of the compiler in the Problems view, with a click to the line
 - [ ] Settings for the environment of a build: compiler, path of the SDK and command, for each project or chip
 - [ ] Firmware in Rust, built with Cargo
-- [ ] Ask before running a build or a server's command that comes with someone else's project
+- [x] Ask before running a build or a server's command that comes with someone else's project

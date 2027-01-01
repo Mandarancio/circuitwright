@@ -49,6 +49,7 @@ What they are for:
 | ngspice as a library, `libngspice` | firmware that reads `analog` nets |
 | [Poppler](https://poppler.freedesktop.org) | rules out of data sheets |
 | [Verilator](https://verilator.org) 5, make and a C++ compiler | running an FPGA's design on the circuit |
+| [clangd](https://clangd.llvm.org/installation), [rust-analyzer](https://rust-analyzer.github.io/book/installation.html), [Verible](https://github.com/chipsalliance/verible/releases), [vhdl_ls](https://github.com/VHDL-LS/rust_hdl/releases) | [completion and errors](editors.md#other-languages) in C, Rust, Verilog and VHDL |
 | [Ollama](https://ollama.com) | the assistant, with a model on this computer |
 | [GHDL](https://github.com/ghdl/ghdl/releases) 3 | an FPGA's design in VHDL |
 | [Yosys and nextpnr](https://github.com/YosysHQ/oss-cad-suite-build/releases) for your FPGA, `nextpnr-ice40` or `nextpnr-ecp5` | the timing of an FPGA's design |

@@ -382,6 +382,81 @@ fn strictness_and_kicads_rules_are_set_in_the_settings() {
     assert!(window.desk.workbench.buffer.contains("hole_size"));
 }
 
+/// The editor with the language servers that are installed, for C and for
+/// Verilog. The others are tried in `cw-code/tests/servers.rs`.
+#[test]
+fn servers_help_with_other_languages() {
+    let has = |id: &str| cw_core::tools::place(id).is_some();
+    if !has(cw_core::tools::CLANGD) || !has(cw_core::tools::VERIBLE) {
+        return eprintln!("skipped: no clangd or no Verible");
+    }
+    let dir = std::env::temp_dir().join(format!("desk-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("rtl")).unwrap();
+    std::fs::write(dir.join("main.ecl"), CODE).unwrap();
+    let c = "static int lamp_count;\nint main(void) {\n    lamp_count = 1;\n    return lamp_;\n}\n";
+    std::fs::write(dir.join("a.c"), c).unwrap();
+    std::fs::write(dir.join("rtl/top.v"), "module top(input wire clk);\n  lamp u1(.clk(clk));\nendmodule\n").unwrap();
+    std::fs::write(dir.join("rtl/lamp.v"), "module lamp(input wire clk);\nendmodule\n").unwrap();
+    let mut window = Window::on(dir.clone());
+    window.desk.servers = true;
+    let until = |window: &mut Window, what: &str, done: &dyn Fn(&mut Window) -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            window.frame(vec![]);
+            if done(window) {
+                return;
+            }
+            assert!(std::time::Instant::now() < end, "no {what}: {:?} {:?}", window.desk.workbench.message, window.desk.workbench.code_problems());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let put = |window: &mut Window, file: &str, text: &str| {
+        window.desk.workbench.open_path(dir.join(file));
+        let at = window.desk.workbench.buffer.find(text).unwrap() + text.len();
+        window.desk.workbench.pending_cursor = Some(at);
+        window.frame(vec![]);
+        window.frame(vec![]);
+    };
+    put(&mut window, "a.c", "return lamp");
+    until(&mut window, "problem", &|window| window.desk.workbench.code_problems().iter().any(|problem| problem.line == 4 && problem.is_error));
+    assert_eq!(window.desk.workbench.code_problems_here()[0].0, c.find("lamp_;").unwrap()..c.find("lamp_;").unwrap() + 5);
+
+    // Words, as they are typed.
+    put(&mut window, "a.c", "return lamp_");
+    window.frame(vec![Event::Text("c".into())]);
+    until(&mut window, "word", &|window| window.desk.helper.offered().contains(&"lamp_count"));
+    window.press(Modifiers::NONE, EguiKey::Tab);
+    until(&mut window, "sound code", &|window| window.desk.workbench.code_problems().is_empty());
+    assert!(window.desk.workbench.buffer.contains("return lamp_count;"));
+
+    let ctx = window.ctx.clone();
+    window.desk.perform(Command::GoToDefinition, &ctx);
+    until(&mut window, "definition", &|window| window.desk.helper.cursor(&window.desk.workbench) == Some("static int ".len()));
+    window.desk.perform(Command::FindUses, &ctx);
+    until(&mut window, "uses", &|window| window.desk.helper.is_open());
+    window.press(Modifiers::NONE, EguiKey::Escape);
+    window.desk.perform(Command::Rename, &ctx);
+    window.frame(vec![]);
+    window.frame(vec![Event::Text("lights".into())]);
+    window.press(Modifiers::NONE, EguiKey::Enter);
+    until(&mut window, "new name", &|window| window.desk.workbench.buffer.matches("lights").count() == 3);
+    assert!(!window.desk.helper.is_open());
+    window.desk.perform(Command::Format, &ctx);
+    until(&mut window, "order", &|window| window.desk.workbench.buffer.contains("\n  return lights;"));
+
+    // Verilog, over two files, and words of the text where the server has none.
+    put(&mut window, "rtl/top.v", "  lam");
+    until(&mut window, "module", &|window| {
+        window.desk.perform(Command::GoToDefinition, &window.ctx.clone());
+        window.desk.workbench.open_file.as_ref().is_some_and(|open| open.ends_with("lamp.v"))
+    });
+    put(&mut window, "rtl/top.v", "u1(.clk(clk));");
+    window.frame(vec![Event::Text(" ".into())]);
+    window.frame(vec![Event::Text("e".into())]);
+    window.frame(vec![]);
+    assert!(window.desk.helper.offered().contains(&"endmodule"), "{:?}", window.desk.helper.offered());
+}
+
 /// A build reads the disk, so what is unsaved is asked about, until the user
 /// says that it is always to be saved.
 #[test]
@@ -404,7 +479,13 @@ fn a_build_asks_about_unsaved_sources() {
     let on_disk = || std::fs::read_to_string(dir.join("fw/main.c")).unwrap();
 
     edit(&mut window, "new");
+    // First of all whether what is in the project may run.
     window.desk.perform(Command::BuildFirmware, &ctx);
+    window.click("Cancel");
+    assert!(window.desk.waiting.is_none() && window.desk.settings.trusted.is_empty());
+    window.desk.perform(Command::BuildFirmware, &ctx);
+    window.click("Trust it and build");
+    assert!(window.desk.settings.trusts(&dir));
     assert!(!window.desk.workbench.live.is_building());
     window.frame(vec![]);
     assert!(find(&window.frame(vec![]), "It reads these files from the disk, where your changes are not yet:").is_some());
@@ -1641,7 +1722,7 @@ fn a_part_is_made_from_a_package_and_used() {
     let create = window.find("Create");
     window.tap(create);
     assert!(window.desk.shelf.making.is_none());
-    let workbench = &window.desk.workbench;
+    let workbench = &mut window.desk.workbench;
     assert!(workbench.buffer.contains("import \"parts.ecl\"") && workbench.buffer.contains("U1 = sensor\n"));
     assert!(!workbench.outdated(), "{:?}", workbench.diagnostics);
     let labels: Vec<String> = {

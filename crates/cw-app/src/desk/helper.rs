@@ -38,6 +38,8 @@ struct Renaming {
     old: String,
     problem: Option<String>,
     fresh: bool,
+    /// Whether a language server thinks about it.
+    waits: bool,
 }
 
 struct Uses {
@@ -56,9 +58,13 @@ pub struct Helper {
     uses: Option<Uses>,
     /// Whether the user asked for the list.
     asked: bool,
+    /// The cursor for which a language server looks for words.
+    waiting: Option<usize>,
     /// For how many frames more the editor asks for the keyboard. egui does
     /// not give it while the last frame had a dialog.
     focus: u8,
+    /// What a language server has not answered yet.
+    later: Option<Command>,
 }
 
 impl Helper {
@@ -116,7 +122,9 @@ impl Helper {
 
     /// Does what a command asks about the name at the cursor.
     pub fn perform(&mut self, command: Command, workbench: &mut Workbench) {
-        let Some(offset) = self.cursor(workbench).filter(|_| workbench.names().is_some()) else {
+        let known = workbench.names().is_some() || workbench.language().is_some();
+        self.later = None;
+        let Some(offset) = self.cursor(workbench).filter(|_| known) else {
             workbench.message = Some("Put the cursor in the code first".into());
             return;
         };
@@ -124,10 +132,15 @@ impl Helper {
             Command::Complete => self.asked = true,
             Command::GoToDefinition => match workbench.definition(offset) {
                 Some(place) => workbench.go_to_place(&place),
+                None if workbench.waits() => self.later = Some(command),
                 None => workbench.message = Some("There is no definition to go to here".into()),
             },
             Command::FindUses => {
                 let places = workbench.uses(offset);
+                if workbench.waits() {
+                    self.later = Some(command);
+                    return;
+                }
                 let line = |place: Place| {
                     let text = workbench.text_of(&place.path).unwrap_or_default();
                     let before = text.get(..place.start).unwrap_or_default();
@@ -151,7 +164,7 @@ impl Helper {
                 Ok(old) => {
                     let text = old.clone();
                     self.renaming =
-                        Some(Renaming { offset, text, old, problem: None, fresh: true });
+                        Some(Renaming { offset, text, old, problem: None, fresh: true, waits: false });
                 }
                 Err(problem) => workbench.message = Some(problem),
             },
@@ -160,7 +173,11 @@ impl Helper {
                 let letters = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
                 let before = letters(&workbench.buffer[..offset]);
                 let next = workbench.buffer[offset..].starts_with(|c: char| !c.is_whitespace());
-                let text = cw_lang::format::format(&workbench.buffer);
+                let text = match workbench.formatted() {
+                    Some(Ok(text)) => text,
+                    Some(Err(why)) => return workbench.message = Some(why),
+                    None => return self.later = Some(command),
+                };
                 if text != workbench.buffer {
                     let mut at = text.char_indices().filter(|(_, c)| !c.is_whitespace());
                     let place = match next {
@@ -223,7 +240,8 @@ impl Helper {
 
     /// Brings the list up to date with the cursor, in bytes. `typed` is what
     /// was typed in this frame.
-    pub fn follow(&mut self, workbench: &Workbench, cursor: Option<usize>, typed: Option<char>) {
+    pub fn follow(&mut self, workbench: &mut Workbench, cursor: Option<usize>, typed: Option<char>) {
+        let waited = self.waiting.take().is_some_and(|waiting| Some(waiting) == cursor);
         let asked = std::mem::take(&mut self.asked);
         let Some(cursor) = cursor else {
             self.offer = None;
@@ -231,9 +249,12 @@ impl Helper {
         };
         self.cursor = Some((workbench.open_file.clone(), cursor));
         let letter = |c: char| c.is_alphanumeric() || c == '_';
-        let begins = typed.is_some_and(|c| letter(c) || c == '.' || c == '"');
+        let other = workbench.language().is_some();
+        let before = &workbench.buffer[..cursor];
+        let arrow = other && typed.is_some() && (before.ends_with("->") || before.ends_with("::"));
+        let begins = arrow || typed.is_some_and(|c| letter(c) && !(other && c.is_numeric()) || c == '.' || c == '"' && !other);
         let same = self.offer.as_ref().is_some_and(|offer| offer.cursor == cursor);
-        if same && !asked {
+        if same && !asked && !waited {
             return;
         }
         // A list that is open stays while its word is edited.
@@ -245,10 +266,15 @@ impl Helper {
             word.is_some_and(|word| !word.is_empty() && word.chars().all(fits))
         });
         self.offer = None;
-        if !(begins || asked || stays) {
+        if !(begins || asked || stays || waited) {
             return;
         }
-        let Some((start, all)) = workbench.completions(cursor) else { return };
+        let found = workbench.completions(cursor);
+        if workbench.waits() {
+            self.waiting = Some(cursor);
+            self.asked = asked;
+        }
+        let Some((start, all)) = found else { return };
         let word = workbench.buffer[start..cursor].to_lowercase();
         // What a library has was looked for by more than its name.
         let found = |c: &Completion| c.sort == Sort::Library;
@@ -320,6 +346,9 @@ impl Helper {
 
     /// Draws the dialog that is open.
     pub fn dialogs(&mut self, ctx: &egui::Context, workbench: &mut Workbench) {
+        if let Some(command) = self.later.take() {
+            self.perform(command, workbench);
+        }
         self.rename_dialog(ctx, workbench);
         self.uses_dialog(ctx, workbench);
     }
@@ -348,7 +377,7 @@ impl Helper {
                 .desired_width(f32::INFINITY);
             let field = ui.add(field);
             if field.changed() {
-                renaming.problem = None;
+                (renaming.problem, renaming.waits) = (None, false);
             }
             go = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             if renaming.fresh || go {
@@ -358,6 +387,7 @@ impl Helper {
             ui.add_space(4.0);
             match &renaming.problem {
                 Some(problem) => ui.colored_label(theme::BAD, problem),
+                None if renaming.waits => ui.weak("The language server looks for it…"),
                 None => ui.weak("In every file of the project. Nothing is saved yet."),
             };
             ui.add_space(8.0);
@@ -370,9 +400,11 @@ impl Helper {
         if modal.inner || (modal.should_close() && !go) {
             return;
         }
-        if go {
+        if go || renaming.waits {
+            renaming.waits = false;
             match workbench.rename(renaming.offset, &renaming.text) {
-                Ok(()) => return,
+                Ok(true) => return,
+                Ok(false) => renaming.waits = true,
                 Err(problem) => renaming.problem = Some(problem),
             }
         }

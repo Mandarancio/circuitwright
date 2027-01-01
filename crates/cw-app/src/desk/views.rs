@@ -1244,7 +1244,8 @@ fn problems(ui: &mut Ui, workbench: &mut Workbench, strict: bool) {
 fn own_problems(ui: &mut Ui, workbench: &mut Workbench, strict: bool) {
     suggested(ui, workbench);
     let (open, nets) = workbench.without_track();
-    if workbench.diagnostics.is_empty() && workbench.pcb.violations.is_empty() && open == 0 {
+    let others = workbench.code_problems();
+    if others.is_empty() && workbench.diagnostics.is_empty() && workbench.pcb.violations.is_empty() && open == 0 {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
             let icon = Icon::View(View::Tests);
@@ -1276,6 +1277,21 @@ fn own_problems(ui: &mut Ui, workbench: &mut Workbench, strict: bool) {
             }
         });
     }
+    let mut line = None;
+    for problem in &others {
+        ui.horizontal(|ui| {
+            icons::dot(ui, if problem.is_error { theme::BAD } else { theme::WARN });
+            if workbench.open_file.as_deref() != Some(problem.path.as_path()) {
+                ui.weak(crate::workbench::file_name(&problem.path));
+            }
+            ui.monospace(RichText::new(format!("{}:{}", problem.line, problem.column)).color(theme::FAINT));
+            // Some tell much more in the lines after.
+            let first = problem.message.lines().next().unwrap_or_default();
+            if ui.selectable_label(false, first).on_hover_text(&problem.message).clicked() {
+                line = Some(problem);
+            }
+        });
+    }
     for violation in &workbench.pcb.violations {
         ui.horizontal(|ui| {
             icons::dot(ui, theme::WARN);
@@ -1294,6 +1310,9 @@ fn own_problems(ui: &mut Ui, workbench: &mut Workbench, strict: bool) {
     }
     if let Some(span) = goal {
         workbench.go_to(span);
+    }
+    if let Some(problem) = line {
+        workbench.go_to_line(&problem.path, problem.line, problem.column);
     }
 }
 

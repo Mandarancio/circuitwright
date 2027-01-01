@@ -22,7 +22,8 @@ renames and `Ctrl+Shift+I` formats. `Ctrl+E` opens a file of the project by some
 letters of its name, and `Ctrl+Shift+E` lists the files that were open, the last
 one first: `Enter` goes back to it.
 
-C, C++, Rust, Verilog, VHDL, CMake and TOML have their colours too.
+C, C++, Rust, Verilog, VHDL, CMake and TOML have their colours too, and the same keys work in them when the language
+server of that language is installed: see [other languages](#other-languages).
 
 With `Settings` → `General` → `Editing` it has the modes and the keys of Vim or
 of Helix. The line below the code shows the mode and what is typed of a command.
@@ -44,11 +45,45 @@ code; a double click puts the cursor there to write.
 The window's own keys, such as `Ctrl+B` to build and `Ctrl+W` to close an area,
 come first. They can be changed under `Settings` → `Keys`.
 
+## Other languages
+
+For firmware and FPGA designs the application's editor asks the language servers that you may know from other
+editors. They are programs of their own. `File` → `Set up tools…` → `Help with the code` installs those that your system
+has packages of, and tells where to get the others:
+
+| Language | Server | Note |
+|---|---|---|
+| C, C++ | [clangd](https://clangd.llvm.org/installation) | Build the firmware once: then it knows the headers of the SDK |
+| Rust | [rust-analyzer](https://rust-analyzer.github.io/book/installation.html) | Runs build scripts of the project, so you are asked first |
+| Verilog | [Verible](https://github.com/chipsalliance/verible/releases) | Has no completion of its own: the words of the file are offered |
+| VHDL | [vhdl_ls](https://github.com/VHDL-LS/rust_hdl/releases) | Without a `vhdl_ls.toml` it gets all VHDL files of the project |
+
+Errors are marked as you type, and are in the Problems view with a click to the line. A new name goes into all files,
+unsaved; it is refused when the server has not read the whole project yet, or the name is of a library.
+
+`Settings` → `Languages` has for each language the server, its arguments, the file types and a formatter: a command that
+reads the code and writes it in order, such as `clang-format --assume-filename={file}`. `Add a language` takes any
+server that speaks the protocol. In `settings.toml` this is:
+
+```toml
+[languages.zig]
+server = "zls"
+files = ["zig"]
+comment = "//"
+
+[languages.verilog]
+args = ["--ruleset=default"]
+```
+
+A server is only ever started from these settings. A project cannot name one.
+
+## Your editor
+
 Put `circuitwright-cli` on your path first: `cargo xtask install`.
 
 A project is the folder with a `main.ecl` nearest to the file.
 
-## Emacs
+### Emacs
 
 Needs Emacs 29 or later.
 
@@ -61,7 +96,7 @@ Needs Emacs 29 or later.
 `M-.` goes to a definition, `M-?` finds uses, `C-M-i` completes, and
 `M-x eglot-rename` and `M-x eglot-format-buffer` do the rest.
 
-## Neovim
+### Neovim
 
 Needs Neovim 0.11 or later.
 
@@ -89,7 +124,7 @@ cp queries/highlights.scm ~/.config/nvim/queries/ecl/
 vim.api.nvim_create_autocmd("FileType", { pattern = "ecl", callback = function() vim.treesitter.start() end })
 ```
 
-## Helix
+### Helix
 
 In `languages.toml`:
 

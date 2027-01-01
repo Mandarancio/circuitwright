@@ -21,6 +21,7 @@ mod rich;
 mod shelf;
 mod icons;
 mod keys;
+mod languages;
 mod preferences;
 pub(crate) mod setup;
 #[cfg(test)]
@@ -129,6 +130,10 @@ pub struct Desk {
     /// The KiCad sheet's editor, when the project has one.
     shell: Option<Shell>,
     files: Files,
+    /// Whether language servers may run. They do not in tests.
+    pub servers: bool,
+    /// What waits for the user to trust the project.
+    wants_trust: Option<Command>,
     /// The layout as it was last read or written.
     stored: Layout,
     settings: Settings,
@@ -255,6 +260,8 @@ impl Desk {
             reading: None,
             looked: 0.0,
             autosaved: 0.0,
+            servers: false,
+            wants_trust: None,
         }
     }
 
@@ -262,6 +269,15 @@ impl Desk {
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.look_around(ctx);
         self.follow_settings(ctx);
+        if self.servers {
+            let ctx = ctx.clone();
+            self.workbench.use_servers(std::sync::Arc::new(move || ctx.request_repaint()));
+        }
+        // Not while the user is still writing them.
+        if self.preferences.is_none() {
+            self.workbench.follow_languages(&self.settings);
+        }
+        self.workbench.poll_servers();
         self.closing(ctx);
         let mut commands = self.keys(ctx);
         self.top_bar(ctx, &mut commands);
@@ -294,6 +310,7 @@ impl Desk {
         }
         self.question(ctx);
         self.question_before_build(ctx);
+        self.question_of_trust(ctx);
         self.workbench.poll_timing();
         if self.workbench.live.poll() {
             commands.push(Command::RunLive);
@@ -311,6 +328,7 @@ impl Desk {
         if now - self.looked >= LOOK {
             self.looked = now;
             self.workbench.check_disk();
+            self.workbench.serve();
             if self.shows(View::Files) {
                 self.workbench.rescan();
             }
@@ -492,7 +510,7 @@ impl Desk {
 
     /// Does what a menu, a key or the palette asked for.
     pub fn perform(&mut self, command: Command, ctx: &egui::Context) {
-        if !self.waits(command) {
+        if !self.distrusts(command) && !self.waits(command) {
             self.go(command, ctx);
         }
     }
@@ -1041,7 +1059,7 @@ impl Desk {
         bar.show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let mut count =
-                    self.workbench.diagnostics.len() + self.workbench.pcb.violations.len();
+                    self.workbench.diagnostics.len() + self.workbench.code_problems().len() + self.workbench.pcb.violations.len();
                 if self.settings.strict {
                     count += self.workbench.without_track().0;
                 }
@@ -1651,6 +1669,62 @@ impl Desk {
         if go {
             self.waiting = None;
             self.go(command, ctx);
+        }
+    }
+
+    /// The commands of this project may run.
+    pub fn trust(&mut self) {
+        self.settings.trust(&self.workbench.root);
+    }
+
+    /// Whether a command has to wait, for it runs what the project brings
+    /// along and the user has not said yet that it may.
+    fn distrusts(&mut self, command: Command) -> bool {
+        let runs = matches!(command, Command::BuildFirmware | Command::BuildAndRun) && !self.workbench.recipes.is_empty();
+        if !runs || self.settings.trusts(&self.workbench.root) {
+            return false;
+        }
+        self.wants_trust = Some(command);
+        true
+    }
+
+    /// Asks whether the commands of this project may run.
+    fn question_of_trust(&mut self, ctx: &egui::Context) {
+        let server = self.workbench.code.wants_trust;
+        if self.wants_trust.is_none() && !server {
+            return;
+        }
+        let (mut yes, mut no) = (false, false);
+        let modal = egui::Modal::new(Id::new("trust")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Do you trust this project?");
+            ui.add_space(4.0);
+            ui.label(match server {
+                true => "This language server runs build scripts of the project, with all that you may do on this computer.",
+                false => "Building runs the commands in its files, such as CMakeLists.txt, with all that you may do on this computer.",
+            });
+            ui.add_space(4.0);
+            ui.label("Say yes for your own projects, and for those of people that you trust. You are asked once for each.");
+            ui.add_space(4.0);
+            ui.monospace(self.workbench.root.display().to_string());
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let word = if server { "Trust it" } else { "Trust it and build" };
+                let button = egui::Button::new(RichText::new(word).color(Color32::WHITE)).fill(theme::ACCENT.gamma_multiply(0.8));
+                yes = ui.add(button).clicked();
+                no = ui.button("Cancel").clicked();
+            });
+        });
+        if !(yes || no || modal.should_close()) {
+            return;
+        }
+        self.workbench.code.wants_trust = false;
+        let command = self.wants_trust.take();
+        if yes {
+            self.settings.trust(&self.workbench.root);
+            if let Some(command) = command {
+                self.perform(command, ctx);
+            }
         }
     }
 

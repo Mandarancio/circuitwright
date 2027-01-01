@@ -38,7 +38,8 @@
   JLCPCB and LCSC; import from SnapMagic, Ultra Librarian and SamacSys.
 - **Editing:** completion, renaming and go to definition, with the keys of Vim
   or Helix if you like. The [language server](editors.md) brings the same
-  names and errors to Emacs, Neovim and Helix.
+  names and errors to Emacs, Neovim and Helix. In C, C++, Rust, Verilog and VHDL the editor has the same by
+  [their own language servers](editors.md#other-languages).
 - **Assistant:** optional, with a local model through Ollama or any server that
   speaks OpenAI's protocol. It changes your code only when you accept.
 

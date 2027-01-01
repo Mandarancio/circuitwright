@@ -26,6 +26,7 @@ enum Tab {
     #[default]
     General,
     Checks,
+    Languages,
     Tools,
     Keys,
 }
@@ -40,6 +41,7 @@ pub struct Preferences {
     word: Option<String>,
     query: String,
     toolbox: Toolbox,
+    languages: super::languages::Page,
     /// The guide that is open over this.
     setup: Option<Setup>,
     /// Whether the licence of EasyEDA is shown, to be accepted.
@@ -76,7 +78,7 @@ impl Preferences {
             ui.horizontal(|ui| {
                 ui.heading("Settings");
                 ui.add_space(12.0);
-                for (tab, name) in [(Tab::General, "General"), (Tab::Checks, "Checks"), (Tab::Tools, "Tools"), (Tab::Keys, "Keys")] {
+                for (tab, name) in [(Tab::General, "General"), (Tab::Checks, "Checks"), (Tab::Languages, "Languages"), (Tab::Tools, "Tools"), (Tab::Keys, "Keys")] {
                     if ui.selectable_label(self.tab == tab, name).clicked() {
                         (self.tab, self.catching, self.word) = (tab, None, None);
                     }
@@ -96,6 +98,11 @@ impl Preferences {
                     Tab::Checks => {
                         scroll("checks").show(ui, |ui| open = !self.checks_tab(ui, settings, workbench, commands));
                     }
+                    Tab::Languages => {
+                        if scroll("languages").show(ui, |ui| self.languages.ui(ui, settings)).inner {
+                            self.setup = Some(Setup::new(Some("languages")));
+                        }
+                    }
                     Tab::Tools => {
                         let wanted = scroll("tools").show(ui, |ui| self.toolbox.tab(ui, settings)).inner;
                         self.setup = wanted.map(|goal| Setup::new(Some(goal.id))).or(self.setup.take());
@@ -113,7 +120,7 @@ impl Preferences {
             // Over the settings, which stay and look anew after it.
             match setup.ui(ctx, settings) {
                 true => self.setup = Some(setup),
-                false => self.toolbox = Toolbox::default(),
+                false => (self.toolbox, self.languages) = Default::default(),
             }
             return true;
         }

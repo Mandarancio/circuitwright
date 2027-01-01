@@ -47,8 +47,12 @@ pub const AVR: &str = "avr";
 pub const SIMAVR: &str = "simavr";
 pub const RENODE: &str = "renode";
 pub const OLLAMA: &str = "ollama";
+pub const CLANGD: &str = "clangd";
+pub const RUST_ANALYZER: &str = "rust-analyzer";
+pub const VERIBLE: &str = "verible";
+pub const VHDL_LS: &str = "vhdl-ls";
 
-pub const TOOLS: [Tool; 17] = [
+pub const TOOLS: [Tool; 21] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -160,6 +164,25 @@ pub const TOOLS: [Tool; 17] = [
         packages: &[("pacman", "ollama"), ("dnf", "ollama"), ("brew", "ollama"), ("winget", "Ollama.Ollama")],
         ..program(OLLAMA, "Ollama", "Runs language models on this computer, for the assistant", "ollama")
     },
+    Tool {
+        least: Some((14, 0)),
+        site: "https://clangd.llvm.org/installation",
+        packages: &[("pacman", "clang"), ("apt", "clangd"), ("dnf", "clang-tools-extra"), ("winget", "LLVM.LLVM")],
+        ..program(CLANGD, "clangd", "Knows C and C++, for the editor", "clangd")
+    },
+    Tool {
+        site: "https://rust-analyzer.github.io/book/installation.html",
+        packages: &[("pacman", "rust-analyzer"), ("dnf", "rust-analyzer"), ("brew", "rust-analyzer")],
+        ..program(RUST_ANALYZER, "rust-analyzer", "Knows Rust, for the editor", "rust-analyzer")
+    },
+    Tool {
+        site: "https://github.com/chipsalliance/verible/releases",
+        ..program(VERIBLE, "Verible", "Knows Verilog and SystemVerilog, for the editor", "verible-verilog-ls")
+    },
+    Tool {
+        site: "https://github.com/VHDL-LS/rust_hdl/releases",
+        ..program(VHDL_LS, "VHDL language server", "Knows VHDL, for the editor", "vhdl_ls")
+    },
 ];
 
 /// What tools are for, each a guide to set them up by.
@@ -175,7 +198,7 @@ pub struct Goal {
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 10] = [
+pub const GOALS: [Goal; 11] = [
     Goal {
         id: "simulation",
         name: "Simulation",
@@ -239,6 +262,14 @@ pub const GOALS: [Goal; 10] = [
         tools: &[VERILATOR, YOSYS, NEXTPNR_ICE40, NEXTPNR_ECP5],
         either: &[NEXTPNR_ICE40, NEXTPNR_ECP5],
         then: "\u{201c}Check the timing of the FPGA\u{201d} tells the fastest clock. Of the two nextpnr only the one for your FPGA is needed.",
+    },
+    Goal {
+        id: "languages",
+        name: "Help with the code",
+        about: "Completion, errors and definitions in C, Rust, Verilog and VHDL",
+        tools: &[CLANGD, RUST_ANALYZER, VERIBLE, VHDL_LS],
+        either: &[CLANGD, RUST_ANALYZER, VERIBLE, VHDL_LS],
+        then: "The editor asks them by itself. You need only those for the languages that you write; Settings, Languages has them all.",
     },
     Goal {
         id: "datasheets",
@@ -365,6 +396,14 @@ pub fn place(id: &str) -> Option<PathBuf> {
     }
 }
 
+/// A program that the settings name, by its path or as it is called.
+pub fn find(name: &str) -> Option<PathBuf> {
+    match name.contains(['/', '\\']) {
+        true => Some(expand(name)).filter(|place| place.is_file()),
+        false => on_path(name),
+    }
+}
+
 /// What to call a tool by. One that is not found keeps its name, for the
 /// caller to fail as it always has.
 pub fn program_of(id: &str) -> PathBuf {
@@ -459,6 +498,10 @@ fn version_of(tool: &Tool, place: &Path) -> Result<Option<String>, String> {
         _ => "--version",
     };
     let done = Command::new(place).arg(word).stdin(Stdio::null()).output().map_err(|error| format!("it does not start: {error}"))?;
+    // That of rustup is there before the program itself.
+    if tool.id == RUST_ANALYZER && !done.status.success() {
+        return Err("rustup has not installed it yet: rustup component add rust-analyzer".into());
+    }
     let text = [done.stdout, done.stderr].concat();
     let text = String::from_utf8_lossy(&text);
     // Its line with a number, not a frame of asterisks.
