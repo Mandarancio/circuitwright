@@ -284,3 +284,105 @@ fn a_change_on_its_way_is_no_trouble() {
         asked(chip, "spi", "busy", &[("cs", "2"), ("beat", "3")], wires).unwrap();
     }
 }
+
+/// A design alone on a board, each of its ports on a net of its own. `loads`
+/// is more of the board.
+fn alone(source: &str, top: &str, ports: Vec<Port>, loads: &str) -> Option<Cosim> {
+    if !is_there() {
+        return None;
+    }
+    let pins: Vec<String> = ports.iter().map(|port| format!("{} P{}", port.pin, port.pin)).collect();
+    let nets: String = ports.iter().map(|port| format!("U1.P{} -- n{}\n", port.pin, port.pin)).collect();
+    let board = format!(
+        "part fpga {{\n    left {}\n    top 900 VCCIO_0\n    bottom 901 GND\n}}\nV3 = 3.3V\nU1 = fpga\nV3 -- U1.VCCIO_0\nU1.GND -- GND\n{nets}{loads}",
+        pins.join(", ")
+    );
+    let (document, errors, _) = cw_lang::parse(&board);
+    assert!(errors.is_empty(), "{errors:?}");
+    let lowered = cw_doc::lower(&document).unwrap();
+    let site = Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false };
+    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateware").join(source);
+    let design = Design::build(&[source], Some(top), ports, &cache()).unwrap_or_else(|error| panic!("{error}"));
+    Some(Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Design(design) }], None, true).unwrap())
+}
+
+/// Ports on the pins from 1 on.
+fn on_pins(names: &[&str]) -> Vec<Port> {
+    let ports = names.iter().enumerate();
+    ports.map(|(index, name)| Port { name: name.to_string(), pin: (index + 1).to_string(), ..Port::default() }).collect()
+}
+
+/// The time from one rising edge to the next, in the mean.
+fn period(edges: &[(f64, bool)]) -> f64 {
+    let rising: Vec<f64> = edges.iter().skip(1).filter(|edge| edge.1).map(|edge| edge.0).collect();
+    (rising[rising.len() - 1] - rising[0]) / (rising.len() - 1) as f64
+}
+
+#[test]
+fn the_cells_of_an_ice40_run() {
+    let names = ["clk", "fast", "slow", "lock", "red", "own", "key", "heard", "kept", "sda", "lamp"];
+    // The last two go both ways.
+    let has_sda = is_new();
+    let mut ports = on_pins(&names[..if has_sda { 11 } else { 9 }]);
+    ports[0].clock = Some(12e6);
+    let loads = "R1, R2, R3 = 10k\nV3 -- R1 -- n7\nSW1 = button\nn7 -- SW1 -- GND\nV3 -- R2 -- n5\nV3 -- R3 -- n10\nR4 = 10k\nn10 -- R4 -- GND\nR5, R6 = 10k\nV3 -- R5 -- n11 -- R6 -- GND\n";
+    let Some(mut cosim) = alone("cells.v", "cells", ports, loads) else { return };
+    cosim.run(400 * US).unwrap();
+    // 12 MHz * 64 / 32, once it has locked, in step with its reference.
+    let fast = edges(&cosim, "n2");
+    assert!((period(&fast) * 24e6 - 1.0).abs() < 1e-7, "{}", period(&fast));
+    let lock = edges(&cosim, "n4");
+    assert!(lock.len() == 2 && lock[1].1 && (50e-6..51e-6).contains(&lock[1].0), "{lock:?}");
+    assert!(fast[1].0 > lock[1].0);
+    let last = fast.iter().rev().find(|edge| edge.1).unwrap().0;
+    let phase = (last - 0.5 / 12e6) * 24e6;
+    assert!((phase - phase.round()).abs() < 1e-3, "{phase}");
+    assert!((period(&edges(&cosim, "n6")) * 6e6 - 1.0).abs() < 1e-7);
+    assert!((period(&edges(&cosim, "n3")) * 10e3 - 1.0).abs() < 1e-7);
+
+    let high = |cosim: &Cosim, net: &str| cosim.circuit.volts(cosim.circuit.net(net).unwrap()).unwrap() > 1.65;
+    assert!(!high(&cosim, "n5") && high(&cosim, "n8") && high(&cosim, "n9"));
+    let volts = |cosim: &Cosim, net: &str| cosim.circuit.volts(cosim.circuit.net(net).unwrap()).unwrap();
+    assert!(["n10", "n11"].iter().all(|net| (volts(&cosim, net) - 1.65).abs() < 0.01), "nothing drives them");
+    cosim.contact("SW1", true);
+    cosim.run(410 * US).unwrap();
+    assert!(high(&cosim, "n5") && !high(&cosim, "n8"));
+    assert!(!has_sda || volts(&cosim, "n10") < 0.1 && volts(&cosim, "n11") < 0.1);
+}
+
+/// More than fit in one word, in and out at both ends of it.
+#[test]
+fn a_design_has_many_ports() {
+    let names: Vec<String> = (0..50).flat_map(|bit| [format!("a[{bit}]"), format!("b[{bit}]")]).collect();
+    let ports = on_pins(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let loads = "R1, R2 = 10k\nV3 -- R1 -- n1\nV3 -- R2 -- n99\nSW1, SW2 = button\nn1 -- SW1 -- GND\nn99 -- SW2 -- GND\n";
+    let Some(mut cosim) = alone("wide.v", "wide", ports, loads) else { return };
+    let high = |cosim: &Cosim, net: &str| cosim.circuit.volts(cosim.circuit.net(net).unwrap()).unwrap() > 1.65;
+    cosim.run(10 * US).unwrap();
+    assert!(!high(&cosim, "n2") && !high(&cosim, "n100"));
+    cosim.contact("SW2", true);
+    cosim.run(20 * US).unwrap();
+    assert!(!high(&cosim, "n2") && high(&cosim, "n100"));
+    cosim.contact("SW1", true);
+    cosim.run(30 * US).unwrap();
+    assert!(high(&cosim, "n2"));
+}
+
+#[test]
+fn a_design_in_vhdl_runs() {
+    if cw_core::tools::place(cw_core::tools::GHDL).is_none() {
+        eprintln!("skipped: no ghdl");
+        return;
+    }
+    let mut ports = on_pins(&["clk", "key", "led", "d[0]", "d[3]"]);
+    ports[0].clock = Some(12e6);
+    let loads = "R1 = 10k\nV3 -- R1 -- n2\nSW1 = button\nn2 -- SW1 -- GND\n";
+    let Some(mut cosim) = alone("counter.vhd", "board", ports, loads) else { return };
+    cosim.run(100 * US).unwrap();
+    assert!((period(&edges(&cosim, "n4")) * 6e6 - 1.0).abs() < 1e-7);
+    assert!((period(&edges(&cosim, "n5")) * 0.75e6 - 1.0).abs() < 1e-7);
+    cosim.contact("SW1", true);
+    cosim.run(110 * US).unwrap();
+    assert!(edges(&cosim, "n3").last().unwrap().1);
+}

@@ -34,13 +34,14 @@ pub const NGSPICE: &str = "ngspice";
 pub const KICAD: &str = "kicad";
 pub const POPPLER: &str = "poppler";
 pub const VERILATOR: &str = "verilator";
+pub const GHDL: &str = "ghdl";
 pub const MAKE: &str = "make";
 pub const COMPILER: &str = "cxx";
 pub const CMAKE: &str = "cmake";
 pub const ARM: &str = "arm";
 pub const PICO_SDK: &str = "pico-sdk";
 
-pub const TOOLS: [Tool; 9] = [
+pub const TOOLS: [Tool; 10] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -69,6 +70,12 @@ pub const TOOLS: [Tool; 9] = [
         site: "https://verilator.org/guide/latest/install.html",
         packages: &[("pacman", "verilator"), ("apt", "verilator"), ("dnf", "verilator"), ("zypper", "verilator"), ("brew", "verilator")],
         ..program(VERILATOR, "Verilator", "Makes a program of an FPGA's design in Verilog, to run it on the circuit", "verilator")
+    },
+    Tool {
+        least: Some((3, 0)),
+        site: "https://github.com/ghdl/ghdl/releases",
+        packages: &[("apt", "ghdl"), ("dnf", "ghdl"), ("brew", "--cask ghdl")],
+        ..program(GHDL, "GHDL", "Reads an FPGA's design in VHDL", "ghdl")
     },
     Tool {
         site: "https://www.gnu.org/software/make/",
@@ -116,7 +123,7 @@ pub struct Goal {
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 5] = [
+pub const GOALS: [Goal; 6] = [
     Goal {
         id: "simulation",
         name: "Simulation",
@@ -144,6 +151,13 @@ pub const GOALS: [Goal; 5] = [
         about: "Running a design in Verilog on the circuit",
         tools: &[VERILATOR, MAKE, COMPILER],
         then: "The Live view and the tests run the design that an fpga block names.",
+    },
+    Goal {
+        id: "vhdl",
+        name: "FPGA designs in VHDL",
+        about: "Running a design in VHDL on the circuit",
+        tools: &[GHDL, VERILATOR, MAKE, COMPILER],
+        then: "GHDL makes Verilog of a design in VHDL, and the rest is as for one in Verilog.",
     },
     Goal {
         id: "datasheets",

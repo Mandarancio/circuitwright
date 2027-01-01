@@ -346,8 +346,8 @@ fpga U5 {
 ```
 
 It is a PCF file for Lattice's iCE40 and an LPF file for the ECP5, `build/U5.pcf`. Other
-makers' are not written yet. A design in Verilog runs on the circuit, live and in timed
-tests, with `level`, `console` for its `$display` and `running`; it needs Verilator. The checks tell of a
+makers' are not written yet. A design in Verilog or VHDL runs on the circuit, live and in timed
+tests, with `level`, `console` for its `$display` and `running`; it needs Verilator, and GHDL for VHDL. The checks tell of a
 port without a pin, of a used pin without a port, and of what the format cannot say.
 The pins `RGB0` to `RGB2` of an iCE40UP only pull down: drive them with `SB_RGBA_DRV`
 or `SB_IO_OD` in the design.

@@ -9,14 +9,19 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use cw_core::tools;
 
-use crate::engine::{Condition, Engine, Pins, Time};
+use crate::engine::{Bits, Condition, Engine, Pins, Time};
 
 const HARNESS: &str = include_str!("design.cpp");
 /// Has Verilator say of a port that goes both ways whether the design drives
 /// it. That of Ubuntu 24.04, 5.020, does not know it.
 const INOUTS: &str = "--pins-inout-enables";
 /// The most ports, for they are the bits of one number.
-pub const PORTS: usize = 64;
+pub const PORTS: usize = Bits::BITS as usize;
+/// Our models of the cells that a maker's FPGA has, for designs that name them.
+const PRIMITIVES: &str = include_str!("primitives.v");
+/// Those of them that make a clock, for which the design needs a time of its
+/// own.
+const CLOCKS: [&str; 3] = ["SB_PLL40_", "SB_HFOSC", "SB_LFOSC"];
 
 /// A port of a design that is on a net of the board.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -72,6 +77,50 @@ fn refused(text: &str) -> Option<&'static str> {
     })
 }
 
+/// The same for VHDL, whose words are in any case. GHDL works out what the
+/// design does at its start, which could write files.
+fn refused_vhdl(text: &str) -> Option<&'static str> {
+    const WORDS: [&str; 4] = ["write_mode", "append_mode", "foreign", "vhpidirect"];
+    let text = text.to_ascii_lowercase();
+    WORDS.into_iter().find(|word| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|other| other == *word))
+}
+
+fn is_vhdl(file: &Path) -> bool {
+    file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("vhd") || kind.eq_ignore_ascii_case("vhdl"))
+}
+
+/// The Verilog that GHDL makes of files in VHDL, and the name of the entity
+/// on top.
+fn from_vhdl(files: &[&PathBuf], top: Option<&str>, folder: &Path, work: &Path) -> Result<(String, String), String> {
+    let tool = tools::place(tools::GHDL).ok_or("GHDL, which reads VHDL, is not found: see Settings, Tools")?;
+    let mut entities = Vec::new();
+    for file in files {
+        let text = std::fs::read(file).map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+        let text = String::from_utf8_lossy(&text);
+        if let Some(word) = refused_vhdl(&text) {
+            return Err(format!("the design has `{word}`, which could change this computer: that does not run here"));
+        }
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            if words.next().is_some_and(|word| word.eq_ignore_ascii_case("entity")) {
+                entities.extend(words.next().map(str::to_string));
+            }
+        }
+    }
+    if let Some(top) = top.filter(|top| !entities.iter().any(|entity| entity.eq_ignore_ascii_case(top))) {
+        return Err(format!("the VHDL has no entity `{top}`: in a design of both languages the top is to be in VHDL"));
+    }
+    let mut command = Command::new(tool);
+    // Its files are read from where the design is.
+    command.current_dir(folder).args(["--synth", "--std=08", "-frelaxed", "--no-formal", "--out=verilog"]);
+    command.arg(format!("--workdir={}", work.display())).args(files).arg("-e").args(top);
+    let text = call(&mut command)?;
+    // The one on top comes last.
+    let last = text.lines().filter_map(|line| line.strip_prefix("module ")).next_back();
+    let last = last.and_then(|name| name.split([' ', '(', ';']).next()).map(str::to_string);
+    Ok((last.ok_or("GHDL found no entity to begin with")?, text))
+}
+
 /// Runs a tool and gives what it says, or its errors.
 fn call(command: &mut Command) -> Result<String, String> {
     let name = command.get_program().to_string_lossy().into_owned();
@@ -118,7 +167,9 @@ fn harness(ports: &[Port], known: &[(String, Way, u32)]) -> Result<String, Strin
             Some((name, bit)) => (name, bit.trim_end_matches(']').parse::<u32>().ok()),
             None => (port.name.as_str(), None),
         };
-        let Some((_, way, width)) = known.iter().find(|known| known.0 == name) else {
+        // VHDL takes names in any case.
+        let found = known.iter().find(|known| known.0 == name).or_else(|| known.iter().find(|known| known.0.eq_ignore_ascii_case(name)));
+        let Some((name, way, width)) = found else {
             let names: Vec<&str> = known.iter().map(|known| known.0.as_str()).collect();
             return Err(format!("the design has no port `{name}`; it has {}", names.join(", ")));
         };
@@ -137,10 +188,10 @@ fn harness(ports: &[Port], known: &[(String, Way, u32)]) -> Result<String, Strin
         }
         _ = match way {
             Way::In | Way::Unknown => Ok(()),
-            Way::Out => writeln!(look, "    driven |= 1ULL << {index}; high |= bit(top->{name}, {bit}) << {index};"),
+            Way::Out => writeln!(look, "    driven |= (Bits)1 << {index}; high |= bit(top->{name}, {bit}) << {index};"),
             Way::Both => writeln!(
                 look,
-                "    if (bit(top->{name}__en, {bit})) {{ driven |= 1ULL << {index}; high |= bit(top->{name}__out, {bit}) << {index}; }}"
+                "    if (bit(top->{name}__en, {bit})) {{ driven |= (Bits)1 << {index}; high |= bit(top->{name}__out, {bit}) << {index}; }}"
             ),
         };
     }
@@ -165,12 +216,12 @@ impl Design {
         if ports.len() > PORTS {
             return Err(format!("a design with more than {PORTS} ports does not run yet"));
         }
-        if let Some(file) = sources.iter().find(|file| !file.extension().is_some_and(|kind| kind == "v" || kind == "sv")) {
-            return Err(format!("{} is not Verilog: only that runs yet", file.display()));
+        if let Some(file) = sources.iter().find(|file| !is_vhdl(file) && !file.extension().is_some_and(|kind| kind == "v" || kind == "sv")) {
+            return Err(format!("{} is neither Verilog nor VHDL", file.display()));
         }
-        let tool = tools::place(tools::VERILATOR).ok_or("Verilator, which runs Verilog, is not found: see Settings, Tools")?;
+        let tool = tools::place(tools::VERILATOR).ok_or("Verilator, which runs designs, is not found: see Settings, Tools")?;
         let first = sources.first().ok_or("the design has no `source`")?;
-        let sources: Vec<PathBuf> =
+        let mut sources: Vec<PathBuf> =
             sources.iter().map(|file| file.canonicalize().map_err(|_| format!("{} is not there", file.display()))).collect::<Result<_, _>>()?;
         let folder = first.canonicalize().ok().and_then(|file| Some(file.parent()?.to_path_buf())).unwrap_or_default();
         let made = |error: std::io::Error| format!("cannot write in {}: {error}", cache.display());
@@ -179,6 +230,17 @@ impl Design {
         let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let scratch = Scratch(cache.join(format!("build-{}-{count}", std::process::id())));
         std::fs::create_dir_all(&scratch.0).map_err(made)?;
+
+        let vhdl: Vec<&PathBuf> = sources.iter().filter(|file| is_vhdl(file)).collect();
+        let mut top = top.map(str::to_string);
+        if !vhdl.is_empty() {
+            let (name, text) = from_vhdl(&vhdl, top.as_deref(), &folder, &scratch.0)?;
+            let made_of = scratch.0.join("vhdl.v");
+            std::fs::write(&made_of, text).map_err(made)?;
+            top = Some(name);
+            sources.retain(|file| !is_vhdl(file));
+            sources.push(made_of);
+        }
 
         let verilator = || {
             let mut command = Command::new(&tool);
@@ -191,14 +253,23 @@ impl Design {
         if let Some(word) = refused(&read) {
             return Err(format!("the design has `{word}`, which could change this computer: that does not run here"));
         }
-        std::fs::write(scratch.0.join("design.sv"), read).map_err(made)?;
-        let mut options = vec!["--cc", "--exe", "--no-timing", "-Wno-fatal", "--prefix", "Vdesign", "-Mdir", "made", "design.sv", "harness.cpp"];
-        if let Some(top) = top {
+        let timing = if CLOCKS.iter().any(|name| read.contains(name)) { "--timing" } else { "--no-timing" };
+        std::fs::write(scratch.0.join("design.sv"), &read).map_err(made)?;
+        std::fs::write(scratch.0.join("primitives.v"), PRIMITIVES).map_err(made)?;
+        let mut options = vec!["--cc", "--exe", timing, "--timescale", "1ps/1ps", "-Wno-fatal", "--prefix", "Vdesign", "-Mdir", "made", "design.sv", "harness.cpp"];
+        if read.contains("SB_") {
+            options.extend(["-v", "primitives.v"]);
+        }
+        // An `input` of the design on the pin of a cell that goes both ways.
+        if read.contains("SB_IO") {
+            options.push("-Wno-ASSIGNIN");
+        }
+        if let Some(top) = &top {
             options.extend(["--top-module", top]);
         }
         // An older one runs all designs but those with ports that go both ways.
         match call(verilator().arg(INOUTS).args(&options)) {
-            Err(why) if why.contains(INOUTS) => call(verilator().args(&options))?,
+            Err(why) if why.contains(INOUTS) => call(verilator().arg("+define+CW_OLD").args(&options))?,
             done => done?,
         };
         let made_in = scratch.0.join("made");
@@ -251,7 +322,7 @@ pub(crate) struct Fpga {
     answers: BufReader<ChildStdout>,
     now: Time,
     pins: Pins,
-    level: u64,
+    level: Bits,
     said: Vec<u8>,
     done: bool,
 }
@@ -268,7 +339,7 @@ impl Fpga {
         command.current_dir(&design.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let (process, orders, answers) = start(&mut command)?;
         let bits = |is: fn(&Port) -> bool| {
-            design.ports.iter().enumerate().filter(|(_, port)| is(port)).fold(0u64, |all, (index, _)| all | 1 << index)
+            design.ports.iter().enumerate().filter(|(_, port)| is(port)).fold(0, |all, (index, _)| all | 1 << index)
         };
         let pins = Pins { up: bits(|port| port.up), down: bits(|port| port.down), ..Pins::default() };
         Ok(Fpga { command, process, orders, answers, now: 0, pins, level: 0, said: Vec::new(), done: false })
@@ -285,12 +356,13 @@ impl Fpga {
         order.extend(until.to_le_bytes());
         order.extend(self.level.to_le_bytes());
         self.orders.write_all(&order)?;
-        let mut answer = [0u8; 29];
+        let mut answer = [0u8; 45];
         self.answers.read_exact(&mut answer)?;
-        let number = |at: usize| u64::from_le_bytes(std::array::from_fn(|index| answer[at + index]));
-        (self.now, self.pins.driven, self.pins.high) = (number(0), number(8), number(16));
-        self.done = answer[24] != 0;
-        let length = u32::from_le_bytes(std::array::from_fn(|index| answer[25 + index])) as usize;
+        let bits = |at: usize| Bits::from_le_bytes(std::array::from_fn(|index| answer[at + index]));
+        self.now = Time::from_le_bytes(std::array::from_fn(|index| answer[index]));
+        (self.pins.driven, self.pins.high) = (bits(8), bits(24));
+        self.done = answer[40] != 0;
+        let length = u32::from_le_bytes(std::array::from_fn(|index| answer[41 + index])) as usize;
         let from = self.said.len();
         self.said.resize(from + length, 0);
         self.answers.read_exact(&mut self.said[from..])
@@ -334,7 +406,7 @@ impl Engine for Fpga {
         true
     }
 
-    fn set_inputs(&mut self, _: Time, _: u64, level: u64) {
+    fn set_inputs(&mut self, _: Time, _: Bits, level: Bits) {
         // They go with the next run, which tells what comes of them.
         self.level = level;
     }
@@ -361,6 +433,8 @@ mod tests {
         assert_eq!(refused("x = $c32(\"1\");"), Some("$c"));
         assert_eq!(refused("$c(\"1\");"), Some("$c"));
         assert_eq!(refused("f = $fopen(\"a\", \"w\");"), Some("$fopen"));
+        assert_eq!(refused_vhdl("file f : text open read_mode is \"rom.txt\"; -- foreigner"), None);
+        assert_eq!(refused_vhdl("file_open(f, \"x\", WRITE_MODE);"), Some("write_mode"));
         assert_eq!(refused("import \"DPI-C\" function int f();"), Some("DPI"));
     }
 

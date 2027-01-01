@@ -31,7 +31,7 @@
   has a slider, and tests set it. A language model can draft it from the data sheet, for you to compare and approve.
 - **Electronics only, or both:** a project can begin as either and become the other. A chip that takes
   a program is found, and gets one to start from that knows the pins of your board.
-- **FPGAs:** ports by net, and the file of pins for Lattice's iCE40 and ECP5. A design in Verilog [runs on the circuit](firmware.md#fpgas),
+- **FPGAs:** ports by net, and the file of pins for Lattice's iCE40 and ECP5. A design in Verilog or VHDL [runs on the circuit](firmware.md#fpgas),
   live and in tests, also beside a microcontroller.
 - **Tools:** a list of the other programs in the settings, and guides that lead to what is missing.
 - **Parts:** search in the KiCad libraries you have and among the parts of

@@ -45,12 +45,12 @@ jobs:
         run: |
           sudo add-apt-repository --yes ppa:kicad/kicad-10.0-releases
           sudo apt-get update
-          sudo apt-get install --yes --install-recommends kicad ngspice libngspice0 poppler-utils verilator yosys nextpnr-ice40
+          sudo apt-get install --yes --install-recommends kicad ngspice libngspice0 poppler-utils verilator ghdl yosys nextpnr-ice40
       - name: Make sure that they are there
         run: |
           kicad-cli version | tee /dev/stderr | grep -q '^10\.'
           test -d /usr/share/kicad/footprints/Resistor_SMD.pretty
-          command -v ngspice pdftotext pdftoppm verilator yosys nextpnr-ice40
+          command -v ngspice pdftotext pdftoppm verilator ghdl yosys nextpnr-ice40
           ldconfig -p | grep libngspice
       # Which KiCad's window does when it first starts.
       - name: Tell KiCad of its libraries

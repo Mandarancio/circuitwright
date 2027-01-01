@@ -10,7 +10,7 @@ use rhai::{Array, Dynamic};
 use serde::Deserialize;
 
 use crate::analog::Probe;
-use crate::engine::{Condition, Engine, Pins, Time};
+use crate::engine::{Bits, Condition, Engine, Pins, Time};
 use crate::script::{Formula, Script};
 use crate::talk::Talk;
 
@@ -569,7 +569,7 @@ impl Engine for Answers {
     fn pins(&self) -> Pins {
         match &self.bus {
             Bus::I2c(side) => Pins { driven: side.pulls.into(), ..Pins::default() },
-            Bus::Spi(side) if self.inputs & 1 == 0 => Pins { driven: 8, high: u64::from(side.out) << 3, ..Pins::default() },
+            Bus::Spi(side) if self.inputs & 1 == 0 => Pins { driven: 8, high: Bits::from(side.out) << 3, ..Pins::default() },
             Bus::Spi(_) => Pins::default(),
         }
     }
@@ -580,9 +580,10 @@ impl Engine for Answers {
         }
     }
 
-    fn set_inputs(&mut self, at: Time, mask: u64, level: u64) {
+    fn set_inputs(&mut self, at: Time, mask: Bits, level: Bits) {
         self.chip.script.world.time.set(at);
-        let now = !mask | level;
+        // It has few pins.
+        let now = (!mask | level) as u64;
         let before = std::mem::replace(&mut self.inputs, now);
         let is = |of: u64| (of & 1 != 0, of & 2 != 0);
         match &mut self.bus {
@@ -712,7 +713,7 @@ start = 0x0220
             self.pins = self.pins & !(1 << pin) | u64::from(high) << pin;
             // On I2C the model pulls the line too.
             let pulled = if self.model.chip.model.i2c.is_some() { self.model.pins().driven } else { 0 };
-            self.model.set_inputs(self.at, u64::MAX, self.pins & !pulled);
+            self.model.set_inputs(self.at, Bits::MAX, Bits::from(self.pins) & !pulled);
         }
 
         fn wait(&mut self, ms: u64) {

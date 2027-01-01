@@ -8,7 +8,7 @@ use cw_sim::stimulus::Steps;
 
 use crate::analog::{Marked, Probe, Volts};
 use crate::circuit::{Circuit, Lamp, OUTPUT, PULL, Source};
-use crate::engine::{Condition, Engine, Pins, Time, engine_for, seconds};
+use crate::engine::{Bits, Condition, Engine, Pins, Time, engine_for, seconds};
 use crate::design::{Design, Fpga};
 use crate::image::Image;
 use crate::model::Model;
@@ -94,7 +94,7 @@ pub struct Trouble {
 struct Running {
     engine: Box<dyn Engine>,
     held: bool,
-    inputs: (u64, u64),
+    inputs: (Bits, Bits),
     stopped: bool,
     /// When its pins changed, until that takes effect.
     changed: Option<Time>,
@@ -342,7 +342,7 @@ impl Cosim {
         let mut groups = Vec::new();
         for index in 0..self.circuit.chips[chip].pins.len() {
             let (gpio, net) = (self.circuit.chips[chip].pins[index].gpio, self.circuit.chips[chip].pins[index].net);
-            let is = |of: u64| of >> gpio & 1 == 1;
+            let is = |of: Bits| of >> gpio & 1 == 1;
             let source = match (is(pins.driven), is(pins.up), is(pins.down)) {
                 (true, _, _) => Some(Source { volts: if is(pins.high) { volts } else { 0.0 }, ohms: OUTPUT }),
                 (_, true, true) => Some(Source { volts: volts / 2.0, ohms: PULL / 2.0 }),
@@ -424,10 +424,10 @@ impl Cosim {
     fn inputs(&mut self, chip: usize, at: Time, always: bool) {
         let known = &self.circuit.chips[chip];
         let (_, before) = self.chips[chip].inputs;
-        let (mut mask, mut level) = (0u64, 0u64);
+        let (mut mask, mut level) = (0, 0);
         for pin in &known.pins {
             let Some(volts) = self.circuit.volts(pin.net) else { continue };
-            let bit = 1 << pin.gpio;
+            let bit: Bits = 1 << pin.gpio;
             mask |= bit;
             // Between the two it stays what it was.
             if volts > HIGH * known.volts || (volts > LOW * known.volts && before & bit != 0) {

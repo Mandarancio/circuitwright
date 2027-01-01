@@ -15,16 +15,19 @@ pub fn time(seconds: f64) -> Time {
     (seconds * SECOND as f64).round() as Time
 }
 
+/// A bit for each pin of a chip.
+pub type Bits = u128;
+
 /// What a chip does with its pins. Bit `n` is the pin that the firmware calls
 /// `n`: GPIO `n`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Pins {
     /// The pins that it drives, and those of them that it drives high.
-    pub driven: u64,
-    pub high: u64,
+    pub driven: Bits,
+    pub high: Bits,
     /// The pins with a pull-up or a pull-down of its own.
-    pub up: u64,
-    pub down: u64,
+    pub up: Bits,
+    pub down: Bits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,11 +70,11 @@ pub trait Engine {
 
     /// The levels from outside since `at`, of the pins in `mask`; the others
     /// float. That may be a little before or after its own time.
-    fn set_inputs(&mut self, at: Time, mask: u64, level: u64);
+    fn set_inputs(&mut self, at: Time, mask: Bits, level: Bits);
 
     /// The pins with something on them. What serial ports do on the others
     /// need not be made into levels.
-    fn wire(&mut self, _pins: u64) {}
+    fn wire(&mut self, _pins: Bits) {}
 
     /// Where it has the voltage at a pin from, if it ever looks at that: an
     /// analog input. `full` is the volts that such an input has at most.

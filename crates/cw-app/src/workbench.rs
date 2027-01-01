@@ -791,8 +791,8 @@ impl Workbench {
     /// The unsaved files that a run of the FPGAs' designs, or of the models of
     /// chips, reads from the disk.
     pub fn unsaved_designs(&self) -> Vec<PathBuf> {
-        let is_verilog = |path: &PathBuf| ["v", "sv", "vh", "svh", "toml"].iter().any(|kind| has_extension(path, kind));
-        self.unsaved_in(self.designs.clone()).into_iter().filter(is_verilog).collect()
+        let is_read = |path: &PathBuf| ["v", "sv", "vh", "svh", "vhd", "vhdl", "toml"].iter().any(|kind| has_extension(path, kind));
+        self.unsaved_in(self.designs.clone()).into_iter().filter(is_read).collect()
     }
 
     fn unsaved_in(&self, folders: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -1734,7 +1734,7 @@ impl Workbench {
             return;
         };
         if cw_build::firmware::chips(&lowered).is_empty() {
-            self.message = Some("The code names no program that runs: write  firmware U1 \"build/app.elf\", or an fpga block with a design in Verilog".into());
+            self.message = Some("The code names no program that runs: write  firmware U1 \"build/app.elf\", or an fpga block with a design in Verilog or VHDL".into());
             return;
         }
         self.message = None;

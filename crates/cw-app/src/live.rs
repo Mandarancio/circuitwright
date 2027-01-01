@@ -116,7 +116,11 @@ impl LiveState {
 
     /// Why there is no program, and the guide that helps with it.
     fn helps(why: &str) -> Option<&'static str> {
-        let goal = if why.contains("Verilator") { "fpga" } else { "firmware" };
+        let goal = match () {
+            () if why.contains("GHDL") => "vhdl",
+            () if why.contains("Verilator") => "fpga",
+            () => "firmware",
+        };
         why.contains("see Settings, Tools").then_some(goal)
     }
 
@@ -472,8 +476,9 @@ mod tests {
 
     #[test]
     fn what_is_missing_has_its_guide() {
-        let verilator = "the design of U1: Verilator, which runs Verilog, is not found: see Settings, Tools";
+        let verilator = "the design of U1: Verilator, which runs designs, is not found: see Settings, Tools";
         assert_eq!(LiveState::helps(verilator), Some("fpga"));
+        assert_eq!(LiveState::helps("the design of U1: GHDL, which reads VHDL, is not found: see Settings, Tools"), Some("vhdl"));
         let cmake = "CMake is needed to build firmware, and is not found: see Settings, Tools";
         assert_eq!(LiveState::helps(cmake), Some("firmware"));
         assert_eq!(LiveState::helps("main.c:3: error: expected ';'"), None);

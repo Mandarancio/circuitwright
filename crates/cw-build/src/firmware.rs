@@ -57,7 +57,7 @@ pub fn problems(lowered: &Lowered) -> Vec<Diagnostic> {
 }
 
 /// The chips that run something: those with firmware, and FPGAs with a design
-/// in Verilog.
+/// in Verilog or VHDL.
 pub fn chips(lowered: &Lowered) -> Vec<String> {
     let firmware = lowered.firmware.iter().map(|program| &program.reference);
     firmware.chain(designs(lowered).map(|fpga| &fpga.reference)).cloned().collect()
@@ -65,8 +65,8 @@ pub fn chips(lowered: &Lowered) -> Vec<String> {
 
 /// The FPGAs whose design can run.
 fn designs(lowered: &Lowered) -> impl Iterator<Item = &cw_doc::Fpga> {
-    let is_verilog = |file: &PathBuf| file.extension().is_some_and(|kind| kind == "v" || kind == "sv");
-    lowered.fpgas.iter().filter(move |fpga| !fpga.sources.is_empty() && fpga.sources.iter().all(|(file, _)| is_verilog(file)))
+    let runs = |file: &PathBuf| file.extension().is_some_and(|kind| ["v", "sv", "vhd", "vhdl"].iter().any(|known| kind == *known));
+    lowered.fpgas.iter().filter(move |fpga| !fpga.sources.is_empty() && fpga.sources.iter().all(|(file, _)| runs(file)))
 }
 
 /// Where the programs made of designs are kept: with the user, not in the

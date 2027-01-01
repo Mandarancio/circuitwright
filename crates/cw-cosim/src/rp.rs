@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rp2350_emu::{I2cOrder, I2cReply, PinState, SpiPins, UsbPlug};
 
 use crate::analog::Probe;
-use crate::engine::{Condition, Engine, Pins, SECOND, Time};
+use crate::engine::{Bits, Condition, Engine, Pins, SECOND, Time};
 use crate::image::Image;
 use crate::serial::{Hearer, Sender};
 use crate::talk::Talk;
@@ -154,6 +154,7 @@ impl Rp {
     fn look(&self) -> Pins {
         let mut pins = both!(&self.chip, e => seen(e.pins()));
         let mut drive = |of: u64, high: bool| {
+            let of = Bits::from(of);
             pins.driven |= of;
             pins.high = if high { pins.high | of } else { pins.high & !of };
             pins.up &= !of;
@@ -377,7 +378,8 @@ fn size_for(image: &Image) -> Result<usize, String> {
 }
 
 fn seen(pins: PinState) -> Pins {
-    Pins { driven: pins.driven, high: pins.high, up: pins.pull_up, down: pins.pull_down }
+    let [driven, high, up, down] = [pins.driven, pins.high, pins.pull_up, pins.pull_down].map(Bits::from);
+    Pins { driven, high, up, down }
 }
 
 impl Engine for Rp {
@@ -445,10 +447,12 @@ impl Engine for Rp {
         self.pins
     }
 
-    fn set_inputs(&mut self, at: Time, mask: u64, level: u64) {
+    fn set_inputs(&mut self, at: Time, mask: Bits, level: Bits) {
+        // Theirs are fewer than 64.
+        let (mask, level) = (mask as u64, level as u64);
         // Of a pulse whose edges come one right after the other it is to see
         // both. An error shows again when it goes on.
-        let theirs = ((mask ^ self.inputs.0) | (level ^ self.inputs.1)) & !self.pins.driven;
+        let theirs = ((mask ^ self.inputs.0) | (level ^ self.inputs.1)) & !(self.pins.driven as u64);
         if theirs != 0 && !self.held && std::mem::replace(&mut self.unseen, true) && self.now < at + TO_SEE {
             let _ = self.step(self.now + 1);
             self.unseen = true;
@@ -472,8 +476,8 @@ impl Engine for Rp {
         self.full = full;
     }
 
-    fn wire(&mut self, pins: u64) {
-        self.wired = pins;
+    fn wire(&mut self, pins: Bits) {
+        self.wired = pins as u64;
     }
 
     fn said(&mut self) -> Vec<(u8, Vec<u8>)> {

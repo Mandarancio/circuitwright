@@ -47,6 +47,7 @@ What they are for:
 | ngspice as a library, `libngspice` | firmware that reads `analog` nets |
 | [Poppler](https://poppler.freedesktop.org) | rules out of data sheets |
 | [Verilator](https://verilator.org) 5, make and a C++ compiler | running an FPGA's design on the circuit |
+| [GHDL](https://github.com/ghdl/ghdl/releases) 3 | an FPGA's design in VHDL |
 | CMake, the [Arm GNU toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) and the [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2 | building firmware; running it needs none |
 
 On Ubuntu:

@@ -1,6 +1,6 @@
 # Firmware on the board
 
-The program of an RP2040 or RP2350, and the Verilog of an FPGA, run on the circuit before the board is made: lights glow, buttons
+The program of an RP2040 or RP2350, and the Verilog or VHDL of an FPGA, run on the circuit before the board is made: lights glow, buttons
 are heard, sensors answer, and tests try it all again after each change.
 
 ![A thermostat that runs live](images/firmware.png)
@@ -97,8 +97,9 @@ each named net on the chip, and a Verilog module with these ports. **Build** the
 move a net to another pin, and the file follows. Other FPGAs are found, but no file of pins is written for them yet.
 
 The design runs on the circuit as firmware does, live and in tests, and beside a microcontroller on the same nets. It needs
-[Verilator](installation.md#the-other-programs), and runs Verilog and SystemVerilog, not VHDL. The Verilator of Ubuntu 24.04 is
-too old for `inout` ports on the board; all else runs with it.
+[Verilator](installation.md#the-other-programs), and runs Verilog and SystemVerilog. For VHDL it also needs
+[GHDL](installation.md#the-other-programs), which makes Verilog of it; what `report` and `assert` say is left out, and in a design
+of both languages the top is in VHDL. The Verilator of Ubuntu 24.04 is too old for `inout` ports on the board; all else runs with it.
 
 - A `clock` with its frequency runs by itself, for no oscillator is simulated. Where another chip with a program is on its
   net, the clock is what that chip does.
@@ -106,7 +107,10 @@ too old for `inout` ports on the board; all else runs with it.
 - `level`, `when` and all other steps work as with firmware.
 - A microcontroller hears the first change on a wire from an FPGA up to 10 µs late after a quiet time, and the next ones within 1 µs.
 - Outputs change with the clock, without the delays of the chip. Whether the design is fast enough only the tools of the maker say.
-- The primitives of a maker, such as `SB_PLL40_CORE`, are not known: put them behind `` `ifndef VERILATOR ``.
+- These cells of an iCE40 run: `SB_PLL40_CORE` and `SB_PLL40_PAD` with `FEEDBACK_PATH` "SIMPLE", which lock after 50 µs, `SB_HFOSC`,
+  `SB_LFOSC`, `SB_RGBA_DRV`, `SB_IO`, `SB_IO_OD`, `SB_GB` and `SB_SPRAM256KA`. Put those of other makers behind `` `ifndef VERILATOR ``.
+  A light is lit or not, whatever its current. The pull-up of an `SB_IO` is not seen: write `port … pull up`.
+- A design can have 128 ports on the board.
 - A design runs as a program on your computer. One that calls `$system`, `$c`, DPI, or writes files is refused.
 
 The first run takes some seconds to compile. The result is kept in `~/.cache/circuitwright/gateware`, which you can delete.
