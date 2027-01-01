@@ -320,13 +320,14 @@ impl Design {
     }
 }
 
-type Started = (Child, ChildStdin, BufReader<ChildStdout>);
+pub(crate) type Started = (Child, ChildStdin, BufReader<ChildStdout>);
 
-fn start(command: &mut Command) -> Result<Started, String> {
-    let mut process = command.spawn().map_err(|error| format!("the design cannot run: {error}"))?;
+/// Starts a program that is spoken to over pipes.
+pub(crate) fn start(command: &mut Command) -> Result<Started, String> {
+    let mut process = command.spawn().map_err(|error| format!("{} cannot run: {error}", command.get_program().to_string_lossy()))?;
     match (process.stdin.take(), process.stdout.take()) {
         (Some(orders), Some(answers)) => Ok((process, orders, BufReader::new(answers))),
-        _ => Err("the design cannot run".into()),
+        _ => Err("it has no pipes".into()),
     }
 }
 

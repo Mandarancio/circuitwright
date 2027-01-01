@@ -44,6 +44,10 @@ impl Talk {
         }
     }
 
+    pub fn goes_on(&self) -> bool {
+        !self.line.is_empty()
+    }
+
     pub fn end(&mut self) {
         if !self.line.is_empty() {
             self.text += &std::mem::take(&mut self.line);

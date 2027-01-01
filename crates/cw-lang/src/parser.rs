@@ -353,7 +353,11 @@ impl Parser {
         self.advance(); // 'firmware'
         let part = self.expect_path()?;
         let (path, place) = self.expect_str("the file of the program, in quotes")?;
-        Some(Firmware { part, file: path.clone().into(), path, place, span: self.since(start) })
+        let clock = match self.eat_word("clock") {
+            true => Some(self.expect_of(units::BaseUnit::Hertz, "the frequency, such as `16MHz`")?),
+            false => None,
+        };
+        Some(Firmware { part, file: path.clone().into(), path, place, clock, span: self.since(start) })
     }
 
     /// `behaviour U8 "models/tmp.toml"`.

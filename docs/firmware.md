@@ -1,6 +1,6 @@
 # Firmware on the board
 
-The program of an RP2040 or RP2350, and the Verilog or VHDL of an FPGA, run on the circuit before the board is made: lights glow, buttons
+The program of an RP2040, an RP2350 or an ATmega, and the Verilog or VHDL of an FPGA, run on the circuit before the board is made: lights glow, buttons
 are heard, sensors answer, and tests try it all again after each change.
 
 ![A thermostat that runs live](images/firmware.png)
@@ -18,13 +18,37 @@ Name the file that your own tools build, an ELF, HEX or UF2:
 firmware U1 "firmware/lamp.elf"
 ```
 
+### On an ATmega or an Arduino
+
+The programs of these AVRs run too, on the chip alone or on an Arduino Uno or classic Nano: ATmega8, 16, 32, 48, 88, 128, 164, 168,
+324, 328, 644, 1280, 1284, 2560 and 32U4, each with the letters P and A as well. An ELF or HEX file from avr-gcc or from
+**Sketch > Export Compiled Binary** of the Arduino IDE will do.
+
+```ecl
+firmware U1 "firmware/build/app.elf" clock 8MHz
+```
+
+A program for an AVR cannot tell how fast its chip runs: that is in the fuses, or the crystal. So `clock` says it. Leave it out where a crystal
+with its frequency as value is on `XTAL1`, and on an Arduino, which has 16 MHz. With neither the chip runs as it is new, at 1 MHz, and a
+warning says so.
+
+It needs [simavr 1.8](installation.md#for-avrs) and a C++ compiler. simavr runs as a program of its own; your computer compiles what
+calls it once, at the first run.
+
+- The serial ports, I2C and SPI are real levels on the nets, with the timing of the chip, as with the others. The chip is the one that asks.
+- The ADC reads the nets against `AVCC`, `AREF` or the chip's own reference, as the program chooses. It samples when the program starts it,
+  not at the event of a timer.
+- The timers, their PWM outputs, pin interrupts, sleep and the watchdog are those of simavr.
+- The USB of an ATmega32U4 is not there: its console is the serial port. An ATtiny, an ATmega328PB and the newer AVRs, such as the
+  ATmega4809, do not run.
+
 ## A project with a program
 
 A project is electronics only until its code has such a line, or [the design of an FPGA](#fpgas); the bar at the
-bottom says which it is. When a chip that takes a program is found, an RP2040, an RP2350 or a Raspberry Pi Pico, the **Live** view
+bottom says which it is. When a chip that takes a program is found, an RP2040, an RP2350, a Raspberry Pi Pico, an ATmega or an Arduino Uno, the **Live** view
 offers to convert the project:
 
-- **Add firmware** adds the line and a folder `firmware` for the Pico SDK, with a program to start from and `pins.h`, which has the
+- **Add firmware** adds the line and a folder `firmware` for the Pico SDK or avr-gcc, with a program to start from and `pins.h`, which has the
   pins by the names of their nets. It writes over nothing. `pins.h` is written once: change it when you move a net.
 - **Use a file…** takes a program that you have.
 - **Programs**, **Remove its program** makes it electronics only again. The files stay; tests that need the program fail.
@@ -45,7 +69,7 @@ A new project can begin with both, too. On the command line this is [`program`](
   A tab beside the console, **U2 bus**, lists the bytes of each transfer.
 - **Traces** draws the voltage of nets. A net picked in the schematic has a button of its own there.
 - **Build** builds the firmware, where its `CMakeLists.txt` is beside it or in one of the two folders above. It needs CMake, the Arm
-  toolchain and the Pico SDK: [**Set up tools…**](installation.md#the-other-programs) leads to them. `Ctrl+F5` builds
+  toolchain and the Pico SDK, or avr-gcc: [**Set up tools…**](installation.md#the-other-programs) leads to them. `Ctrl+F5` builds
   and runs. A build reads the disk: with unsaved files it asks whether to save them first, or always does if you tell it so. So do
   a live run and the tests for the design of an FPGA.
 - Choose how fast it runs, or pause it. The number beside it is how fast it does run: the computer may not keep up with a
@@ -81,7 +105,7 @@ simulate {
 }
 ```
 
-ngspice then goes along with the program, in tests and live, and the ADC of an RP2040 or RP2350 reads what it has at that very
+ngspice then goes along with the program, in tests and live, and the ADC of the chip reads what it has at that very
 moment. It simulates only what is around these nets, so a fast bus elsewhere costs nothing. An input that is no ADC sees such a net
 change up to 50 µs late.
 
@@ -136,8 +160,8 @@ A clock comes in best on a pin that is made for it, such as `IOT_46b_G0`. The ru
 
 ## What is not there yet
 
-- Other microcontrollers than the RP2040 and the RP2350.
+- Other microcontrollers than the RP2040, the RP2350 and [these AVRs](#on-an-atmega-or-an-arduino).
 - Of USB there is only the serial port: a keyboard, a drive or a device of your own finds no computer that knows it.
-- An RP2040 or RP2350 that is the device on an I2C or SPI bus, and not the one that asks.
+- A microcontroller that is itself the device on an I2C or SPI bus, and not the one that asks.
 - The second core, PIO and DMA are those of the emulator, [picoem](https://github.com/Mandarancio/picoem), and not part of our tests. Its
   timing is good to some microseconds.

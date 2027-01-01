@@ -43,11 +43,15 @@ fn step(command: &mut std::process::Command) -> Result<(), String> {
 
 /// Builds it. This runs the commands of its `CMakeLists.txt`.
 pub fn build(recipe: &Recipe) -> Result<String, String> {
-    let needed = [tools::CMAKE, tools::ARM];
-    if let Some(tool) = needed.iter().filter_map(|id| tools::tool(id)).find(|tool| tools::place(tool.id).is_none()) {
-        return Err(format!("{} is needed to build firmware, and is not found: see Settings, Tools", tool.name));
-    }
     let text = std::fs::read_to_string(recipe.source.join("CMakeLists.txt")).unwrap_or_default();
+    let is_avr = text.contains("avr-gcc");
+    let (needed, what) = match is_avr {
+        true => ([tools::CMAKE, tools::AVR], "the firmware of an AVR"),
+        false => ([tools::CMAKE, tools::ARM], "firmware"),
+    };
+    if let Some(tool) = needed.iter().filter_map(|id| tools::tool(id)).find(|tool| tools::place(tool.id).is_none()) {
+        return Err(format!("{} is needed to build {what}, and is not found: see Settings, Tools", tool.name));
+    }
     let sdk = tools::place(tools::PICO_SDK);
     if sdk.is_none() && text.contains("PICO_SDK_PATH") {
         return Err("The Pico SDK is needed to build this firmware, and is not found: see Settings, Tools".into());
@@ -59,6 +63,13 @@ pub fn build(recipe: &Recipe) -> Result<String, String> {
         }
         if let Some(folder) = tools::place(tools::ARM).as_deref().and_then(Path::parent) {
             command.env("PICO_TOOLCHAIN_PATH", folder);
+        }
+        // Its `CMakeLists.txt` calls it by its name.
+        if let Some(folder) = tools::place(tools::AVR).as_deref().and_then(Path::parent).filter(|_| is_avr) {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            if let Ok(path) = std::env::join_paths(std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&path))) {
+                command.env("PATH", path);
+            }
         }
         command
     };

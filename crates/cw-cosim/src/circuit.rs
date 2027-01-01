@@ -37,11 +37,13 @@ pub struct Site {
     pub ports: Option<Vec<crate::design::Port>>,
     /// It is a model: its supply may have any of the usual names.
     pub is_model: bool,
+    /// It is this AVR, whose pins have names of their own.
+    pub avr: Option<crate::avr::Chip>,
 }
 
 impl From<&str> for Site {
     fn from(reference: &str) -> Site {
-        Site { reference: reference.into(), ports: None, is_model: false }
+        Site { reference: reference.into(), ports: None, is_model: false, avr: None }
     }
 }
 
@@ -615,11 +617,13 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
     let named: Vec<(&str, usize)> = named.collect();
     let plain = |name: &str| name.replace("~{", "").replace('}', "").to_uppercase();
     let is_module = drawn.lib_id.to_lowercase().contains("pico");
-    // The regulator of a module makes the supply itself.
-    if is_module {
-        for (_, net) in named.iter().filter(|(name, _)| *name == "3V3") {
-            nets[*net].supply.get_or_insert(3.3);
-        }
+    let is_arduino = site.avr.is_some_and(|chip| chip.is_arduino);
+    // The regulators of a module make the supplies themselves.
+    for (_, net) in named.iter().filter(|(name, _)| (is_module || is_arduino) && *name == "3V3") {
+        nets[*net].supply.get_or_insert(3.3);
+    }
+    for (_, net) in named.iter().filter(|(name, _)| is_arduino && ["+5V", "5V"].contains(name)) {
+        nets[*net].supply.get_or_insert(5.0);
     }
     let is_io = |name: &str| ["IOVDD", "3V3", "VDDIO", "VDD_IO", "VIO", "VLOGIC"].contains(&name) || name.starts_with("VCCIO");
     let is_any = |name: &str| ["VDD", "VCC", "VS", "V+", "DVDD", "AVDD", "VIN", "VDD_3V3"].contains(&name);
@@ -627,21 +631,32 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
         let supplies = named.iter().filter(|(name, _)| is(&plain(name))).filter_map(|(_, net)| nets[*net].supply);
         supplies.into_iter().find(|volts| *volts > 0.0)
     };
-    let volts = supply(&is_io).or_else(|| supply(&is_any).filter(|_| site.is_model));
+    let volts = match site.avr {
+        // The 3.3 volts on an Arduino are not the chip's.
+        Some(chip) if chip.is_arduino => Some(5.0),
+        Some(_) => supply(&|name| name == "VCC"),
+        None => supply(&is_io).or_else(|| supply(&is_any).filter(|_| site.is_model)),
+    };
     let is_reference = |name: &str| ["ADC_VREF", "ADC_AVDD", "VREF", "AREF"].contains(&name);
     let full = supply(&is_reference);
-    let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM"].contains(&plain(name).as_str()));
+    let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM"].iter().any(|known| plain(name).split('/').any(|word| word == *known)));
     let mut found: Vec<ChipPin> = Vec::new();
     if let Some(ports) = &site.ports {
         let on = ports.iter().enumerate().filter_map(|(index, port)| Some((index, port, *pins.get(port.pin.as_str())?)));
         found.extend(on.map(|(index, port, net)| ChipPin { gpio: index as u8, net, name: format!("{reference}.{}", port.name) }));
     }
     for (name, net) in named.iter().filter(|_| site.ports.is_none()) {
+        if let Some(chip) = site.avr {
+            if let Some((gpio, name)) = chip.pin(name).filter(|(gpio, _)| found.iter().all(|pin| pin.gpio != *gpio)) {
+                found.push(ChipPin { gpio, net: *net, name: format!("{reference}.{name}") });
+            }
+            continue;
+        }
         if let Some(gpio) = gpio_of(name).filter(|gpio| found.iter().all(|pin| pin.gpio != *gpio)) {
             found.push(ChipPin { gpio, net: *net, name: format!("{reference}.GPIO{gpio}") });
         }
     }
-    let light = (is_module && !drawn.lib_id.to_lowercase().contains("pico_w")).then_some(25);
+    let light = (is_module && !drawn.lib_id.to_lowercase().contains("pico_w")).then_some(25).or(site.avr.and_then(|chip| chip.light()));
     // What a model does at its reset is not known.
     let reset = reset.map(|(_, net)| *net).filter(|_| !site.is_model);
     Chip { reference, pins: found, reset, volts: volts.unwrap_or(3.3), full: full.or(volts).unwrap_or(3.3), light }

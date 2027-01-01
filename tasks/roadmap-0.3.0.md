@@ -53,8 +53,10 @@ come first in a release.
 
 ## R22: AVR
 
-- [ ] simavr as a process of its own, for its licence is GPL 3.0
-- [ ] A chip is offered only when it passes the fixed programs: blink, button, UART echo, I2C read, SPI read, ADC read
+- [x] simavr as a process of its own, for its licence is GPL 3.0
+- [x] A chip is offered only when it passes the fixed programs: blink, button, UART echo, I2C read, SPI read, ADC read
+- [x] The clock from the code, a crystal or the board, a program to start from, and a guide for avr-gcc and simavr
+- [ ] Later: the ATtiny chips, which have no serial port and no I2C of the usual kind, and the ATmega328PB
 
 ## R23: STM32
 

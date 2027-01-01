@@ -5,7 +5,7 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use cw_cosim::Family;
+use cw_cosim::{Family, avr};
 use cw_doc::Lowered;
 use cw_doc::fpga::{self, Format};
 use cw_lang::ast::{ActionKind, Document, Item, Step, TestBlock, TestKind};
@@ -33,6 +33,8 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Takes {
     Firmware(Family),
+    /// The program of this AVR.
+    Avr(avr::Chip),
     /// The design of an FPGA; without a format we cannot write its pins.
     Gateware { family: &'static str, format: Option<Format> },
 }
@@ -52,6 +54,7 @@ impl Chip {
     pub fn family(&self) -> &'static str {
         match self.takes {
             Takes::Firmware(family) => family.name(),
+            Takes::Avr(chip) => chip.name,
             Takes::Gateware { family, .. } => family,
         }
     }
@@ -97,7 +100,12 @@ pub fn chips(lowered: &Lowered) -> Vec<Chip> {
             (count >= 4).then_some(Takes::Firmware(family))
         };
         let gateware = || fpga::family(&symbol.lib_id, value).map(|(family, format)| Takes::Gateware { family, format });
-        let takes = firmware().or_else(gateware)?;
+        let avr = || {
+            let chip = crate::firmware::avr(&lowered.netlist, &reference)?;
+            let kind = lowered.library.iter().find(|kind| kind.lib_id == symbol.lib_id)?;
+            (kind.pins.iter().filter(|pin| chip.pin(&pin.name).is_some()).count() >= 4).then_some(Takes::Avr(chip))
+        };
+        let takes = firmware().or_else(avr).or_else(gateware)?;
         let programmed = lowered.firmware.iter().any(|program| program.reference == reference)
             || lowered.fpgas.iter().any(|design| design.reference == reference);
         let name = lowered.paths.get(&reference).cloned().unwrap_or_else(|| reference.clone());
@@ -142,6 +150,7 @@ pub fn add(lowered: &Lowered, chip: &Chip, root: &Path, have: Option<&Path>) -> 
     };
     let mut added = match chip.takes {
         Takes::Firmware(family) => firmware(lowered, chip, family, folder("firmware"), root, have)?,
+        Takes::Avr(kind) => avr_firmware(lowered, chip, kind, folder("firmware"), root, have)?,
         Takes::Gateware { family, format: None } => {
             return Err(format!("{family} is not supported yet, only Lattice's iCE40 and ECP5"));
         }
@@ -176,7 +185,7 @@ fn firmware(
         let told = format!("{} runs {}", chip.name, have.display());
         return Ok(Added { code: line(&written(have, root)), files: Vec::new(), told });
     }
-    let pins = pins(lowered, chip);
+    let pins = pins(lowered, chip, &gpio);
     let board = if family == Family::Rp2040 { "pico" } else { "pico2" };
     // The usual serial port, unless the board has something else there.
     let serial = !pins.iter().any(|(_, net, pin)| *pin < 2 && !net.to_uppercase().contains(['T', 'R']));
@@ -204,9 +213,70 @@ fn firmware(
     })
 }
 
+/// The same for an AVR, with avr-gcc and avr-libc alone.
+fn avr_firmware(
+    lowered: &Lowered,
+    chip: &Chip,
+    kind: avr::Chip,
+    folder: PathBuf,
+    root: &Path,
+    have: Option<&Path>,
+) -> Result<Added, String> {
+    let clock = crate::firmware::clock(lowered, &lowered.netlist, &chip.reference, kind);
+    // As it is new, unless the board says otherwise; and then the code does.
+    let stated = if clock.is_some() { "" } else { " clock 1MHz" };
+    let line = |path: &str| format!("firmware {} \"{path}\"{stated}", chip.name);
+    if let Some(have) = have {
+        let image = cw_cosim::Image::read(have)?;
+        if image.family != Family::Avr || image.device.as_ref().is_some_and(|device| !kind.runs(device)) {
+            let (file, theirs) = (have.display(), image.device.as_deref().unwrap_or(image.family.name()));
+            return Err(format!("{file} is for an {theirs}, and `{}` is an {}", chip.name, kind.name));
+        }
+        let told = format!("{} runs {}", chip.name, have.display());
+        return Ok(Added { code: line(&written(have, root)), files: Vec::new(), told });
+    }
+    let (uart, serial) = kind.console();
+    let all = pins(lowered, chip, &|name: &str| kind.pin(name).map(|(bit, _)| bit).filter(|bit| *bit < 96));
+    let mut header = format!("// The pins of {} by the nets of the board. Written once, by Circuitwright.\n#pragma once\n\n", chip.name);
+    for (word, net, bit) in &all {
+        let (port, bit) = ((b'A' + bit / 8 + u8::from(bit / 8 > 7)) as char, bit % 8);
+        // Writing into a string cannot fail.
+        _ = writeln!(header, "// {net}, P{port}{bit}\n#define {word} {bit}\n#define {word}_DDR DDR{port}\n#define {word}_PORT PORT{port}\n#define {word}_IN PIN{port}\n");
+    }
+    // Unless the board has something else on the serial port.
+    let free = !all.iter().any(|(_, net, bit)| serial.contains(bit) && !net.to_uppercase().contains(['T', 'R']));
+    let say = format!(
+        "#define BAUD 9600\n#include <util/setbaud.h>\n\nstatic void begin(void) {{\n    UBRR{uart}H = UBRRH_VALUE;\n    UBRR{uart}L = UBRRL_VALUE;\n\
+         #if USE_2X\n    UCSR{uart}A |= 1 << U2X{uart};\n#endif\n    UCSR{uart}B = 1 << RXEN{uart} | 1 << TXEN{uart};\n}}\n\n\
+         static void say(const char *text) {{\n    for (; *text; text++) {{\n        while (!(UCSR{uart}A & 1 << UDRE{uart})) {{\n        }}\n        \
+         UDR{uart} = *text;\n    }}\n}}\n\n"
+    );
+    let main = format!(
+        "#include <avr/io.h>\n#include <util/delay.h>\n#include \"pins.h\"\n\n{}int main(void) {{\n{}    while (1) {{\n        _delay_ms(100);\n    }}\n}}\n",
+        if free { say.as_str() } else { "" },
+        if free { "    begin();\n    say(\"ready\\n\");\n" } else { "" },
+    );
+    let build = format!(
+        "# With avr-gcc and avr-libc, in this folder:\n#   cmake -B build && cmake --build build\n\
+         cmake_minimum_required(VERSION 3.13)\nset(CMAKE_SYSTEM_NAME Generic)\nset(CMAKE_C_COMPILER avr-gcc)\n\
+         set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\nproject(app C)\n\
+         # The clock is what the board has: a program cannot change it.\n\
+         add_compile_options(-mmcu={} -DF_CPU={:.0}UL -Os -Wall)\nadd_link_options(-mmcu={0})\n\
+         add_executable(app main.c)\nset_target_properties(app PROPERTIES SUFFIX .elf)\n",
+        kind.mcu(),
+        clock.unwrap_or(avr::AS_NEW),
+    );
+    let shown = written(&folder, root);
+    Ok(Added {
+        code: line(&format!("{shown}/build/app.elf")),
+        files: vec![(folder.join("main.c"), main), (folder.join("pins.h"), header), (folder.join("CMakeLists.txt"), build)],
+        told: format!("Build {shown} with avr-gcc; then {} runs it, live and in the tests", chip.name),
+    })
+}
+
 /// The GPIOs that are on nets with a name: a word for each, the net and the
 /// number.
-fn pins(lowered: &Lowered, chip: &Chip) -> Vec<(String, String, u8)> {
+fn pins(lowered: &Lowered, chip: &Chip, number: &dyn Fn(&str) -> Option<u8>) -> Vec<(String, String, u8)> {
     let symbol = lowered.netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == chip.reference);
     let Some(symbol) = symbol else { return Vec::new() };
     let Some(kind) = lowered.library.iter().find(|kind| kind.lib_id == symbol.lib_id) else { return Vec::new() };
@@ -214,7 +284,7 @@ fn pins(lowered: &Lowered, chip: &Chip) -> Vec<(String, String, u8)> {
     for net in lowered.netlist.nets.iter().filter(|net| fpga::is_named(&net.name)) {
         for pin in net.pins.iter().filter(|pin| pin.symbol == symbol.uuid) {
             let name = kind.pins.iter().find(|known| known.number == pin.number);
-            if let Some(number) = name.and_then(|pin| gpio(&pin.name)) {
+            if let Some(number) = name.and_then(|pin| number(&pin.name)) {
                 pins.push((format!("PIN_{}", word(&net.name).to_uppercase()), net.name.clone(), number));
             }
         }

@@ -7,6 +7,8 @@ use std::path::Path;
 pub enum Family {
     Rp2040,
     Rp2350,
+    /// Microchip's 8-bit ones, of which `avr.rs` knows the single chips.
+    Avr,
 }
 
 impl Family {
@@ -14,6 +16,7 @@ impl Family {
         match self {
             Family::Rp2040 => "RP2040",
             Family::Rp2350 => "RP2350",
+            Family::Avr => "AVR",
         }
     }
 }
@@ -23,10 +26,19 @@ impl Family {
 pub struct Image {
     pub parts: Vec<(u32, Vec<u8>)>,
     pub family: Family,
+    /// The chip that it was built for, if the file says so: `atmega328p`.
+    pub device: Option<String>,
 }
 
 /// Where the chips have their flash.
 const FLASH: std::ops::Range<u32> = 0x1000_0000..0x2000_0000;
+/// The most flash that an AVR has. Its ELF files have what is not flash, such
+/// as the fuses, from 0x80_0000 on.
+const AVR_FLASH: std::ops::Range<u32> = 0..0x4_0000;
+/// The machines of ELF files.
+const ARM: u16 = 40;
+const AVR: u16 = 83;
+const RISC_V: u16 = 243;
 /// Begins the block that tells the RP2350's boot ROM about a program.
 const BLOCK: [u8; 4] = [0xd3, 0xde, 0xff, 0xff];
 
@@ -46,12 +58,16 @@ impl Image {
 
     /// Goes by the content, whatever the file is called.
     pub fn parse(data: &[u8]) -> Result<Image, String> {
+        let mut device = None;
         let (parts, told) = if data.starts_with(b"\x7fELF") {
-            (elf(data)?, None)
+            if half(data, 18) == Some(AVR) {
+                device = device_of(data);
+            }
+            elf(data)?
         } else if word(data, 0) == Some(UF2) {
             uf2(data)?
         } else if data.first() == Some(&b':') {
-            (hex(data)?, None)
+            hex(data)?
         } else {
             return Err("this is no ELF, HEX or UF2 file".into());
         };
@@ -62,20 +78,36 @@ impl Image {
             first.windows(4).any(|four| four == BLOCK)
         };
         let family = told.unwrap_or(if parts.iter().any(found) { Family::Rp2350 } else { Family::Rp2040 });
-        Ok(Image { parts, family })
+        Ok(Image { parts, family, device })
     }
 }
 
-fn elf(data: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
+/// The chip that avr-gcc has built for, which it notes in a section of its own:
+/// after the head of the note and its name come the flash, the RAM and the
+/// EEPROM, and then a table of texts.
+fn device_of(data: &[u8]) -> Option<String> {
+    let table = word(data, 32)? as usize;
+    let (size, count) = (half(data, 46)? as usize, half(data, 48)? as usize);
+    let sections = (0..count).map(|index| table + index * size);
+    sections.into_iter().filter(|at| word(data, at + 4) == Some(7)).find_map(|at| {
+        let (from, length) = (word(data, at + 16)? as usize, word(data, at + 20)? as usize);
+        let note = data.get(from..from.checked_add(length)?)?;
+        let text = note.split(|byte| *byte == 0).filter_map(|text| std::str::from_utf8(text).ok());
+        text.into_iter().find(|text| text.starts_with("at") && text.len() > 5).map(str::to_string)
+    })
+}
+
+fn elf(data: &[u8]) -> Result<Parts, String> {
     const SHORT: &str = "the ELF file is cut off";
     if data.get(4) != Some(&1) {
         return Err("this ELF file is for a 64-bit machine".into());
     }
-    match half(data, 18).ok_or(SHORT)? {
-        40 => {}
-        243 => return Err("this program is for the chip's RISC-V cores; only the Arm ones are simulated".into()),
-        _ => return Err("this ELF file is not for an Arm chip".into()),
-    }
+    let (flash, told) = match half(data, 18).ok_or(SHORT)? {
+        ARM => (FLASH, None),
+        AVR => (AVR_FLASH, Some(Family::Avr)),
+        RISC_V => return Err("this program is for the chip's RISC-V cores; only the Arm ones are simulated".into()),
+        _ => return Err("this ELF file is for neither an Arm chip nor an AVR".into()),
+    };
     let table = word(data, 28).ok_or(SHORT)? as usize;
     let size = half(data, 42).ok_or(SHORT)? as usize;
     let mut parts = Vec::new();
@@ -83,12 +115,12 @@ fn elf(data: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
         let at = |field: usize| word(data, table + index * size + field).ok_or(SHORT);
         let (kind, offset, address, length) = (at(0)?, at(4)? as usize, at(12)?, at(16)? as usize);
         // What is in RAM from the start is only room for variables.
-        if kind == 1 && length > 0 && FLASH.contains(&address) {
+        if kind == 1 && length > 0 && flash.contains(&address) {
             let end = offset.checked_add(length).ok_or(SHORT)?;
             parts.push((address, data.get(offset..end).ok_or(SHORT)?.to_vec()));
         }
     }
-    Ok(parts)
+    Ok((parts, told))
 }
 
 const UF2: u32 = 0x0A32_4655;
@@ -122,7 +154,7 @@ fn uf2(data: &[u8]) -> Result<Parts, String> {
     Ok((parts, family))
 }
 
-fn hex(data: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
+fn hex(data: &[u8]) -> Result<Parts, String> {
     let text = std::str::from_utf8(data).map_err(|_| "the HEX file is no text")?;
     let mut parts: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut base = 0u32;
@@ -151,8 +183,12 @@ fn hex(data: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
             _ => {}
         }
     }
+    // One that begins where an AVR has its flash is for that.
+    if parts.iter().any(|part| part.0 == 0) && parts.iter().all(|part| AVR_FLASH.contains(&part.0)) {
+        return Ok((parts, Some(Family::Avr)));
+    }
     parts.retain(|part| FLASH.contains(&part.0));
-    Ok(parts)
+    Ok((parts, None))
 }
 
 #[cfg(test)]

@@ -45,6 +45,8 @@ type PinTrace = Vec<(f64, Option<(f64, f64)>)>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Runs {
     Firmware(Image),
+    /// An AVR, which runs its program apart from ours.
+    Avr(Box<crate::avr::Board>),
     Design(Design),
     /// Only its answers on a bus.
     Model(Box<Model>),
@@ -152,6 +154,7 @@ impl Cosim {
             let program = program.ok_or_else(|| format!("`{}` has no program", chip.reference))?;
             let mut engine: Box<dyn Engine> = match &program.runs {
                 Runs::Firmware(image) => engine_for(image)?,
+                Runs::Avr(board) => Box::new(crate::avr::Avr::new(board, chip.volts, chip.full)?),
                 Runs::Model(model) => Box::new(model.start()?),
                 Runs::Design(design) => {
                     // An oscillator is not simulated, so a design has its

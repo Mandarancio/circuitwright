@@ -6,6 +6,7 @@
 //! them, and gives the chips their inputs.
 
 pub mod analog;
+pub mod avr;
 mod circuit;
 mod cosim;
 pub mod design;

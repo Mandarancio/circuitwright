@@ -238,7 +238,7 @@ U2.GND -- GND
         ..Default::default()
     };
     let ports = model.pins().into_iter().map(port).collect();
-    let sites = ["U1".into(), cw_cosim::Site { reference: "U2".into(), ports: Some(ports), is_model: true }];
+    let sites = ["U1".into(), cw_cosim::Site { reference: "U2".into(), ports: Some(ports), is_model: true, avr: None }];
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap();
     let path = format!("{}/tests/firmware/{chip}/{program}.elf", env!("CARGO_MANIFEST_DIR"));
     let programs = [

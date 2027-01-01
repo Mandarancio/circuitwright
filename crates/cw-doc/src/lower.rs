@@ -112,6 +112,8 @@ pub struct Firmware {
     /// The chip, as the schematic calls it.
     pub reference: String,
     pub file: std::path::PathBuf,
+    /// Of the chip, in hertz, where the code says it.
+    pub clock: Option<f64>,
     /// The path in the code.
     pub span: Span,
 }
@@ -361,7 +363,11 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
             continue;
         }
         let to = if is_model { &mut lowered.behaviours } else { &mut lowered.firmware };
-        to.push(Firmware { reference, file: file.clone(), span: *place });
+        let clock = match item {
+            ast::Item::Firmware(firmware) => firmware.clock.as_ref().map(|clock| clock.scaled()),
+            _ => None,
+        };
+        to.push(Firmware { reference, file: file.clone(), clock, span: *place });
     }
     for item in &document.items {
         let ast::Item::Fpga(fpga) = item else { continue };

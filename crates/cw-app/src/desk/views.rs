@@ -691,7 +691,7 @@ fn live(ui: &mut Ui, rect: Rect, context: &mut Context) {
         let hint = "Start runs the program on this circuit: its lights glow, and its buttons can be pressed";
         empty(ui, rect, "Not running", &context.keys.hint(ui.ctx(), hint, Command::RunLive));
     } else {
-        let hint = "Name the program of an RP2040 or RP2350 in the code:  firmware U1 \"build/app.elf\"";
+        let hint = "Name the program of an RP2040, an RP2350 or an ATmega in the code:  firmware U1 \"build/app.elf\"";
         empty(ui, rect, "No firmware", hint);
     }
 }

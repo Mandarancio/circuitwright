@@ -115,6 +115,8 @@ pub struct Firmware {
     pub place: Span,
     /// Where the file is, once the project is resolved.
     pub file: std::path::PathBuf,
+    /// Of the chip, in hertz, when it is not the program that sets it.
+    pub clock: Option<Value>,
     pub span: Span,
 }
 

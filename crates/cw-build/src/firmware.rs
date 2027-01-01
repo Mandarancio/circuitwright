@@ -4,9 +4,11 @@
 use std::path::PathBuf;
 
 use cw_cosim::design::Port;
+use cw_cosim::avr;
 use cw_cosim::{Circuit, Cosim, Design, Family, Image, Marked, Model, Program, Runs, SECOND, Site, TroubleKind, seconds, time};
 use cw_lang::Diagnostic;
 use cw_lang::ast::{ActionKind, Pull, Step};
+use cw_lang::units::BaseUnit;
 use cw_doc::Lowered;
 use cw_netlist::Netlist;
 use cw_sim::outside::Loose;
@@ -47,13 +49,62 @@ fn model(lowered: &Lowered, netlist: &Netlist, behaviour: &cw_doc::Firmware) -> 
     Ok((model, ports))
 }
 
-/// What is wrong with the models of a design.
+/// The AVR that a part is, by its symbol or its value.
+pub(crate) fn avr(netlist: &Netlist, reference: &str) -> Option<avr::Chip> {
+    let symbol = netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == reference)?;
+    let value = symbol.properties.iter().find(|property| property.name == "Value");
+    avr::Chip::of(&symbol.lib_id).or_else(|| avr::Chip::of(&value?.value))
+}
+
+/// The clock of an AVR, in hertz, which its program cannot tell: as the code
+/// has it, or by the crystal on its pins.
+pub(crate) fn clock(lowered: &Lowered, netlist: &Netlist, reference: &str, chip: avr::Chip) -> Option<f64> {
+    if let Some(stated) = lowered.firmware.iter().find(|program| program.reference == reference).and_then(|program| program.clock) {
+        return Some(stated);
+    }
+    if chip.is_arduino {
+        return Some(16e6);
+    }
+    let symbol = netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == reference)?;
+    let drawn = lowered.library.iter().find(|known| known.lib_id == symbol.lib_id)?;
+    let input = drawn.pins.iter().find(|pin| pin.name.to_uppercase().split('/').any(|word| word == "XTAL1"))?;
+    let net = netlist.nets.iter().find(|net| net.pins.iter().any(|pin| pin.symbol == symbol.uuid && pin.number == input.number))?;
+    net.pins.iter().filter(|pin| pin.symbol != symbol.uuid).find_map(|pin| {
+        let part = netlist.symbols.iter().find(|part| part.uuid == pin.symbol)?;
+        let value = part.properties.iter().find(|property| property.name == "Value")?;
+        let value = cw_lang::units::parse_value(value.value.trim(), cw_lang::Span::new(0, 0))?;
+        // `16MHz`, or as one writes it on a crystal, `16M`.
+        let is = match value.base {
+            Some(unit) => unit == BaseUnit::Hertz,
+            None => part.lib_id.to_lowercase().contains("crystal") || part.lib_id.to_lowercase().contains("resonator"),
+        };
+        Some(value.scaled()).filter(|hertz| is && *hertz > 0.0)
+    })
+}
+
+/// What is wrong with the clock that the code says, or does not say.
+fn clocks(lowered: &Lowered) -> Vec<Diagnostic> {
+    let told = |program: &cw_doc::Firmware| {
+        let reference = &program.reference;
+        let text = match avr(&lowered.netlist, reference) {
+            Some(chip) if clock(lowered, &lowered.netlist, reference, chip).is_none() => format!(
+                "nothing says how fast `{reference}` runs: as it is new, at 1 MHz. With other fuses say so, as `clock 8MHz` after the file, or put a crystal on its XTAL1"
+            ),
+            None if program.clock.is_some() => format!("the program of `{reference}` sets its clock itself: `clock` has no effect"),
+            _ => return None,
+        };
+        Some(Diagnostic::warning(program.span, text))
+    };
+    lowered.firmware.iter().filter_map(told).collect()
+}
+
+/// What is wrong with the clocks and the models of a design.
 pub fn problems(lowered: &Lowered) -> Vec<Diagnostic> {
     let wrong = |behaviour: &cw_doc::Firmware| {
         let why = model(lowered, &lowered.netlist, behaviour).err()?;
         Some(Diagnostic::warning(behaviour.span, why))
     };
-    lowered.behaviours.iter().filter_map(wrong).collect()
+    clocks(lowered).into_iter().chain(lowered.behaviours.iter().filter_map(wrong)).collect()
 }
 
 /// The chips that run something: those with firmware, and FPGAs with a design
@@ -103,10 +154,36 @@ fn analog(lowered: &Lowered, netlist: &Netlist) -> Option<Marked> {
     Some(Marked { netlist: netlist.clone(), models: lowered.models.clone(), nets: lowered.analog.clone(), loose })
 }
 
+/// An AVR with its program.
+fn avr_program(
+    lowered: &Lowered,
+    netlist: &Netlist,
+    program: &cw_doc::Firmware,
+    image: &Image,
+    known: Option<avr::Chip>,
+) -> Result<Program, String> {
+    let (file, reference) = (program.file.display(), &program.reference);
+    let of = image.device.as_deref().unwrap_or(image.family.name());
+    let Some(chip) = known.or_else(|| avr::Chip::of(of)) else {
+        let all: Vec<&str> = avr::Chip::all().collect();
+        return Err(format!("{file} is for an {of}, and `{reference}` is none of the AVRs that run here: {}", all.join(", ")));
+    };
+    if image.family != Family::Avr || image.device.as_ref().is_some_and(|device| !chip.runs(device)) {
+        return Err(format!("{file} is for an {of}, and `{reference}` is an {}", chip.name));
+    }
+    let hertz = clock(lowered, netlist, reference, chip).unwrap_or(avr::AS_NEW);
+    let board = avr::Board::new(chip, image, hertz, &cache()?)?;
+    Ok(Program { reference: reference.clone(), runs: Runs::Avr(Box::new(board)) })
+}
+
 /// Reads the programs of a design and puts them on its circuit.
 pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
     let program = |program: &cw_doc::Firmware| {
         let image = Image::read(&program.file)?;
+        let known = avr(netlist, &program.reference);
+        if image.family == Family::Avr || known.is_some() {
+            return avr_program(lowered, netlist, program, &image, known);
+        }
         // A symbol of one's own may say nothing of the chip.
         let symbol = netlist.symbols.iter().find(|symbol| cw_thermal::reference_of(symbol) == program.reference);
         let chip = symbol.map(|symbol| symbol.lib_id.to_uppercase()).unwrap_or_default();
@@ -119,7 +196,14 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
         Ok(Program { reference: program.reference.clone(), runs: Runs::Firmware(image) })
     };
     let mut programs = lowered.firmware.iter().map(program).collect::<Result<Vec<_>, String>>()?;
-    let mut chips: Vec<Site> = programs.iter().map(|program| program.reference.as_str().into()).collect();
+    let site = |program: &Program| {
+        let avr = match &program.runs {
+            Runs::Avr(board) => Some(board.chip),
+            _ => None,
+        };
+        Site { avr, ..program.reference.as_str().into() }
+    };
+    let mut chips: Vec<Site> = programs.iter().map(site).collect();
     for fpga in designs(lowered) {
         let port = |port: &cw_doc::fpga::Port| Port {
             name: port.name.clone(),
@@ -133,12 +217,12 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
         let design = Design::build(&sources, fpga.top.as_deref(), ports.clone(), &cache()?);
         let design = design.map_err(|why| format!("the design of {}: {why}", fpga.reference))?;
         programs.push(Program { reference: fpga.reference.clone(), runs: Runs::Design(design) });
-        chips.push(Site { reference: fpga.reference.clone(), ports: Some(ports), is_model: false });
+        chips.push(Site { reference: fpga.reference.clone(), ports: Some(ports), is_model: false, avr: None });
     }
     for behaviour in &lowered.behaviours {
         let (model, ports) = model(lowered, netlist, behaviour)?;
         programs.push(Program { reference: behaviour.reference.clone(), runs: Runs::Model(Box::new(model)) });
-        chips.push(Site { reference: behaviour.reference.clone(), ports: Some(ports), is_model: true });
+        chips.push(Site { reference: behaviour.reference.clone(), ports: Some(ports), is_model: true, avr: None });
     }
     let circuit = Circuit::new(netlist, &lowered.library, &chips)?;
     Ok(Boards { circuit, programs, analog: analog(lowered, netlist) })

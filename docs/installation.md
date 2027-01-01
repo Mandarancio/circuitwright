@@ -53,6 +53,8 @@ What they are for:
 | [GHDL](https://github.com/ghdl/ghdl/releases) 3 | an FPGA's design in VHDL |
 | [Yosys and nextpnr](https://github.com/YosysHQ/oss-cad-suite-build/releases) for your FPGA, `nextpnr-ice40` or `nextpnr-ecp5` | the timing of an FPGA's design |
 | CMake, the [Arm GNU toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) and the [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2 | building firmware; running it needs none |
+| [avr-gcc with avr-libc](https://www.nongnu.org/avr-libc/) | building firmware for the ATmega chips |
+| [simavr](https://github.com/buserror/simavr) 1.8 and a C++ compiler | running that firmware on the circuit |
 
 On Ubuntu:
 
@@ -85,6 +87,20 @@ git clone --branch 2.3.1 --depth 1 --recurse-submodules --shallow-submodules htt
 
 Anywhere else, set `PICO_SDK_PATH` to it, or name it in **Settings > Tools**. If a guide says that it is without its submodules, run
 `git -C ~/pico-sdk submodule update --init`.
+
+### For AVRs
+
+avr-gcc builds programs for an ATmega, and [simavr](https://github.com/buserror/simavr) runs them on the circuit. The packages of simavr are
+too old, so make version 1.8 in your home folder, which takes some seconds:
+
+```sh
+sudo apt install cmake gcc-avr avr-libc make g++ libelf-dev git
+sudo pacman -S cmake avr-gcc avr-libc make gcc libelf git
+git clone --branch v1.8 --depth 1 https://github.com/buserror/simavr ~/simavr
+make -C ~/simavr/simavr RELEASE=1
+```
+
+Anywhere else, set `SIMAVR_PATH` to it, or name it in **Settings > Tools**.
 
 ### For FPGA designs
 
@@ -119,7 +135,7 @@ Start KiCad once, so that it sets up its list of libraries.
 |---|---|
 | `~/.config/circuitwright/` | settings, your layout of the window, latest projects, your own stackups |
 | `~/.local/share/circuitwright/library/` | parts that you import for all projects |
-| `~/.cache/circuitwright/` | FPGA designs that were compiled to run; you can delete it |
+| `~/.cache/circuitwright/` | FPGA designs that were compiled to run, and what calls simavr; you can delete it |
 | `.elec/` in a project | the layout of its window and its routed tracks; you can delete it |
 
 Next: [your first board](getting-started.md).

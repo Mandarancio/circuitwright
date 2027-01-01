@@ -118,5 +118,7 @@ pub fn engine_for(image: &Image) -> Result<Box<dyn Engine>, String> {
     Ok(match image.family {
         Family::Rp2350 => Box::new(crate::rp::Rp::rp2350(image)?),
         Family::Rp2040 => Box::new(crate::rp::Rp::rp2040(image)?),
+        // `avr::Board` has which one it is, and its clock.
+        Family::Avr => return Err("this program is for an AVR, and nothing says which".into()),
     })
 }

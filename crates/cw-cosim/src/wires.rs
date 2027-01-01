@@ -21,7 +21,19 @@ enum Step {
     Check,
     /// Looks for the acknowledge, after an address or a byte.
     Acknowledge { address: bool },
+    /// The same for a controller that goes on by itself: its program decides.
+    Hear,
     Done,
+}
+
+/// What a controller does whose program goes byte by byte, as an AVR's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Part {
+    Start,
+    /// An address is a byte too.
+    Send(u8),
+    Read { acknowledge: bool },
+    Stop,
 }
 
 /// A controller of I2C.
@@ -44,19 +56,13 @@ impl I2c {
         let quarter = SECOND / hz.max(1) / 4;
         (self.at, self.quarter, self.read, self.refused) = (self.at.max(now), quarter, order.read, None);
         if let Some(address) = order.start {
-            // From the middle of a transfer it is a repeated start.
-            self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise), (1, Step::Data(false)), (1, Step::Clock(false))]);
+            self.start();
             self.send(address << 1 | u8::from(order.read));
             self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise)]);
             self.add(&[(1, Step::Acknowledge { address: true }), (1, Step::Clock(false))]);
         }
         if order.read {
-            self.add(&[(1, Step::Data(true))]);
-            for bit in 0..8 {
-                self.add(&[(u8::from(bit > 0), Step::Clock(true)), (0, Step::Rise), (1, Step::Take), (1, Step::Clock(false))]);
-                self.add(if bit < 7 { &[(1, Step::Data(true))] } else { &[] });
-            }
-            self.add(&[(1, Step::Data(!order.more)), (1, Step::Clock(true)), (0, Step::Rise), (2, Step::Clock(false))]);
+            self.take(order.more);
         } else {
             self.send(order.byte);
             self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise)]);
@@ -66,6 +72,44 @@ impl I2c {
             self.stop();
         }
         self.add(&[(0, Step::Done)]);
+    }
+
+    /// Does one part of a transfer, and keeps the clock low after it unless
+    /// that was the stop. The reply tells the byte, or whether what was sent is
+    /// taken.
+    pub fn part(&mut self, part: Part, hz: u64, now: Time) {
+        let quarter = SECOND / hz.max(1) / 4;
+        (self.at, self.quarter, self.refused) = (self.at.max(now), quarter, None);
+        self.read = matches!(part, Part::Read { .. });
+        match part {
+            Part::Start => self.start(),
+            Part::Send(byte) => {
+                self.send(byte);
+                self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise), (1, Step::Hear), (1, Step::Clock(false))]);
+            }
+            Part::Read { acknowledge } => self.take(acknowledge),
+            Part::Stop => self.stop(),
+        }
+        self.add(&[(0, Step::Done)]);
+    }
+
+    /// When all that it has to do is done, if nobody holds the clock.
+    pub fn end(&self) -> Option<Time> {
+        (!self.steps.is_empty()).then(|| self.at + self.steps.iter().map(|(after, _)| after).sum::<Time>())
+    }
+
+    /// From the middle of a transfer it is a repeated start.
+    fn start(&mut self) {
+        self.add(&[(1, Step::Data(true)), (1, Step::Clock(true)), (0, Step::Rise), (1, Step::Data(false)), (1, Step::Clock(false))]);
+    }
+
+    fn take(&mut self, acknowledge: bool) {
+        self.add(&[(1, Step::Data(true))]);
+        for bit in 0..8 {
+            self.add(&[(u8::from(bit > 0), Step::Clock(true)), (0, Step::Rise), (1, Step::Take), (1, Step::Clock(false))]);
+            self.add(if bit < 7 { &[(1, Step::Data(true))] } else { &[] });
+        }
+        self.add(&[(1, Step::Data(!acknowledge)), (1, Step::Clock(true)), (0, Step::Rise), (2, Step::Clock(false))]);
     }
 
     fn add(&mut self, steps: &[(u8, Step)]) {
@@ -87,7 +131,7 @@ impl I2c {
     /// When it does something next, and whether it looks at a wire then.
     pub fn next(&self) -> Option<(Time, bool)> {
         let (after, step) = self.steps.front()?;
-        Some((self.at + after, matches!(step, Step::Rise | Step::Take | Step::Check | Step::Acknowledge { .. })))
+        Some((self.at + after, matches!(step, Step::Rise | Step::Take | Step::Check | Step::Hear | Step::Acknowledge { .. })))
     }
 
     /// Does it. The wires have these levels now.
@@ -113,7 +157,8 @@ impl I2c {
                 self.stop();
                 self.add(&[(0, Step::Done)]);
             }
-            Step::Acknowledge { .. } => {}
+            Step::Hear if data => self.refused = Some(I2cReply::Refused),
+            Step::Acknowledge { .. } | Step::Hear => {}
             Step::Done => {
                 let good = if self.read { I2cReply::Byte(self.bits) } else { I2cReply::Taken };
                 return Some(self.refused.take().unwrap_or(good));
@@ -152,6 +197,12 @@ impl Spi {
     /// There is nothing to send.
     pub fn rest(&mut self, frame: SpiFrame) {
         (self.clock, self.selects) = (frame.rests_high, false);
+    }
+
+    /// When the word is through.
+    pub fn end(&self) -> Option<Time> {
+        let frame = self.frame.filter(|_| self.word.is_some())?;
+        Some(self.start + (u128::from(frame.bits) * u128::from(SECOND) / u128::from(frame.hz.max(1))) as Time)
     }
 
     fn time(&self) -> Time {
@@ -244,6 +295,27 @@ mod tests {
         assert!(!i2c.data_low && !i2c.clock_low);
         i2c.begin(order, 100_000, 0);
         assert_eq!(play(&mut i2c, |look| look == 1).1, I2cReply::Refused);
+    }
+
+    /// As `an_address_and_a_byte_on_the_wires`, by parts.
+    #[test]
+    fn a_transfer_by_its_parts() {
+        let mut i2c = I2c::default();
+        let (mut all, mut replies) = (String::new(), Vec::new());
+        for (part, level) in [(Part::Start, false), (Part::Send(0x90), false), (Part::Send(0xA5), true), (Part::Stop, false)] {
+            i2c.part(part, 100_000, 0);
+            let end = i2c.end().unwrap();
+            let (seen, reply) = play(&mut i2c, |_| level);
+            assert_eq!(i2c.at, end);
+            assert_eq!(i2c.clock_low, part != Part::Stop, "{part:?}");
+            // The clock has been low since the part before.
+            let first = if all.is_empty() { None } else { Some((0, false, true)) };
+            all += &bits(&first.into_iter().chain(seen).collect::<Vec<_>>());
+            replies.push(reply);
+        }
+        assert_eq!(all, "100100001101001011".to_owned() + "0");
+        assert_eq!(replies, [I2cReply::Taken, I2cReply::Taken, I2cReply::Refused, I2cReply::Taken]);
+        assert!(!i2c.data_low && !i2c.clock_low);
     }
 
     #[test]

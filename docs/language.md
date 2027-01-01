@@ -298,7 +298,7 @@ needs `power=150mW`.
 
 ## Firmware
 
-The program of an RP2040 or an RP2350 runs on the circuit, unchanged, before the
+The program of an RP2040, an RP2350 or an ATmega runs on the circuit, unchanged, before the
 board is made: an ELF, HEX or UF2 file that your own tools have built.
 
 ```ecl
@@ -313,7 +313,9 @@ test "it starts and listens" {
 }
 ```
 
-Its pins are found by their names, `GPIO14` or `GPIO26/ADC0`. All other steps and
+An ATmega without a crystal needs its clock: `firmware U3 "build/app.elf" clock 8MHz`.
+
+Its pins are found by their names, `GPIO14` or `PB5`. All other steps and
 checks work as well: what the pins do is part of the simulation. Each `console`
 looks at what came after the text that the last one found. `when` waits for a
 `console`, a `bus` or a `level` while the test goes on, and then does what is in its block.

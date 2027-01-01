@@ -43,9 +43,11 @@ pub const COMPILER: &str = "cxx";
 pub const CMAKE: &str = "cmake";
 pub const ARM: &str = "arm";
 pub const PICO_SDK: &str = "pico-sdk";
+pub const AVR: &str = "avr";
+pub const SIMAVR: &str = "simavr";
 pub const OLLAMA: &str = "ollama";
 
-pub const TOOLS: [Tool; 14] = [
+pub const TOOLS: [Tool; 16] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -130,6 +132,23 @@ pub const TOOLS: [Tool; 14] = [
         ..program(PICO_SDK, "Pico SDK", "The library that firmware for the RP2040 and the RP2350 is built with", "pico_sdk_init.cmake")
     },
     Tool {
+        site: "https://www.nongnu.org/avr-libc/",
+        packages: &[
+            ("pacman", "avr-gcc avr-libc"),
+            ("apt", "gcc-avr avr-libc"),
+            ("dnf", "avr-gcc avr-gcc-c++ avr-libc"),
+        ],
+        ..program(AVR, "AVR compiler", "Compiles firmware for the ATmega chips", "avr-gcc")
+    },
+    Tool {
+        is_folder: true,
+        site: "https://github.com/buserror/simavr",
+        // What it is made with: the packages of simavr itself are of 1.6,
+        // which is too old.
+        packages: &[("pacman", "libelf"), ("apt", "libelf-dev"), ("dnf", "elfutils-libelf-devel"), ("zypper", "libelf-devel")],
+        ..program(SIMAVR, "simavr", "Runs the programs of ATmega chips", "simavr/sim/sim_avr.h")
+    },
+    Tool {
         site: "https://ollama.com/download",
         packages: &[("pacman", "ollama"), ("dnf", "ollama"), ("brew", "ollama"), ("winget", "Ollama.Ollama")],
         ..program(OLLAMA, "Ollama", "Runs language models on this computer, for the assistant", "ollama")
@@ -149,7 +168,7 @@ pub struct Goal {
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 8] = [
+pub const GOALS: [Goal; 9] = [
     Goal {
         id: "simulation",
         name: "Simulation",
@@ -173,6 +192,14 @@ pub const GOALS: [Goal; 8] = [
         tools: &[CMAKE, ARM, PICO_SDK],
         either: &[],
         then: "The Live view builds the firmware of the project and runs it on the circuit.",
+    },
+    Goal {
+        id: "avr",
+        name: "AVR firmware",
+        about: "Programs for the ATmega chips and the Arduino Uno",
+        tools: &[CMAKE, AVR, MAKE, COMPILER, SIMAVR],
+        either: &[],
+        then: "The Live view and the tests run the program that a firmware line names.",
     },
     Goal {
         id: "fpga",
@@ -272,9 +299,24 @@ fn on_path(name: &str) -> Option<PathBuf> {
     folders.iter().filter(|folder| folder.is_absolute()).map(|folder| folder.join(&file)).find(|file| file.is_file())
 }
 
-/// The folder of the Pico SDK, where it usually is.
+/// Where an installed simavr has its headers, within its folder.
+const INSTALLED: &str = "include/simavr/sim_avr.h";
+
+/// Whether the folder of a tool is this one.
+fn is_folder_of(tool: &Tool, place: &Path) -> bool {
+    // Before 1.8 it has no switch for all pull-ups, and its converter tells less.
+    let is_new = || std::fs::read_to_string(place.join("include/simavr/avr_ioport.h")).is_ok_and(|text| text.contains("pud"));
+    place.join(tool.program).is_file() || tool.id == SIMAVR && place.join(INSTALLED).is_file() && is_new()
+}
+
+/// The folder of a tool that is one, where it usually is.
 fn usual_folder(tool: &Tool) -> Option<PathBuf> {
     let home = home()?;
+    if tool.id == SIMAVR {
+        let named = std::env::var_os("SIMAVR_PATH").map(PathBuf::from);
+        let places = [home.join("simavr"), "/usr".into(), "/usr/local".into(), "/opt/homebrew".into()];
+        return named.into_iter().chain(places).find(|place| is_folder_of(tool, place));
+    }
     let mut places: Vec<PathBuf> = std::env::var_os("PICO_SDK_PATH").map(PathBuf::from).into_iter().collect();
     places.extend([home.join("pico-sdk"), home.join("pico/pico-sdk"), "/usr/share/pico-sdk".into(), "/opt/pico-sdk".into()]);
     // As the extension for VS Code has them, the latest last.
@@ -289,7 +331,7 @@ fn usual_folder(tool: &Tool) -> Option<PathBuf> {
 pub fn place(id: &str) -> Option<PathBuf> {
     let tool = tool(id)?;
     match (chosen(id), tool.is_folder) {
-        (Some(place), true) => Some(expand(&place)).filter(|place| place.join(tool.program).is_file()),
+        (Some(place), true) => Some(expand(&place)).filter(|place| is_folder_of(tool, place)),
         (Some(place), false) if place.contains(['/', '\\']) => {
             let place = expand(&place);
             // The folder that it is in will do as well.
@@ -382,6 +424,9 @@ fn version_in(text: &str) -> Option<String> {
 }
 
 fn version_of(tool: &Tool, place: &Path) -> Result<Option<String>, String> {
+    if tool.id == SIMAVR {
+        return Ok(None);
+    }
     if tool.is_folder {
         let text = std::fs::read_to_string(place.join("pico_sdk_version.cmake")).unwrap_or_default();
         let part = |name: &str| {
@@ -403,6 +448,13 @@ fn version_of(tool: &Tool, place: &Path) -> Result<Option<String>, String> {
     Ok(text.lines().take(6).find_map(version_in))
 }
 
+/// Whether the source of simavr has been made, in a folder named after the
+/// kind of computer.
+fn is_simavr_built(place: &Path) -> bool {
+    let made = std::fs::read_dir(place.join("simavr")).into_iter().flatten().flatten();
+    made.map(|entry| entry.path().join("libsimavr.a")).any(|library| library.is_file())
+}
+
 /// Looks for a tool and asks for its version, which takes a moment.
 pub fn look(tool: &Tool) -> Standing {
     let Some(place) = place(tool.id) else {
@@ -421,7 +473,11 @@ pub fn look(tool: &Tool) -> Standing {
         }
     }
     // Without its other repositories only a part of it builds.
-    if tool.is_folder && !place.join("lib/tinyusb/src").is_dir() {
+    if tool.id == SIMAVR && !place.join(INSTALLED).is_file() && !is_simavr_built(&place) {
+        let why = format!("it is not built yet: make -C {}/simavr RELEASE=1", place.display());
+        return Standing::Unfit { place, why };
+    }
+    if tool.id == PICO_SDK && !place.join("lib/tinyusb/src").is_dir() {
         let why = format!("without its submodules, USB does not build: git -C {} submodule update --init", place.display());
         return Standing::Unfit { place, why };
     }
@@ -463,6 +519,9 @@ fn manager() -> Option<Manager> {
 /// Where the Pico SDK is from, and the version that is fetched.
 const SDK_SITE: &str = "https://github.com/raspberrypi/pico-sdk";
 const SDK_VERSION: &str = "2.3.1";
+/// The same for simavr, where the system has no package of it.
+const SIMAVR_SITE: &str = "https://github.com/buserror/simavr";
+const SIMAVR_VERSION: &str = "v1.8";
 
 fn packages(tool: &Tool, manager: Option<Manager>) -> Option<&'static str> {
     Some(tool.packages.iter().find(|(known, _)| Some(*known) == manager.map(|manager| manager.name))?.1)
@@ -471,6 +530,9 @@ fn packages(tool: &Tool, manager: Option<Manager>) -> Option<&'static str> {
 fn command_with(tool: &Tool, manager: Option<Manager>) -> Option<String> {
     if tool.id == PICO_SDK {
         return Some(format!("git clone --branch {SDK_VERSION} --recurse-submodules {SDK_SITE} ~/pico-sdk"));
+    }
+    if tool.id == SIMAVR {
+        return Some(format!("git clone --branch {SIMAVR_VERSION} {SIMAVR_SITE} ~/simavr && make -C ~/simavr/simavr RELEASE=1"));
     }
     Some(format!("{} {}", manager?.typed, packages(tool, manager)?))
 }
@@ -487,29 +549,36 @@ pub struct Plan {
 /// The commands that install tools on this system. Those of the system's
 /// manager of packages ask for the password by the system's own dialog.
 pub fn plan(ids: &[&str]) -> Plan {
-    let sdk = ids.contains(&PICO_SDK).then(|| {
-        // One that is there only lacks what it is made of.
-        let there = place(PICO_SDK);
-        let free = home().map(|home| home.join("pico-sdk")).filter(|folder| !folder.exists());
-        (there, free)
-    });
-    plan_with(ids, manager(), on_path("pkexec").is_some(), on_path("git").is_some(), sdk)
+    let source = |id: &str, name: &str| {
+        ids.contains(&id).then(|| {
+            // One that is there only lacks what it is made of.
+            let there = place(id);
+            let free = home().map(|home| home.join(name)).filter(|folder| !folder.exists());
+            (there, free)
+        })
+    };
+    let sources = (source(PICO_SDK, "pico-sdk"), source(SIMAVR, "simavr"));
+    plan_with(ids, manager(), on_path("pkexec").is_some(), on_path("git").is_some(), sources)
 }
 
-/// For the Pico SDK: where it is, and a folder that it may go to.
-type Sdk = Option<(Option<PathBuf>, Option<PathBuf>)>;
+/// For what is fetched as its source: where it is, and a folder that it may go
+/// to.
+type Source = Option<(Option<PathBuf>, Option<PathBuf>)>;
 
-fn plan_with(ids: &[&str], manager: Option<Manager>, can_ask: bool, has_git: bool, sdk: Sdk) -> Plan {
+/// The sources are those of the Pico SDK and of simavr.
+fn plan_with(ids: &[&str], manager: Option<Manager>, can_ask: bool, has_git: bool, (sdk, simavr): (Source, Source)) -> Plan {
     let mut plan = Plan::default();
     let manager = manager.filter(|manager| !manager.root || can_ask);
     let mut words: Vec<&str> = Vec::new();
     for tool in ids.iter().filter_map(|id| tool(id)).filter(|tool| tool.id != PICO_SDK) {
         match packages(tool, manager) {
             Some(names) => words.extend(names.split(' ')),
+            // That is told below.
+            None if tool.id == SIMAVR => {}
             None => plan.by_hand.push(tool.id),
         }
     }
-    if sdk.is_some() && !has_git {
+    if (sdk.is_some() || simavr.is_some()) && !has_git {
         words.push(if manager.is_some_and(|manager| manager.name == "winget") { "Git.Git" } else { "git" });
     }
     let mut step = |words: &[&str]| plan.steps.push(words.iter().map(|word| word.to_string()).collect());
@@ -549,6 +618,19 @@ fn plan_with(ids: &[&str], manager: Option<Manager>, can_ask: bool, has_git: boo
         }
         Some(_) => plan.by_hand.push(PICO_SDK),
     }
+    // It is made with the compiler for AVRs, which the steps before install.
+    let mut step = |words: &[&str]| plan.steps.push(words.iter().map(|word| word.to_string()).collect());
+    let made = |folder: &Path| folder.join("simavr").display().to_string();
+    match simavr {
+        None => {}
+        Some((Some(place), _)) => step(&["make", "-C", &made(&place), "RELEASE=1"]),
+        Some((None, Some(folder))) if has_git || manager.is_some() => {
+            let to = folder.display().to_string();
+            step(&["git", "clone", "--branch", SIMAVR_VERSION, "--depth", "1", SIMAVR_SITE, &to]);
+            step(&["make", "-C", &made(&folder), "RELEASE=1"]);
+        }
+        Some(_) => plan.by_hand.push(SIMAVR),
+    }
     plan
 }
 
@@ -566,6 +648,8 @@ pub fn goal_of(message: &str) -> Option<&'static str> {
     // The first that fits: what needs more goes first.
     let words = [
         ("the timing of an FPGA", "timing"),
+        ("AVR", "avr"),
+        ("avr-gcc", "avr"),
         ("GHDL", "vhdl"),
         ("Verilator", "fpga"),
         ("to build firmware", "firmware"),
@@ -614,10 +698,26 @@ mod tests {
     }
 
     #[test]
+    fn simavr_is_made_of_its_source() {
+        let by = |name: &str| MANAGERS.into_iter().find(|manager| manager.name == name);
+        let avr = [AVR, MAKE, COMPILER, SIMAVR];
+        let free = || (None, Some((None, Some(PathBuf::from("/home/a/simavr")))));
+        let plan = plan_with(&avr, by("apt"), true, true, free());
+        assert!(plan.lines()[0].contains("gcc-avr avr-libc") && plan.lines()[0].ends_with("libelf-dev"), "{plan:?}");
+        assert_eq!(plan.lines()[1..], [
+            "git clone --branch v1.8 --depth 1 https://github.com/buserror/simavr /home/a/simavr",
+            "make -C /home/a/simavr/simavr RELEASE=1",
+        ]);
+        let there = (None, Some((Some("/home/a/simavr".into()), None)));
+        assert_eq!(plan_with(&[SIMAVR], None, true, true, there).lines(), ["make -C /home/a/simavr/simavr RELEASE=1"]);
+        assert_eq!(plan_with(&[SIMAVR], None, true, true, (None, Some((None, None)))).by_hand, [SIMAVR]);
+    }
+
+    #[test]
     fn several_tools_are_installed_at_once() {
         let by = |name: &str| MANAGERS.into_iter().find(|manager| manager.name == name);
         let firmware = [CMAKE, ARM, PICO_SDK];
-        let free = || Some((None, Some(PathBuf::from("/home/a b/pico-sdk"))));
+        let free = || (Some((None, Some(PathBuf::from("/home/a b/pico-sdk")))), None);
         let plan = plan_with(&firmware, by("apt"), true, false, free());
         assert_eq!(
             plan.lines(),
@@ -628,13 +728,13 @@ mod tests {
         );
         assert!(plan.by_hand.is_empty());
         // One package for two, and a cask beside a formula.
-        assert_eq!(plan_with(&[NEXTPNR_ICE40, NEXTPNR_ECP5], by("dnf"), true, true, None).lines(), ["pkexec dnf install -y nextpnr"]);
-        assert_eq!(plan_with(&[GHDL, VERILATOR, KICAD], by("brew"), false, true, None).lines(), ["brew install verilator", "brew install --cask ghdl kicad"]);
+        assert_eq!(plan_with(&[NEXTPNR_ICE40, NEXTPNR_ECP5], by("dnf"), true, true, (None, None)).lines(), ["pkexec dnf install -y nextpnr"]);
+        assert_eq!(plan_with(&[GHDL, VERILATOR, KICAD], by("brew"), false, true, (None, None)).lines(), ["brew install verilator", "brew install --cask ghdl kicad"]);
         // Nobody to ask for the password, no package, and no free folder.
-        assert_eq!(plan_with(&[CMAKE], by("pacman"), false, true, None), Plan { steps: vec![], by_hand: vec![CMAKE] });
-        assert_eq!(plan_with(&[GHDL], by("pacman"), true, true, None).by_hand, [GHDL]);
-        assert_eq!(plan_with(&[PICO_SDK], None, false, true, Some((None, None))).by_hand, [PICO_SDK]);
-        let there = Some((Some("/opt/pico-sdk".into()), None));
+        assert_eq!(plan_with(&[CMAKE], by("pacman"), false, true, (None, None)), Plan { steps: vec![], by_hand: vec![CMAKE] });
+        assert_eq!(plan_with(&[GHDL], by("pacman"), true, true, (None, None)).by_hand, [GHDL]);
+        assert_eq!(plan_with(&[PICO_SDK], None, false, true, (Some((None, None)), None)).by_hand, [PICO_SDK]);
+        let there = (Some((Some("/opt/pico-sdk".into()), None)), None);
         assert!(plan_with(&[PICO_SDK], None, false, true, there).lines()[0].starts_with("git -C /opt/pico-sdk submodule"));
     }
 

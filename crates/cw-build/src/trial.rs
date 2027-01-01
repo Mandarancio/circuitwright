@@ -55,12 +55,28 @@ begin
 end;
 ";
 
+/// The circuit of an AVR, without KiCad's libraries.
+const AVR: &str = "part atmega328p {
+    left   1 RESET, 2 PD0, 3 PD1, 19 PB5, 28 PC5
+    right  7 VCC, 8 GND, 9 XTAL1, 20 AVCC
+}
+V5 = 5V
+U1 = atmega328p
+V5 -- U1.VCC
+V5 -- U1.AVCC
+U1.GND -- GND
+R1 = 1k
+D1 = led
+U1.PB5 -- lamp -- R1 -- D1.A
+D1.K -- GND
+";
+
 /// How long the slowest of them may take, with what is compiled first.
 const PATIENCE: Duration = Duration::from_secs(300);
 
 /// Whether there is a trial for a guide.
 pub fn has(goal: &str) -> bool {
-    ["simulation", "firmware", "fpga", "vhdl", "timing", "kicad"].contains(&goal)
+    ["simulation", "firmware", "avr", "fpga", "vhdl", "timing", "kicad"].contains(&goal)
 }
 
 /// Tries what a guide sets up. Tells what has worked, or what has not.
@@ -89,6 +105,23 @@ pub fn run(goal: &str, settings: &Settings) -> Result<String, String> {
             toolchain::build(&recipe)?;
             says(&entry, "U1", "ready")?;
             Ok("Built the firmware of a lamp, and it ran on its circuit".into())
+        }
+        "avr" => {
+            let entry = folder.join("main.ecl");
+            let failed = |error: std::io::Error| format!("cannot write in {}: {error}", folder.display());
+            std::fs::create_dir_all(&folder).map_err(failed)?;
+            std::fs::write(&entry, AVR).map_err(failed)?;
+            let design = Design::open_unrouted(&entry);
+            let lowered = sound(&design)?;
+            let chips = crate::program::chips(lowered);
+            let chip = chips.first().ok_or("the circuit of the trial has no chip")?;
+            let added = crate::program::add(lowered, chip, &folder, None)?;
+            crate::program::write(&folder, &added.files)?;
+            std::fs::write(&entry, format!("{AVR}{}\n", added.code)).map_err(failed)?;
+            let recipe = toolchain::recipe(&folder.join("firmware/build/app.elf")).ok_or("there is nothing to build")?;
+            toolchain::build(&recipe)?;
+            says(&entry, "U1", "ready")?;
+            Ok("Built a small program for an ATmega328P, and it ran on its circuit".into())
         }
         "fpga" | "vhdl" => {
             let entry = design(&folder, goal == "vhdl")?;
@@ -173,7 +206,7 @@ mod tests {
     fn what_is_set_up_passes_its_trial() {
         // KiCad's and that of the Pico SDK take long: their own tests have
         // the checks, and the build of firmware is not for every run.
-        for goal in ["simulation", "fpga", "vhdl", "timing"] {
+        for goal in ["simulation", "avr", "fpga", "vhdl", "timing"] {
             let set = tools::GOALS.iter().find(|known| known.id == goal).unwrap();
             if set.tools.iter().filter(|id| **id != tools::NEXTPNR_ECP5).any(|id| tools::place(id).is_none()) {
                 continue;
