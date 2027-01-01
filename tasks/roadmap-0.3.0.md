@@ -84,7 +84,7 @@ GDB on the simulated board.
 - [ ] The Live view and the console clearly apart by chip, with start, stop and reset for each
 - [x] Tests of the talk between chips, such as the bytes on a bus (with the `bus` checks of R16)
 - [ ] Each chip on a processor core of its own, if two busy chips prove too slow
-- [ ] An example with a microcontroller and an FPGA, with both sources and a test of both
+- [x] An example with a microcontroller and an FPGA, with both sources and a test of both (`examples/wave`)
 
 ## R27: languages in the editor
 

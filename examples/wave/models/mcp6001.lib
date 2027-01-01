@@ -1,0 +1,15 @@
+* A simple model of an MCP6001, after its data sheet: a gain of 400,000, 1 MHz,
+* 0.6 V/us, and an output that comes within 25 mV of the supplies.
+.subckt MCP6001 INP INN VDD VSS OUT
+Rin INP INN 10T
+Bgm VSS pole I = 0.6m * tanh(10.47 * V(INP,INN))
+Rpole pole VSS 63.66Meg
+Cpole pole VSS 1n
+Dhigh pole top clamp
+Dlow bottom pole clamp
+Btop top VSS V = V(VDD,VSS) - 0.025
+Bbottom bottom VSS V = 0.025
+Bout drive VSS V = V(pole,VSS)
+Rout drive OUT 100
+.model clamp D(IS=1e-9 N=0.1)
+.ends

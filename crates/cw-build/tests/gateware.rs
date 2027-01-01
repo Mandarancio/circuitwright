@@ -133,19 +133,30 @@ fn a_design_runs_live_and_is_loaded_anew() {
     until("the new one speaks", &|state| state.loads == 1 && state.error.is_none() && state.said["U5"].contains("new 0"));
 }
 
-/// The dice of the examples, with its real design.
-#[test]
-fn the_dice_rolls_to_a_stop() {
+/// The tests of an example pass with its real design, all `count` checks.
+fn example_passes(name: &str, count: usize) {
     let has_fpga = cw_kicad::installed::symbol("FPGA_Lattice:ICE40UP5K-SG48ITR").is_ok();
     if !has_fpga || cw_core::tools::place(cw_core::tools::VERILATOR).is_none() {
-        return;
+        return eprintln!("skipped: no KiCad or no Verilator");
     }
-    let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dice/main.ecl");
-    let design = Design::open_unrouted(&entry);
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let design = Design::open_unrouted(&examples.join(name).join("main.ecl"));
     assert!(design.problems.is_empty(), "{:?}", design.problems);
     let outcomes = run_all(design.lowered.as_ref().unwrap(), &[], &Settings::default()).outcomes;
-    assert_eq!(outcomes.len(), 9);
+    assert_eq!(outcomes.len(), count);
     for outcome in outcomes {
         assert!(matches!(outcome.result, TestResult::Pass(_)), "{outcome:?}");
     }
+}
+
+#[test]
+fn the_dice_rolls_to_a_stop() {
+    example_passes("dice", 9);
+}
+
+/// A microcontroller tells an FPGA what to do, and the circuit behind it makes
+/// a voltage of it.
+#[test]
+fn a_command_becomes_a_wave() {
+    example_passes("wave", 19);
 }

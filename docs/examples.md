@@ -18,6 +18,11 @@ sensor is [a model](models.md): move its slider in the Live view, or let the tes
 in the Live view and let go: [the Verilog of the FPGA](firmware.md#fpgas) runs, and the seven lights roll to a stop. It needs
 KiCad's libraries and Verilator, and has not been built.
 
+[`examples/wave`](../examples/wave) is a wave generator with a microcontroller and an FPGA. Write `sine 1000` in the
+console of the Live view: [the program](firmware.md) of a Raspberry Pi Pico tells an iCE40 over SPI, which makes the wave on
+a ladder of resistors, and the tests measure it behind a filter and an amplifier. Both sources are there. It needs KiCad's libraries and
+Verilator, and has not been built.
+
 [`examples/daq`](../examples/daq) is a whole instrument: an RP2354A on USB-C with a
 PMOD connector, and two inputs and two outputs of ±10 V at 16 bits behind an
 isolation barrier. It needs KiCad's libraries, and routing its 90 parts takes
