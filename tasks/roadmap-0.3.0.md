@@ -31,9 +31,9 @@ come first in a release.
 
 ## R20: does it meet its timing
 
-- [ ] nextpnr for the iCE40 and the ECP5, from the block `fpga` and our file of pins
-- [ ] The rule `fpga-timing`: the clock reached against the clock asked for; "no timing check for this FPGA" for others
-- [ ] The rule `fpga-clock`
+- [x] nextpnr for the iCE40 and the ECP5, from the block `fpga` and our file of pins
+- [x] The rule `fpga-timing`: the clock reached against the clock asked for; "no timing check for this FPGA" for others
+- [x] The rule `fpga-clock`
 
 ## R21: tools
 

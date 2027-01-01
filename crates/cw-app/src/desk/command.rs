@@ -22,6 +22,8 @@ pub enum Command {
     RunLive,
     /// Builds the firmware from its source.
     BuildFirmware,
+    /// How fast the designs of the FPGAs are.
+    CheckTiming,
     /// The same, and runs it then.
     BuildAndRun,
     /// The files other tools read, as `circuitwright-cli build` writes them.
@@ -68,7 +70,7 @@ impl Command {
     /// The commands of the palette, in its order.
     pub fn all() -> Vec<Command> {
         use Command::*;
-        let mut all = vec![Simulate, RunLive, BuildFirmware, BuildAndRun, Build, Projects, ImportKicad, OpenFile, SwitchFile, Save, SaveAll, NewFile];
+        let mut all = vec![Simulate, RunLive, BuildFirmware, BuildAndRun, CheckTiming, Build, Projects, ImportKicad, OpenFile, SwitchFile, Save, SaveAll, NewFile];
         all.extend([ExportKicad, ExportGerbers, ExportGlb, CheckKicad, CheckSettings]);
         all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
         all.extend([NewPart, ImportParts, SuggestRules, DraftModel]);
@@ -132,6 +134,7 @@ impl Command {
             Command::Simulate => "Run simulation and tests".into(),
             Command::RunLive => "Run the firmware live, or stop it".into(),
             Command::BuildFirmware => "Build the firmware".into(),
+            Command::CheckTiming => "Check the timing of the FPGA".into(),
             Command::BuildAndRun => "Build the firmware and run it live".into(),
             Command::Build => "Build KiCad files, netlist and parts list".into(),
             Command::ExportKicad => "Export as KiCad project".into(),

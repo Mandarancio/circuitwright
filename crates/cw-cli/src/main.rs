@@ -48,6 +48,8 @@ circuit code:
   program remove <part>            take it out of the code; its files stay
   program build                    build the firmware with CMake, where its
                                    source is beside it
+  program timing                   the fastest clock of an FPGA's design, by
+                                   Yosys and nextpnr
   tools                            the other programs: which are there, what
                                    each is for, and how to install the rest
   import <KiCad project> <folder>  make a project of code from one of KiCad:
@@ -236,6 +238,8 @@ enum Command {
     },
     /// Builds the firmware of the project.
     BuildPrograms,
+    /// How fast the designs of its FPGAs are.
+    Timing,
     /// The other programs that ours calls.
     Tools,
     /// What kind of project it is, and the programs of its chips.
@@ -317,6 +321,7 @@ impl Command {
             Self::New { .. } => "new",
             Self::Program(_) => "program",
             Self::BuildPrograms => "program build",
+            Self::Timing => "program timing",
             Self::Tools => "tools",
             Self::Import { .. } => "import",
             Self::Export { .. } => "export",
@@ -368,6 +373,7 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
     let result = match &line.command {
         Command::New { name, kind } => code::new(cwd, name, *kind),
         Command::BuildPrograms => code::build_programs(cwd, project),
+        Command::Timing => code::timing(cwd, project),
         Command::Tools => Ok(code::tools()),
         Command::Program(change) => code::program(cwd, project, change),
         Command::Import { from, folder } => code::import(cwd, from, folder),
@@ -484,7 +490,8 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
         }
         ["program", "remove", part] => Ok(Command::Program(code::ProgramChange::Remove { part: part.to_string() })),
         ["program", "build"] => Ok(Command::BuildPrograms),
-        ["program", ..] => Err("program takes add <part>, remove <part> or build".to_string()),
+        ["program", "timing"] => Ok(Command::Timing),
+        ["program", ..] => Err("program takes add <part>, remove <part>, build or timing".to_string()),
         ["tools"] => Ok(Command::Tools),
         ["import", from, folder] if ![from, folder].iter().any(|word| word.starts_with('-')) => {
             if project.is_some() {

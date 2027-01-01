@@ -288,6 +288,7 @@ impl Desk {
         }
         self.question(ctx);
         self.question_before_build(ctx);
+        self.workbench.poll_timing();
         if self.workbench.live.poll() {
             commands.push(Command::RunLive);
         }
@@ -543,6 +544,11 @@ impl Desk {
                 let recipes = self.workbench.recipes.clone();
                 self.workbench.live.build(ctx, recipes, command == Command::BuildAndRun);
                 if !self.shows(View::Live) {
+                    self.layout.reveal(View::Live);
+                }
+            }
+            Command::CheckTiming => {
+                if self.workbench.check_timing(ctx) && !self.shows(View::Live) {
                     self.layout.reveal(View::Live);
                 }
             }
@@ -1560,6 +1566,7 @@ impl Desk {
         match command {
             Command::RunLive if workbench.live.is_on() => Vec::new(),
             Command::Simulate | Command::RunLive => workbench.unsaved_designs(),
+            Command::CheckTiming => workbench.unsaved_designs(),
             Command::BuildFirmware => workbench.unsaved_sources(),
             Command::BuildAndRun => {
                 let mut all = workbench.unsaved_sources();

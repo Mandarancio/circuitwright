@@ -159,6 +159,32 @@ fn format_of(lowered: &Lowered, reference: &str) -> Option<(&'static str, Option
     family(&symbol.lib_id, value.map_or("", |value| value.value.as_str()))
 }
 
+/// The names that the part of an FPGA goes by, in capitals: that of its symbol
+/// and its value.
+pub fn names(lowered: &Lowered, fpga: &Fpga) -> Vec<String> {
+    let mut symbols = lowered.netlist.symbols.iter();
+    let Some(symbol) = symbols.find(|symbol| crate::lower::symbol_reference(symbol).as_deref() == Some(&fpga.reference)) else {
+        return Vec::new();
+    };
+    let value = symbol.properties.iter().find(|property| property.name == "Value").map(|value| value.value.as_str());
+    let names = [symbol.lib_id.rsplit(':').next(), value];
+    names.into_iter().flatten().map(str::to_uppercase).collect()
+}
+
+/// What an FPGA is called, for a message about it: `Lattice iCE40`.
+pub fn maker(lowered: &Lowered, fpga: &Fpga) -> Option<(&'static str, Option<Format>)> {
+    format_of(lowered, &fpga.reference)
+}
+
+/// Whether a pin reaches the clock lines of the chip at once, by its name:
+/// `IOT_46b_G0`, `IOB_35_GBIN5`, `PB19A/PCLKT5_0`.
+pub(crate) fn takes_clock(pin: &LibPin) -> bool {
+    pin.name.to_uppercase().split(['_', '/']).any(|word| {
+        let digit = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
+        ["G", "GBIN", "PCLKT"].iter().any(|start| word.strip_prefix(start).is_some_and(digit))
+    })
+}
+
 /// The number of the pin that a port is on.
 pub fn pin_of(lowered: &Lowered, fpga: &Fpga, port: &Port) -> Option<String> {
     let nets = wired(lowered, &fpga.reference);

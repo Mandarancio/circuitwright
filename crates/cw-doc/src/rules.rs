@@ -25,8 +25,9 @@ macro_rules! built_in {
 }
 
 /// The rules that come with the program, by name.
-const BUILT_IN: [(&str, &str); 8] = built_in![
-    "decoupling", "unconnected", "outputs", "pull-up", "i2c-pull-up", "usb-esd", "crystal-load", "fpga-bank"
+const BUILT_IN: [(&str, &str); 9] = built_in![
+    "decoupling", "unconnected", "outputs", "pull-up", "i2c-pull-up", "usb-esd", "crystal-load", "fpga-bank",
+    "fpga-clock"
 ];
 
 pub(crate) const ROLES: [&str; 5] = ["supply", "ground", "input", "output", "open-collector"];
@@ -199,6 +200,8 @@ struct RuleFile {
     one_per_net: bool,
     #[serde(default)]
     bank_voltage: bool,
+    #[serde(default)]
+    clock_pin: bool,
     needs: Option<Needs>,
 }
 
@@ -211,6 +214,8 @@ pub(crate) enum Asks {
     OnePerNet,
     /// Of an FPGA's pins: that what is on their net has the voltage of their bank.
     BankVoltage,
+    /// Of an FPGA's pins: that a clock comes in on one made for it.
+    ClockPin,
     Needs(Needs),
 }
 
@@ -375,11 +380,12 @@ impl Rules {
         asks.extend(file.connected.then_some(Asks::Connected));
         asks.extend(file.one_per_net.then_some(Asks::OnePerNet));
         asks.extend(file.bank_voltage.then_some(Asks::BankVoltage));
+        asks.extend(file.clock_pin.then_some(Asks::ClockPin));
         asks.extend(file.needs.map(Asks::Needs));
         let asks = match (asks.pop(), asks.is_empty()) {
             (Some(asks), true) => asks,
             (None, _) if file.off => Asks::Connected,
-            _ => return Err("a rule has one of `[needs]`, `connected = true`, `one_per_net = true` and `bank_voltage = true`".into()),
+            _ => return Err("a rule has one of `[needs]`, `connected = true`, `one_per_net = true`, `bank_voltage = true` and `clock_pin = true`".into()),
         };
         if !file.off {
             if file.pin.is_empty() {

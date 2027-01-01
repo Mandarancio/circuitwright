@@ -106,7 +106,7 @@ of both languages the top is in VHDL. The Verilator of Ubuntu 24.04 is too old f
 - What `$display` prints is on the console, and in tests for `console U5 contains …`. `running U5` fails after `$finish`.
 - `level`, `when` and all other steps work as with firmware.
 - A microcontroller hears the first change on a wire from an FPGA up to 10 µs late after a quiet time, and the next ones within 1 µs.
-- Outputs change with the clock, without the delays of the chip. Whether the design is fast enough only the tools of the maker say.
+- Outputs change with the clock, without the delays of the chip: see below for whether the design is fast enough.
 - These cells of an iCE40 run: `SB_PLL40_CORE` and `SB_PLL40_PAD` with `FEEDBACK_PATH` "SIMPLE", which lock after 50 µs, `SB_HFOSC`,
   `SB_LFOSC`, `SB_RGBA_DRV`, `SB_IO`, `SB_IO_OD`, `SB_GB` and `SB_SPRAM256KA`. Put those of other makers behind `` `ifndef VERILATOR ``.
   A light is lit or not, whatever its current. The pull-up of an `SB_IO` is not seen: write `port … pull up`.
@@ -114,6 +114,23 @@ of both languages the top is in VHDL. The Verilator of Ubuntu 24.04 is too old f
 - A design runs as a program on your computer. One that calls `$system`, `$c`, DPI, or writes files is refused.
 
 The first run takes some seconds to compile. The result is kept in `~/.cache/circuitwright/gateware`, which you can delete.
+
+### Is it fast enough
+
+**Timing** in the Live view, or `circuitwright-cli program timing`, puts the design on the chip, with your pins, and tells the fastest
+clock and how much of the chip is used: `U5: clk runs at up to 24 MHz, 12 MHz asked for (2210 of 5280 ICESTORM_LC)`. A clock that is
+slower than its line `clock … 12MHz` asks is a warning there, `fpga-timing`, which `# allow: fpga-timing` on that line silences.
+
+It needs [Yosys and nextpnr](installation.md#the-other-programs), and the whole name of the chip with its package as the part's
+symbol or value, such as `ICE40UP5K-SG48` or `LFE5U-25F-6BG256C`. Other FPGAs than the iCE40 and the ECP5 have no such check.
+
+- Only ways from one edge of a clock to the next are judged, not those from a pin or to one.
+- Yosys makes the multipliers of an iCE40 of logic cells. nextpnr does not know how long an `SB_MAC16` without a clock takes: a
+  design with one gets a warning that its timing is not known.
+- Your own build may place the cells in another way, and be some percent faster or slower.
+- What is behind `` `ifdef VERILATOR `` is left out here, and `SYNTHESIS` is set.
+
+A clock comes in best on a pin that is made for it, such as `IOT_46b_G0`. The rule `fpga-clock` warns of others.
 
 ## What is not there yet
 

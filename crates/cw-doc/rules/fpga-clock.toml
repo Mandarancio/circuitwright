@@ -1,0 +1,8 @@
+about = "a clock of an FPGA's design on a pin that is not made for clocks"
+why = "From such a pin a clock takes the slow way to the clock lines of the chip, late and not at the same time everywhere."
+message = "{pins} is not made for clocks"
+clock_pin = true
+
+[[pin]]
+part = "chip"
+on = ["signal"]

@@ -35,13 +35,16 @@ pub const KICAD: &str = "kicad";
 pub const POPPLER: &str = "poppler";
 pub const VERILATOR: &str = "verilator";
 pub const GHDL: &str = "ghdl";
+pub const YOSYS: &str = "yosys";
+pub const NEXTPNR_ICE40: &str = "nextpnr-ice40";
+pub const NEXTPNR_ECP5: &str = "nextpnr-ecp5";
 pub const MAKE: &str = "make";
 pub const COMPILER: &str = "cxx";
 pub const CMAKE: &str = "cmake";
 pub const ARM: &str = "arm";
 pub const PICO_SDK: &str = "pico-sdk";
 
-pub const TOOLS: [Tool; 10] = [
+pub const TOOLS: [Tool; 13] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -76,6 +79,21 @@ pub const TOOLS: [Tool; 10] = [
         site: "https://github.com/ghdl/ghdl/releases",
         packages: &[("apt", "ghdl"), ("dnf", "ghdl"), ("brew", "--cask ghdl")],
         ..program(GHDL, "GHDL", "Reads an FPGA's design in VHDL", "ghdl")
+    },
+    Tool {
+        site: "https://github.com/YosysHQ/oss-cad-suite-build/releases",
+        packages: &[("pacman", "yosys"), ("apt", "yosys"), ("dnf", "yosys"), ("zypper", "yosys"), ("brew", "yosys")],
+        ..program(YOSYS, "Yosys", "Makes logic cells of an FPGA's design, for its timing", "yosys")
+    },
+    Tool {
+        site: "https://github.com/YosysHQ/oss-cad-suite-build/releases",
+        packages: &[("apt", "nextpnr-ice40"), ("dnf", "nextpnr")],
+        ..program(NEXTPNR_ICE40, "nextpnr for iCE40", "Finds how fast a design is on Lattice's iCE40", "nextpnr-ice40")
+    },
+    Tool {
+        site: "https://github.com/YosysHQ/oss-cad-suite-build/releases",
+        packages: &[("apt", "nextpnr-ecp5"), ("dnf", "nextpnr")],
+        ..program(NEXTPNR_ECP5, "nextpnr for ECP5", "Finds how fast a design is on Lattice's ECP5", "nextpnr-ecp5")
     },
     Tool {
         site: "https://www.gnu.org/software/make/",
@@ -123,7 +141,7 @@ pub struct Goal {
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 6] = [
+pub const GOALS: [Goal; 7] = [
     Goal {
         id: "simulation",
         name: "Simulation",
@@ -158,6 +176,13 @@ pub const GOALS: [Goal; 6] = [
         about: "Running a design in VHDL on the circuit",
         tools: &[GHDL, VERILATOR, MAKE, COMPILER],
         then: "GHDL makes Verilog of a design in VHDL, and the rest is as for one in Verilog.",
+    },
+    Goal {
+        id: "timing",
+        name: "FPGA timing",
+        about: "Whether a design is fast enough on its iCE40 or ECP5",
+        tools: &[VERILATOR, YOSYS, NEXTPNR_ICE40, NEXTPNR_ECP5],
+        then: "\u{201c}Check the timing of the FPGA\u{201d} tells the fastest clock. Of the two nextpnr only the one for your FPGA is needed.",
     },
     Goal {
         id: "datasheets",

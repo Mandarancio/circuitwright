@@ -48,6 +48,7 @@ What they are for:
 | [Poppler](https://poppler.freedesktop.org) | rules out of data sheets |
 | [Verilator](https://verilator.org) 5, make and a C++ compiler | running an FPGA's design on the circuit |
 | [GHDL](https://github.com/ghdl/ghdl/releases) 3 | an FPGA's design in VHDL |
+| [Yosys and nextpnr](https://github.com/YosysHQ/oss-cad-suite-build/releases) for your FPGA, `nextpnr-ice40` or `nextpnr-ecp5` | the timing of an FPGA's design |
 | CMake, the [Arm GNU toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) and the [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2 | building firmware; running it needs none |
 
 On Ubuntu:

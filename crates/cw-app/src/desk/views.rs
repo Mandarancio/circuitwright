@@ -307,6 +307,15 @@ pub fn controls(ui: &mut Ui, view: View, state: &mut AreaState, context: &mut Co
                     context.commands.push(Command::BuildFirmware);
                 }
             }
+            if workbench.live.timing.runs() {
+                ui.spinner();
+                ui.weak("Checking the timing…");
+            } else if workbench.has_designs() {
+                let hint = "Finds the fastest clock of the FPGA's design and how much of the chip it takes, with Yosys and nextpnr";
+                if ui.button("Timing").on_hover_text(context.keys.hint(ui.ctx(), hint, Command::CheckTiming)).clicked() {
+                    context.commands.push(Command::CheckTiming);
+                }
+            }
             if !workbench.chips.is_empty() && workbench.kind == Kind::Mixed {
                 ui.menu_button("Programs", |ui| programs(ui, workbench)).response.on_hover_text("Which chips have a program");
             }

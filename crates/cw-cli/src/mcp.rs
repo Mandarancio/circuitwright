@@ -126,6 +126,12 @@ const TOOLS: &[Tool] = &[
         arguments: &[],
     },
     Tool {
+        name: "fpga_timing",
+        description: "How fast the designs of the project's FPGAs are, for Lattice's iCE40 and ECP5: the fastest clock against the one that the code asks for, and how much of the chip is used. Needs Yosys and nextpnr; may take minutes.",
+        effect: Effect::Reads,
+        arguments: &[PROJECT],
+    },
+    Tool {
         name: "add_program",
         description: "Makes the project a mixed one: gives a chip that `programs` lists a program. Adds the line `firmware` or the block `fpga` to the code and files to start from, with the pins by the nets of the board. Replaces no file.",
         effect: Effect::Writes,
@@ -339,6 +345,7 @@ impl Tool {
             "new_project" => vec!["new", text("name")],
             "check" => vec!["check"],
             "programs" => vec!["program"],
+            "fpga_timing" => vec!["program", "timing"],
             "tools" => vec!["tools"],
             "add_program" if text("file").is_empty() => vec!["program", "add", text("part")],
             "add_program" => vec!["program", "add", text("part"), "--file", text("file")],

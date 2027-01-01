@@ -199,13 +199,59 @@ fn harness(ports: &[Port], known: &[(String, Way, u32)]) -> Result<String, Strin
 }
 
 /// A folder of our own that goes with us.
-struct Scratch(PathBuf);
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    /// One in the folder `cache`, for each that builds at the same time.
+    pub fn new(cache: &Path) -> Result<Scratch, String> {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scratch = Scratch(cache.join(format!("build-{}-{count}", std::process::id())));
+        std::fs::create_dir_all(&scratch.0).map_err(|error| format!("cannot write in {}: {error}", cache.display()))?;
+        Ok(scratch)
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         // It is in the cache, where it does no harm.
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// The whole text of a design, with what it includes and with marks of where
+/// each line is from, the module on top, and the folder that it is in. This
+/// is what is looked at for what could harm, and just this is to be used.
+/// With `to_build` it is what a maker's tools see, else what is simulated.
+pub fn read(sources: &[PathBuf], top: Option<&str>, to_build: bool, work: &Path) -> Result<(String, Option<String>, PathBuf), String> {
+    if let Some(file) = sources.iter().find(|file| !is_vhdl(file) && !file.extension().is_some_and(|kind| kind == "v" || kind == "sv")) {
+        return Err(format!("{} is neither Verilog nor VHDL", file.display()));
+    }
+    let tool = tools::place(tools::VERILATOR).ok_or("Verilator, which reads designs, is not found: see Settings, Tools")?;
+    let first = sources.first().ok_or("the design has no `source`")?;
+    let mut sources: Vec<PathBuf> =
+        sources.iter().map(|file| file.canonicalize().map_err(|_| format!("{} is not there", file.display()))).collect::<Result<_, _>>()?;
+    let folder = first.canonicalize().ok().and_then(|file| Some(file.parent()?.to_path_buf())).unwrap_or_default();
+    let vhdl: Vec<&PathBuf> = sources.iter().filter(|file| is_vhdl(file)).collect();
+    let mut top = top.map(str::to_string);
+    if !vhdl.is_empty() {
+        let (name, text) = from_vhdl(&vhdl, top.as_deref(), &folder, work)?;
+        let made_of = work.join("vhdl.v");
+        std::fs::write(&made_of, text).map_err(|error| format!("cannot write {}: {error}", made_of.display()))?;
+        top = Some(name);
+        sources.retain(|file| !is_vhdl(file));
+        sources.push(made_of);
+    }
+    let mut command = Command::new(tool);
+    command.current_dir(work).arg("-E").arg(format!("-I{}", folder.display()));
+    if to_build {
+        command.args(["-UVERILATOR", "-DSYNTHESIS", "-DYOSYS"]);
+    }
+    let text = call(command.args(&sources))?;
+    if let Some(word) = refused(&text) {
+        return Err(format!("the design has `{word}`, which could change this computer: that does not run here"));
+    }
+    Ok((text, top, folder))
 }
 
 impl Design {
@@ -216,43 +262,14 @@ impl Design {
         if ports.len() > PORTS {
             return Err(format!("a design with more than {PORTS} ports does not run yet"));
         }
-        if let Some(file) = sources.iter().find(|file| !is_vhdl(file) && !file.extension().is_some_and(|kind| kind == "v" || kind == "sv")) {
-            return Err(format!("{} is neither Verilog nor VHDL", file.display()));
-        }
-        let tool = tools::place(tools::VERILATOR).ok_or("Verilator, which runs designs, is not found: see Settings, Tools")?;
-        let first = sources.first().ok_or("the design has no `source`")?;
-        let mut sources: Vec<PathBuf> =
-            sources.iter().map(|file| file.canonicalize().map_err(|_| format!("{} is not there", file.display()))).collect::<Result<_, _>>()?;
-        let folder = first.canonicalize().ok().and_then(|file| Some(file.parent()?.to_path_buf())).unwrap_or_default();
         let made = |error: std::io::Error| format!("cannot write in {}: {error}", cache.display());
-        // One folder for each that builds at the same time.
-        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let scratch = Scratch(cache.join(format!("build-{}-{count}", std::process::id())));
-        std::fs::create_dir_all(&scratch.0).map_err(made)?;
-
-        let vhdl: Vec<&PathBuf> = sources.iter().filter(|file| is_vhdl(file)).collect();
-        let mut top = top.map(str::to_string);
-        if !vhdl.is_empty() {
-            let (name, text) = from_vhdl(&vhdl, top.as_deref(), &folder, &scratch.0)?;
-            let made_of = scratch.0.join("vhdl.v");
-            std::fs::write(&made_of, text).map_err(made)?;
-            top = Some(name);
-            sources.retain(|file| !is_vhdl(file));
-            sources.push(made_of);
-        }
-
+        let scratch = Scratch::new(cache)?;
+        let (read, top, folder) = read(sources, top, false, &scratch.0)?;
         let verilator = || {
-            let mut command = Command::new(&tool);
+            let mut command = tools::command(tools::VERILATOR);
             command.current_dir(&scratch.0);
             command
         };
-        // What is looked at here is what is compiled then, whole: all files
-        // with what they include, and marks of where each line is from.
-        let read = call(verilator().arg("-E").arg(format!("-I{}", folder.display())).args(&sources))?;
-        if let Some(word) = refused(&read) {
-            return Err(format!("the design has `{word}`, which could change this computer: that does not run here"));
-        }
         let timing = if CLOCKS.iter().any(|name| read.contains(name)) { "--timing" } else { "--no-timing" };
         std::fs::write(scratch.0.join("design.sv"), &read).map_err(made)?;
         std::fs::write(scratch.0.join("primitives.v"), PRIMITIVES).map_err(made)?;

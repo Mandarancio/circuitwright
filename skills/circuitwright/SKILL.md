@@ -93,6 +93,8 @@ have none.
 - A project is electronics only or mixed. `programs` (`… program`) tells which chips take a program, and `add_program`
   (`… program add U1`) gives one: the line in the code, and files to start from. Convert a project only when the user wants that.
   For an iCE40 or ECP5 it adds an `fpga` block, from which `build` writes the pins.
+- `fpga_timing` (`… program timing`) tells the fastest clock of an iCE40's or ECP5's design. Run it when the design or its clock changes; without
+  the tools it says which is missing.
 - `firmware U1 "build/app.elf"` runs the program of an RP2040 or RP2350 in the tests: `console U1 contains "ready" within 1s`,
   `send U1 "text"`, `running U1`. Build the file first; `test` tells in `warnings` what the pins and the board disagree on.
 - `simulate { analog filtered }` has ngspice work out that net while the firmware runs, so that its ADC reads the real voltage of a

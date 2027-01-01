@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use cw_build::live::{Live, PAST, Trace};
 use cw_build::toolchain::Recipe;
+use cw_lang::Diagnostic;
 use cw_core::schematic::{Item, Schematic};
 use cw_sim::series::{Series, Unit};
 use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
@@ -48,6 +49,7 @@ pub struct LiveState {
     built: Option<Result<String, String>>,
     /// Whether to run what is being built.
     then_run: bool,
+    pub timing: TimingState,
 }
 
 impl Default for LiveState {
@@ -64,7 +66,58 @@ impl Default for LiveState {
             building: None,
             built: None,
             then_run: false,
+            timing: TimingState::default(),
         }
+    }
+}
+
+/// The check of the FPGAs' timing, while it goes on, and what the last found.
+#[derive(Debug, Default)]
+pub struct TimingState {
+    going: Option<Receiver<Found>>,
+    found: Option<Result<String, String>>,
+    /// Whether a clock is too slow.
+    slow: bool,
+}
+
+type Found = Result<(Vec<cw_build::timing::Timing>, Vec<Diagnostic>), String>;
+
+impl TimingState {
+    pub fn runs(&self) -> bool {
+        self.going.is_some()
+    }
+
+    /// `texts` are those of the files of the code.
+    pub fn start(&mut self, ctx: &egui::Context, lowered: cw_doc::Lowered, texts: Vec<String>) {
+        let (sender, receiver) = channel();
+        (self.going, self.found) = (Some(receiver), None);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            // The window may be gone by now.
+            let _ = sender.send(cw_build::timing::all(&lowered, &texts));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Takes in the end of it. Returns the problems that it found.
+    pub fn poll(&mut self) -> Vec<Diagnostic> {
+        let found = match self.going.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return Vec::new(),
+            Some(Ok(found)) => found,
+            Some(Err(TryRecvError::Disconnected)) => Err("The check of the timing broke off".into()),
+        };
+        self.going = None;
+        let (told, problems) = match found {
+            Ok((timings, problems)) => {
+                self.slow = timings.iter().any(|timing| timing.clocks.iter().any(|clock| !clock.is_met()));
+                let told: Vec<String> = timings.iter().map(|timing| timing.told()).collect();
+                (Ok(told.join(". ")), problems)
+            }
+            Err(why) => (Err(why), Vec::new()),
+        };
+        self.found = Some(told);
+        problems
     }
 }
 
@@ -117,6 +170,7 @@ impl LiveState {
     /// Why there is no program, and the guide that helps with it.
     fn helps(why: &str) -> Option<&'static str> {
         let goal = match () {
+            () if why.contains("the timing of an FPGA") => "timing",
             () if why.contains("GHDL") => "vhdl",
             () if why.contains("Verilator") => "fpga",
             () => "firmware",
@@ -131,7 +185,10 @@ impl LiveState {
         for (good, text) in self.built.iter().map(|built| match built {
             Ok(told) => (true, told.clone()),
             Err(why) => (false, why.clone()),
-        }).chain(state.map(|why| (false, why))) {
+        }).chain(self.timing.found.iter().map(|found| match found {
+            Ok(told) => (!self.timing.slow, told.clone()),
+            Err(why) => (false, why.clone()),
+        })).chain(state.map(|why| (false, why))) {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(if good { theme::GOOD } else { theme::BAD }, &text);
                 if let Some(goal) = Self::helps(&text).filter(|_| !good)
@@ -476,7 +533,7 @@ mod tests {
 
     #[test]
     fn what_is_missing_has_its_guide() {
-        let verilator = "the design of U1: Verilator, which runs designs, is not found: see Settings, Tools";
+        let verilator = "the design of U1: Verilator, which reads designs, is not found: see Settings, Tools";
         assert_eq!(LiveState::helps(verilator), Some("fpga"));
         assert_eq!(LiveState::helps("the design of U1: GHDL, which reads VHDL, is not found: see Settings, Tools"), Some("vhdl"));
         let cmake = "CMake is needed to build firmware, and is not found: see Settings, Tools";

@@ -124,6 +124,8 @@ pub(crate) struct Circuit<'a> {
     rules: &'a Rules,
     /// The interfaces that the code states for a net.
     stated: HashMap<usize, Vec<&'a str>>,
+    /// The clocks of FPGAs' designs: the part, the net and the port.
+    clocks: Vec<(&'a str, usize, &'a str)>,
 }
 
 /// A pin that a rule is about.
@@ -172,7 +174,8 @@ pub fn lint(lowered: &Lowered, texts: &[&str], rules: &Rules) -> Vec<Diagnostic>
 /// Whether a rule of this name is one of KiCad's checks, which `check --kicad`
 /// runs. Theirs have `_` between the words, ours `-`.
 fn kicads(rule: &str) -> bool {
-    rule.contains('_') || ["clearance", "creepage", "footprint", "padstack", "unannotated"].contains(&rule)
+    // That of the timing is found apart from these, when the user asks for it.
+    rule.contains('_') || rule == "fpga-timing" || ["clearance", "creepage", "footprint", "padstack", "unannotated"].contains(&rule)
 }
 
 /// Whether a comment at the place `span` in the code silences `rule`, one of
@@ -259,6 +262,12 @@ impl<'a> Circuit<'a> {
                 circuit.stated.entry(net).or_default().push(&interface.name);
             }
         }
+        for fpga in &lowered.fpgas {
+            for port in fpga.ports.iter().filter(|port| port.clock.is_some()) {
+                let net = circuit.nets.iter().position(|known| known.name == port.net);
+                circuit.clocks.extend(net.map(|net| (fpga.reference.as_str(), net, port.name.as_str())));
+            }
+        }
         circuit
     }
 
@@ -332,7 +341,7 @@ impl<'a> Circuit<'a> {
             }
         }
         supplies.retain(|net| !grounds.contains(net));
-        let (board, stated) = (None, HashMap::new());
+        let (board, stated, clocks) = (None, HashMap::new(), Vec::new());
         let flags = schematic.items.iter().filter_map(|item| match item {
             Item::Symbol(symbol) if symbol.lib_id.ends_with(":PWR_FLAG") => Some(symbol),
             _ => None,
@@ -343,7 +352,7 @@ impl<'a> Circuit<'a> {
             Some((nets.iter().position(|net| net.name == *name)?, property("Voltage")?.value.parse().ok()?))
         });
         let volts = volts.collect();
-        Self { parts, nets, supplies, rails, volts, grounds, board, rules, stated }
+        Self { parts, nets, supplies, rails, volts, grounds, board, rules, stated, clocks }
     }
 
     /// What is wrong with the interfaces that the code states.
@@ -443,6 +452,14 @@ impl<'a> Circuit<'a> {
                     }
                 }
             }
+            Asks::ClockPin => {
+                for subject in &subjects {
+                    if let Some(why) = self.clock_pin(subject) {
+                        let message = rule.message.replace("{pins}", &format!("`{}`", name(subject.pin)));
+                        self.warn(found, rule, subject.part, &format!("{message}: {why}"));
+                    }
+                }
+            }
             Asks::Needs(needs) => self.needs(found, rule, needs, &subjects),
         }
     }
@@ -454,6 +471,19 @@ impl<'a> Circuit<'a> {
         let mut feeds = part.pins.iter().filter(|pin| pin.0.name == feed);
         let volts = feeds.find_map(|pin| self.volts.get(&pin.2?))?;
         Some((feed, *volts))
+    }
+
+    /// What clock comes in on a pin of an FPGA that is none for clocks, and
+    /// which are. Where no pin has a name that tells, nothing is said.
+    fn clock_pin(&self, subject: &Subject) -> Option<String> {
+        let (net, part) = (subject.net?, subject.part);
+        let (_, _, port) = self.clocks.iter().find(|clock| clock.0 == part.reference && clock.1 == net)?;
+        let made_for: Vec<&str> = part.pins.iter().filter(|pin| crate::fpga::takes_clock(pin.0)).map(|pin| pin.0.name.as_str()).collect();
+        if made_for.is_empty() || crate::fpga::takes_clock(subject.pin) {
+            return None;
+        }
+        let some: Vec<String> = made_for.iter().take(3).map(|name| format!("`{name}`")).collect();
+        Some(format!("the clock `{port}` comes in there. {} are", some.join(", ")))
     }
 
     /// Why what is on the net of an FPGA's pin does not go with its bank, as

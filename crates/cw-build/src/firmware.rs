@@ -64,14 +64,14 @@ pub fn chips(lowered: &Lowered) -> Vec<String> {
 }
 
 /// The FPGAs whose design can run.
-fn designs(lowered: &Lowered) -> impl Iterator<Item = &cw_doc::Fpga> {
+pub(crate) fn designs(lowered: &Lowered) -> impl Iterator<Item = &cw_doc::Fpga> {
     let runs = |file: &PathBuf| file.extension().is_some_and(|kind| ["v", "sv", "vhd", "vhdl"].iter().any(|known| kind == *known));
     lowered.fpgas.iter().filter(move |fpga| !fpga.sources.is_empty() && fpga.sources.iter().all(|(file, _)| runs(file)))
 }
 
 /// Where the programs made of designs are kept: with the user, not in the
 /// project, which may be someone else's.
-fn cache() -> Result<PathBuf, String> {
+pub(crate) fn cache() -> Result<PathBuf, String> {
     let named = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
     let folder = named("XDG_CACHE_HOME").or_else(|| named("LOCALAPPDATA")).or_else(|| Some(named("HOME")?.join(".cache")));
     Ok(folder.ok_or("there is no folder for what is built")?.join("circuitwright/gateware"))

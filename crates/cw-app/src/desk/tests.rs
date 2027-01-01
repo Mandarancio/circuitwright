@@ -322,6 +322,8 @@ fn a_check_with_kicad_says_that_it_runs_and_how_it_went() {
         window.frame(vec![]);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // Its own time: beside other tests the routing may have taken most of that.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
     window.click("Check with KiCad");
     assert!(window.desk.workbench.kicad.running().is_some() || window.desk.workbench.kicad.said.is_some());
     while window.desk.workbench.kicad.said.is_none() && std::time::Instant::now() < until {
@@ -428,6 +430,34 @@ fn a_build_asks_about_unsaved_sources() {
     window.desk.perform(Command::BuildAndRun, &ctx);
     assert_eq!(on_disk(), "newer");
     assert!(window.desk.waiting.is_none());
+}
+
+/// The button is there for a design, and tells how the check went.
+#[test]
+fn the_timing_is_checked_from_the_live_view() {
+    let dir = std::env::temp_dir().join(format!("cw-timing-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let design = "part gate {\n    left 1 CLK\n}\nU9 = gate\nCK -- U9.CLK\nfpga U9 {\n    source \"top.v\"\n    clock clk = CK 1MHz\n}\n";
+    std::fs::write(dir.join("main.ecl"), format!("{CODE}\n{design}")).unwrap();
+    std::fs::write(dir.join("top.v"), "module top(input clk); endmodule\n").unwrap();
+    let mut window = Window::on(dir.clone());
+    window.desk.workbench.open_path(dir.join("main.ecl"));
+    window.desk.perform(Command::Show(View::Live), &window.ctx.clone());
+    window.frame(vec![]);
+    window.click("Timing");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while window.desk.workbench.live.timing.runs() {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        window.frame(vec![]);
+    }
+    let shown = window.frame(vec![]);
+    assert!(find(&shown, "no timing check for this FPGA: `U9` is one that is not known here, and only Lattice's iCE40 and ECP5 have one").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let mut window = Window::open();
+    window.desk.perform(Command::CheckTiming, &window.ctx.clone());
+    assert!(window.desk.workbench.message.as_deref().unwrap_or_default().starts_with("No timing to check"));
 }
 
 /// Each tool is listed with its guide, which goes through what is missing.

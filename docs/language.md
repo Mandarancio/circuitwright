@@ -103,6 +103,7 @@ What looks like a mistake is a warning with the name of its rule:
 - `usb-esd`: USB data at a connector without ESD protection
 - `crystal-load`: a crystal without a capacitor to ground on each side
 - `fpga-bank`: a pin of an FPGA on a net with another voltage than its bank
+- `fpga-clock`: a clock of an FPGA's design on a pin that is not made for clocks
 
 If it is meant, say so on the part's line or above it:
 `U6 = converter   # allow: unconnected  open is on`. The rules of KiCad's own checks
@@ -349,6 +350,7 @@ It is a PCF file for Lattice's iCE40 and an LPF file for the ECP5, `build/U5.pcf
 makers' are not written yet. A design in Verilog or VHDL runs on the circuit, live and in timed
 tests, with `level`, `console` for its `$display` and `running`; it needs Verilator, and GHDL for VHDL. The checks tell of a
 port without a pin, of a used pin without a port, and of what the format cannot say.
+`circuitwright-cli program timing` tells whether the design reaches its clock, with the warning `fpga-timing`.
 The pins `RGB0` to `RGB2` of an iCE40UP only pull down: drive them with `SB_RGBA_DRV`
 or `SB_IO_OD` in the design.
 

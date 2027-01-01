@@ -308,3 +308,21 @@ fn the_banks_of_kicads_symbols() {
     }
     assert_eq!(bank("FPGA_Lattice:ICE40UP5K-SG48ITR", "IOB_9b", &["VCCIO_0", "SPI_VCCIO1"]), [""; 0]);
 }
+
+/// A clock is to come in where the chip has a line for it.
+#[test]
+fn a_clock_comes_in_on_a_pin_for_clocks() {
+    let found = |clock: &str, pins: &str| {
+        let part = format!("part ice40up5k {{ left 1 IOB_0a, 2 {pins}, 3 IOT_37a\n right 5 VCCIO_0\n bottom 6 GND }}");
+        let code = format!(
+            "{part}\nV3 = 3.3V\nU5 = ice40up5k\nV3 -- U5.VCCIO_0\nU5.GND -- GND\nJ1 = connector 2\nJ1.1 -- CLK -- U5.{clock}\n\
+             J1.2 -- led -- U5.IOT_37a\nfpga U5 {{\n    clock clk = CLK 12MHz\n    port led = led\n}}\n"
+        );
+        told(&code).into_iter().filter(|told| told.0 == "fpga-clock").map(|told| told.1).collect::<Vec<_>>()
+    };
+    let wrong = found("IOB_0a", "IOT_46b_G0");
+    assert!(wrong.len() == 1 && wrong[0].contains("`clk`") && wrong[0].contains("`IOT_46b_G0` are"), "{wrong:?}");
+    assert_eq!(found("IOT_46b_G0", "IOT_46b_G0"), [""; 0]);
+    // Nothing tells which are.
+    assert_eq!(found("IOB_0a", "IOT_46b"), [""; 0]);
+}

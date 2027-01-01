@@ -115,6 +115,28 @@ pub fn build_programs(cwd: &Path, project: Option<&Path>) -> Result<Value, CliEr
     Ok(json!({ "entry": entry, "built": built }))
 }
 
+/// `circuitwright-cli program timing`: the fastest clocks of the designs, by
+/// Yosys and nextpnr.
+pub fn timing(cwd: &Path, project: Option<&Path>) -> Result<Value, CliError> {
+    let entry = entry(cwd, project)?;
+    let entry = std::path::absolute(&entry).unwrap_or(entry);
+    let design = Design::open_unrouted(&entry);
+    let lowered = sound(&entry, &design)?;
+    let texts: Vec<&str> = design.files.texts.iter().map(String::as_str).collect();
+    let (timings, found) =
+        cw_build::timing::all(lowered, &texts).map_err(|message| CliError::new("timing_failed", message))?;
+    let fpgas: Vec<Value> = timings
+        .iter()
+        .map(|timing| {
+            let clocks = timing.clocks.iter().map(|clock| {
+                json!({ "name": clock.name, "reached_hz": clock.reached, "asked_hz": clock.asked, "met": clock.is_met() })
+            });
+            json!({ "part": timing.part, "summary": timing.told(), "clocks": clocks.collect::<Vec<_>>(), "used": timing.used, "partial": timing.partial })
+        })
+        .collect();
+    Ok(json!({ "entry": entry, "fpgas": fpgas, "problems": self::told(&design, &found) }))
+}
+
 /// `circuitwright-cli tools`: the other programs, by what they are for.
 pub fn tools() -> Value {
     use cw_core::tools::{GOALS, Standing, TOOLS, install, look};

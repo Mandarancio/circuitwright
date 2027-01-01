@@ -235,6 +235,8 @@ pub struct Workbench {
     pub live: crate::live::LiveState,
     /// The code that it runs with.
     live_with: Vec<Source>,
+    /// The code whose timing was checked last.
+    timed_with: Vec<Source>,
     /// The board under the PCB views.
     pub pcb: crate::sim::PcbState,
     /// The board's 3D model.
@@ -299,6 +301,7 @@ impl Workbench {
             cursor_by_hand: false,
             sim: Default::default(),
             live: Default::default(),
+            timed_with: Vec::new(),
             live_with: Vec::new(),
             pcb: Default::default(),
             view3d: Default::default(),
@@ -1678,6 +1681,12 @@ impl Workbench {
         items.into_iter().any(|item| matches!(item, lang::ast::Item::Firmware(_) | lang::ast::Item::Fpga(_)))
     }
 
+    /// Whether the code has a design for an FPGA.
+    pub fn has_designs(&self) -> bool {
+        let items = self.document.iter().flat_map(|document| &document.items);
+        items.into_iter().any(|item| matches!(item, lang::ast::Item::Fpga(_)))
+    }
+
     /// Gives a chip a program: the file `have`, or files to start from. The
     /// project then has both, electronics and firmware.
     pub fn add_program(&mut self, chip: &cw_build::program::Chip, have: Option<&Path>) {
@@ -1720,6 +1729,40 @@ impl Workbench {
                 tests => format!("; {tests} tests still need it"),
             };
             self.message = Some(format!("{} has no program in the code now. Its files stay{left}", chip.name));
+        }
+    }
+
+    /// Finds on a thread how fast the designs of the FPGAs are. Returns
+    /// whether it does.
+    pub fn check_timing(&mut self, ctx: &eframe::egui::Context) -> bool {
+        if self.live.timing.runs() {
+            return true;
+        }
+        let lowered = match &self.document {
+            Some(document) if !self.outdated() => cw_doc::lower_unrouted(document).ok(),
+            _ => None,
+        };
+        let Some(lowered) = lowered else {
+            self.message = Some("Fix the problems in the code before checking the timing".into());
+            return false;
+        };
+        if !lowered.fpgas.iter().any(|fpga| !fpga.sources.is_empty()) {
+            self.message = Some("No timing to check: the code has no fpga block with a `source`".into());
+            return false;
+        }
+        self.message = None;
+        self.timed_with = self.sources.clone();
+        let texts = self.sources.iter().map(|source| source.text.clone()).collect();
+        self.live.timing.start(ctx, lowered, texts);
+        true
+    }
+
+    /// Takes in what the check of the timing found. Problems of code that has
+    /// changed since would be at wrong places.
+    pub fn poll_timing(&mut self) {
+        let found = self.live.timing.poll();
+        if self.timed_with == self.sources && !self.outdated() {
+            self.diagnostics.extend(found);
         }
     }
 
