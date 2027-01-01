@@ -24,7 +24,7 @@ come first in a release.
 - [x] In timed tests and live, with `$display` on the console; a change to a source is loaded anew
 - [x] An FPGA and a microcontroller on the same nets
 - [x] Designs that could change the computer are refused
-- [ ] An example with an iCE40, its source and its tests
+- [x] An example with an iCE40, its source and its tests: `examples/dice`
 - [ ] VHDL, by GHDL
 - [ ] Models of the makers' primitives: `SB_PLL40_CORE`, `SB_RGBA_DRV`, `SB_IO`
 - [ ] More than 64 ports

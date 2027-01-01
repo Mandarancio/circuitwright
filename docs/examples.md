@@ -14,6 +14,10 @@ program](firmware.md) that dims it. Run it live, or let its tests press the butt
 [`examples/thermostat`](../examples/thermostat) reads a temperature sensor over I2C and switches a heater. The
 sensor is [a model](models.md): move its slider in the Live view, or let the tests make it cold.
 
+[`examples/dice`](../examples/dice) is an electronic dice with an iCE40 FPGA, its flash and its clock. Hold the button
+in the Live view and let go: [the Verilog of the FPGA](firmware.md#fpgas) runs, and the seven lights roll to a stop. It needs
+KiCad's libraries and Verilator, and has not been built.
+
 [`examples/daq`](../examples/daq) is a whole instrument: an RP2354A on USB-C with a
 PMOD connector, and two inputs and two outputs of ±10 V at 16 bits behind an
 isolation barrier. It needs KiCad's libraries, and routing its 90 parts takes
