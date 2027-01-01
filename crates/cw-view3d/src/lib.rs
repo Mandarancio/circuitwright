@@ -12,7 +12,7 @@ pub mod viewer;
 
 pub use camera::{Camera, eased};
 pub use model::{Lit, Model, Triangle};
-pub use viewer::Viewer;
+pub use viewer::{Glow, Viewer};
 
 /// How a model is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

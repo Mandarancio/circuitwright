@@ -25,7 +25,7 @@ use crate::nav::{Click, Nav};
 use crate::parts::Shelf;
 use crate::shell::Shell;
 use crate::workbench::{FileEntry, Workbench, file_name};
-use crate::{canvas, pcb, sim, theme};
+use crate::{canvas, live, pcb, sim, theme};
 
 /// What an area remembers of each view it has shown, so that two areas can
 /// show one board from different sides.
@@ -132,6 +132,13 @@ impl AreaState {
     pub fn on_screen(&self, view: View, at: [f64; 2]) -> egui::Pos2 {
         let nav = if view == View::Pcb { &self.pcb } else { &self.schematic };
         nav.to_screen(nav.seen.unwrap(), at)
+    }
+
+    /// Where a part that glows or can be pressed is on the screen, in the 3D
+    /// view.
+    #[cfg(test)]
+    pub fn in_3d(&self, part: &str) -> Option<egui::Pos2> {
+        self.viewer.place_of(part)
     }
 
     /// The middle and the scale of the schematic and of the PCB, and the
@@ -993,7 +1000,16 @@ fn model(ui: &mut Ui, rect: Rect, state: &mut AreaState, context: &mut Context) 
             let is_part = |name: &str| {
                 board.is_some_and(|board| board.footprints.iter().any(|f| f.reference == name))
             };
-            let clicked = state.viewer.show(ui, rect, &is_part);
+            // A button is pressed there as in the schematic.
+            let glow = workbench.live.glow().filter(|_| board.is_some());
+            state.viewer.glow(glow.as_ref().map(live::Glow::in_3d).unwrap_or_default());
+            let over = glow.as_ref().and_then(|glow| {
+                let part = state.viewer.under(ui, rect, |name| glow.contacts.contains_key(name))?;
+                workbench.live.contact_of(part, workbench.schematic.as_ref()?)
+            });
+            state.viewer.hands = over.is_some() || workbench.live.holds();
+            let pressing = glow.is_some() && workbench.live.press(ui, over);
+            let clicked = state.viewer.show(ui, rect, &is_part).filter(|_| !pressing);
             let ours = board.is_some();
             if let Some(error) = view3d.error() {
                 note(ui, rect, error, theme::BAD);

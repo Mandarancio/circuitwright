@@ -1868,6 +1868,54 @@ fn the_firmware_runs_in_the_window() {
     assert!(!window.desk.workbench.live.is_on());
 }
 
+/// The same by the 3D view, whose model KiCad makes: its button
+/// is pressed there, and its light comes on, in the colour that it names.
+#[test]
+fn the_board_is_used_in_3d() {
+    if cw_core::tools::place(cw_core::tools::KICAD).is_none() {
+        return;
+    }
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/lamp");
+    let window = Window::open();
+    std::fs::create_dir(window.dir.join("firmware")).unwrap();
+    std::fs::copy(format!("{example}/firmware/lamp.elf"), window.dir.join("firmware/lamp.elf")).unwrap();
+    let code = std::fs::read_to_string(format!("{example}/main.ecl")).unwrap();
+    std::fs::write(window.dir.join("main.ecl"), code.replace("D1 = led", "D1 = led \"green\"")).unwrap();
+    let mut window = Window::on(window.dir.clone());
+    window.desk.layout = Layout::single(View::View3d);
+    window.desk.settings.follow = false;
+    window.press(Modifiers::SHIFT, EguiKey::F5);
+    let wait = |window: &mut Window, what: &str, is: &dyn Fn(&Window) -> bool| {
+        let start = std::time::Instant::now();
+        while !is(window) {
+            assert!(start.elapsed().as_secs() < 25, "{what}: {:?}", window.desk.workbench.view3d.error());
+            window.frame(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    wait(&mut window, "the model", &|window| window.desk.workbench.view3d.model().is_some() && !window.desk.workbench.view3d.updating());
+    wait(&mut window, "the run", &|window| window.desk.workbench.live.glow().is_some_and(|glow| glow.lamps.contains_key("D1")));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    window.frame(vec![]);
+
+    // Where the switch is to be seen.
+    let area = window.area(View::View3d);
+    let place = window.desk.states[&area.0].in_3d("SW1").expect("the switch is to be seen");
+    let button = |pressed| Event::PointerButton { pos: place, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+    window.frame(vec![Event::PointerMoved(place)]);
+    window.frame(vec![button(true)]);
+    assert!(window.desk.workbench.live.holds());
+    wait(&mut window, "the contact", &|window| window.desk.workbench.live.glow().unwrap().contacts["SW1"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let green = window.desk.workbench.live.glow().unwrap().colour("D1");
+    assert!(green.g() > 2 * green.r(), "{green:?}");
+    window.frame(vec![button(false)]);
+    window.frame(vec![]);
+    assert!(!window.desk.workbench.live.holds());
+    assert_eq!(window.desk.workbench.selected, None, "a press is no pick");
+    wait(&mut window, "the light", &|window| window.desk.workbench.live.glow().unwrap().lamps["D1"] > 0.1);
+}
+
 /// Puts a line at the end of the open file.
 fn typed_into(window: &mut Window, line: &str) {
     let text = window.desk.workbench.buffer.clone() + line;

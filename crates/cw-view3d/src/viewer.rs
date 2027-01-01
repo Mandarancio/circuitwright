@@ -17,10 +17,33 @@ const ZOOM_SPEED: f32 = 0.005;
 /// moves, so that turning a big board stays smooth.
 const FRAME_BUDGET: Duration = Duration::from_millis(16);
 
+/// A part that gives light, or is marked while the model is used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Glow {
+    pub part: String,
+    pub colour: [u8; 3],
+    /// 0 to 1.
+    pub bright: f32,
+    /// Whether it lights up what is around it.
+    pub halo: bool,
+}
+
+/// Where the camera was, the size of the view and the place in it, and the
+/// names of what is there.
+type Under = (Camera, egui::Vec2, egui::Pos2, Vec<String>);
+
 /// A view of a model in a pane. Several can look at one model.
 pub struct Viewer {
     model: Arc<Model>,
     lit: Lit,
+    glows: Vec<Glow>,
+    /// Where each of these is to be seen in the last image, as shares of it.
+    masks: Vec<Option<(egui::TextureHandle, egui::Rect)>>,
+    under: Option<Under>,
+    /// Where it was drawn last.
+    rect: Option<egui::Rect>,
+    /// Whether the mouse is for what is on the board, and not to move it.
+    pub hands: bool,
     bounds: Option<(Vec3, Vec3)>,
     /// The camera state.
     pub camera: Camera,
@@ -59,6 +82,11 @@ impl Default for Viewer {
         Self {
             model: Arc::default(),
             lit: Lit::default(),
+            glows: Vec::new(),
+            masks: Vec::new(),
+            under: None,
+            rect: None,
+            hands: false,
             bounds: None,
             camera: Camera::default(),
             mode: DrawMode::default(),
@@ -90,7 +118,7 @@ impl Viewer {
         if !Arc::ptr_eq(&self.model, model) {
             self.model = Arc::clone(model);
             self.bounds = model.bounds();
-            self.drawn = None;
+            (self.drawn, self.under) = (None, None);
         }
     }
 
@@ -99,6 +127,58 @@ impl Viewer {
         if self.lit != lit {
             self.lit = lit;
             self.drawn = None;
+        }
+    }
+
+    /// Lets parts glow, in place of those before. How bright they are may
+    /// change with each frame: that does not draw the model again.
+    pub fn glow(&mut self, glows: Vec<Glow>) {
+        if !glows.iter().map(|glow| &glow.part).eq(self.glows.iter().map(|glow| &glow.part)) {
+            self.drawn = None;
+        }
+        self.glows = glows;
+    }
+
+    /// The part under the pointer, of those that `is` takes.
+    pub fn under(&mut self, ui: &egui::Ui, rect: egui::Rect, is: impl Fn(&str) -> bool) -> Option<&str> {
+        // Not through a menu or a dialog over it.
+        let pointer = ui.input(|input| input.pointer.hover_pos()).filter(|_| ui.rect_contains_pointer(rect))?;
+        let known = |(camera, size, at, _): &Under| (*camera, *size, *at) == (self.camera, rect.size(), pointer);
+        if !self.under.as_ref().is_some_and(known) {
+            let at = pointer - rect.min;
+            let names = raster::pick(&self.model, &self.camera, rect.size().into(), at.into());
+            self.under = Some((self.camera, rect.size(), pointer, names.map(str::to_string).collect()));
+        }
+        self.under.as_ref()?.3.iter().map(String::as_str).find(|name| is(name))
+    }
+
+    /// The middle of what is to be seen of a part that is among those of
+    /// `glow`, on the screen.
+    pub fn place_of(&self, part: &str) -> Option<egui::Pos2> {
+        let number = self.glows.iter().position(|glow| glow.part == part)?;
+        let (_, place) = self.masks.get(number)?.as_ref()?;
+        Some(self.rect?.lerp_inside(place.center().to_vec2()))
+    }
+
+    /// The light of the parts that glow, over the image of the model.
+    fn paint_glows(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let painter = ui.painter().with_clip_rect(rect);
+        let all = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        for (glow, mask) in self.glows.iter().zip(&self.masks) {
+            let Some((texture, place)) = mask.as_ref().filter(|_| glow.bright >= 0.02) else { continue };
+            let place = egui::Rect::from_min_max(rect.lerp_inside(place.min.to_vec2()), rect.lerp_inside(place.max.to_vec2()));
+            let [r, g, b] = glow.colour;
+            let colour = egui::Color32::from_rgb(r, g, b);
+            // What gives light is paler than what it lights.
+            let own = if glow.halo { colour.lerp_to_gamma(egui::Color32::WHITE, 0.4) } else { colour };
+            painter.image(texture.id(), place, all, own.gamma_multiply(0.9 * glow.bright));
+            if glow.halo {
+                let radius = place.size().max_elem().max(12.0) * 1.6;
+                for ring in 1..=10 {
+                    let share = ring as f32 / 10.0;
+                    painter.circle_filled(place.center(), radius * share, colour.gamma_multiply(0.12 * glow.bright));
+                }
+            }
         }
     }
 
@@ -168,6 +248,7 @@ impl Viewer {
         rect: egui::Rect,
         is_part: &dyn Fn(&str) -> bool,
     ) -> Option<(Option<String>, bool)> {
+        self.rect = Some(rect);
         let background = ui.visuals().extreme_bg_color;
         ui.painter().rect_filled(rect, 0.0, background);
         let (min, max) = self.bounds?;
@@ -178,8 +259,9 @@ impl Viewer {
         let response = ui.interact(rect, ui.id().with("view3d"), egui::Sense::click_and_drag());
         let shift = ui.input(|input| input.modifiers.shift);
         let before = self.camera;
-        if response.dragged() {
-            if response.dragged_by(egui::PointerButton::Primary) && !shift {
+        let primary = response.dragged_by(egui::PointerButton::Primary);
+        if response.dragged() && !(primary && self.hands) {
+            if primary && !shift {
                 // Turning keeps a fitted model fitted.
                 self.camera.orbit(response.drag_delta());
             } else {
@@ -225,8 +307,20 @@ impl Viewer {
         };
         if self.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != view) {
             let start = Instant::now();
-            let image =
-                raster::render(&self.model, &self.lit, &view.camera, view.mode, view.size, background);
+            let marked: Vec<String> = self.glows.iter().map(|glow| glow.part.clone()).collect();
+            let (image, seen) =
+                raster::render(&self.model, &self.lit, &marked, &view.camera, view.mode, view.size, background);
+            let [width, height] = view.size.map(|size| size as f32);
+            let mask = |seen: raster::Seen| {
+                let [x, y] = seen.at.map(|at| at as f32);
+                let size = seen.mask.size.map(|size| size as f32);
+                let place = egui::Rect::from_min_max(
+                    egui::pos2(x / width, y / height),
+                    egui::pos2((x + size[0]) / width, (y + size[1]) / height),
+                );
+                (ui.ctx().load_texture("glow", seen.mask, egui::TextureOptions::LINEAR), place)
+            };
+            self.masks = seen.into_iter().map(|seen| seen.map(mask)).collect();
             if coarse {
                 // The next frame, if still, is drawn in full.
                 ui.ctx().request_repaint();
@@ -246,6 +340,7 @@ impl Viewer {
         if let Some((_, texture)) = &self.drawn {
             let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
             ui.painter().image(texture.id(), rect, uv, egui::Color32::WHITE);
+            self.paint_glows(ui, rect);
         }
         clicked
     }
@@ -360,6 +455,35 @@ mod tests {
         drag(&ctx, &mut viewer, PointerButton::Primary, Modifiers::SHIFT);
         assert_eq!(viewer.camera.yaw, before.yaw);
         assert_ne!(viewer.camera.target, before.target);
+    }
+
+    #[test]
+    fn a_button_under_the_mouse_keeps_the_view_still() {
+        let ctx = egui::Context::default();
+        let mut viewer = viewer();
+        frame(&ctx, &mut viewer, vec![]);
+        let before = viewer.camera;
+        viewer.hands = true;
+        drag(&ctx, &mut viewer, PointerButton::Primary, Modifiers::NONE);
+        drag(&ctx, &mut viewer, PointerButton::Primary, Modifiers::SHIFT);
+        assert_eq!(viewer.camera, before);
+    }
+
+    #[test]
+    fn a_change_of_light_does_not_draw_the_model_again() {
+        let ctx = egui::Context::default();
+        let named = |part: &str, bright| Glow { part: part.into(), colour: [255, 0, 0], bright, halo: true };
+        let mut viewer = Viewer::default();
+        let mut lamp = Model::clone(&model(0.0));
+        lamp.parts = vec![("D1".into(), 0..1)];
+        viewer.set_model(&Arc::new(lamp));
+        viewer.glow(vec![named("D1", 0.0), named("D2", 0.0)]);
+        frame(&ctx, &mut viewer, vec![]);
+        assert!(viewer.masks[0].is_some() && viewer.masks[1].is_none());
+        viewer.glow(vec![named("D1", 1.0), named("D2", 1.0)]);
+        assert!(viewer.drawn.is_some());
+        viewer.glow(vec![named("D2", 1.0)]);
+        assert!(viewer.drawn.is_none());
     }
 
     #[test]

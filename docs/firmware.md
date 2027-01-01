@@ -93,8 +93,9 @@ A new project can begin with both, too. On the command line this is [`program`](
 
 **Live** beside Run, or `Shift+F5`, starts it and opens the Live view:
 
-- Lights glow in the schematic. A press on a button there, or on its name in the view, closes it for as long as you hold the
-  mouse; a switch stays, and so does a button pressed with `Shift`.
+- Lights glow in the schematic and on the board of the 3D view, in the colour that their value names: `D1 = led "green"`. A press on a
+  button there, or on its name in the view, closes it for as long as you hold the mouse; a switch stays, and so does a button
+  pressed with `Shift`.
 - The console shows what the chip prints on its serial port, and sends it a line. What a program prints over USB (`pico_enable_stdio_usb`) is there too, as if a computer had the port open; what it prints on a UART as well is shown once.
 - Chips can talk over serial wires, two microcontrollers as well as a microcontroller and an FPGA. The bytes are real levels on the
   net, at the speed that the program sets, so that a wrong speed or a broken wire shows as on the bench. The same goes for I2C

@@ -67,8 +67,8 @@ come first in a release.
 
 ## R24: the 3D view
 
-- [ ] Lights glow there while the design runs live
-- [ ] A click presses a button
+- [x] Lights glow there while the design runs live
+- [x] A click presses a button
 
 ## R25: debugging firmware
 

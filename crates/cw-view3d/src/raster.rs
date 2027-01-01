@@ -17,23 +17,37 @@ const AMBIENT: f32 = 0.35;
 /// How much of its own colour a part that is pointed out keeps.
 const KEPT: f32 = 0.35;
 
+/// What is to be seen of a part in an image.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    /// The left and the top edge, in pixels.
+    pub at: [usize; 2],
+    /// From there: white where the part is, and clear elsewhere.
+    pub mask: ColorImage,
+}
+
 /// Draws `model` as `camera` sees it, `size` pixels, over `background`,
-/// with `lit` pointed out.
+/// with `lit` pointed out. Tells where the parts `marked` are to be seen.
 pub fn render(
     model: &Model,
     lit: &Lit,
+    marked: &[String],
     camera: &Camera,
     mode: DrawMode,
     size: [usize; 2],
     background: Color32,
-) -> ColorImage {
+) -> (ColorImage, Vec<Option<Seen>>) {
     let mut target = Target {
         image: ColorImage::filled(size, background),
         nearness: vec![0.0; size[0] * size[1]],
+        owners: if marked.is_empty() { Vec::new() } else { vec![0; size[0] * size[1]] },
+        owner: 0,
     };
     if target.image.pixels.is_empty() {
-        return target.image;
+        return (target.image, vec![None; marked.len()]);
     }
+    let of = |name: &String| marked.iter().position(|marked| marked == name);
+    let owned: Vec<_> = model.parts.iter().filter_map(|part| Some((part.1.clone(), of(&part.0)?))).collect();
     let view = camera.view();
     // The light comes from over the viewer's right shoulder.
     let light = Vec3::new(0.3, 0.5, 1.0).normalize();
@@ -64,6 +78,9 @@ pub fn render(
             .map(|channel| (f32::from(channel) * shade) as u8);
         let colour = Color32::from_rgb(r, g, b);
 
+        let owner = owned.iter().find(|(range, _)| range.contains(&index));
+        target.owner = owner.map_or(0, |(_, number)| *number as u32 + 1);
+
         let (clipped, count) = clip_near(eye);
         let corners = &clipped[..count];
         match mode {
@@ -83,7 +100,8 @@ pub fn render(
             }
         }
     }
-    target.image
+    let seen = target.seen(marked.len());
+    (target.image, seen)
 }
 
 /// The names of the piece of `model` that is nearest at the point `at` of an
@@ -156,9 +174,35 @@ struct Projected {
 struct Target {
     image: ColorImage,
     nearness: Vec<f32>,
+    /// The marked part that each pixel shows, from 1; empty if none is marked.
+    owners: Vec<u32>,
+    /// That of what is being drawn.
+    owner: u32,
 }
 
 impl Target {
+    /// Where each of `count` marked parts is to be seen.
+    fn seen(&self, count: usize) -> Vec<Option<Seen>> {
+        let width = self.image.size[0];
+        let mut boxes: Vec<Option<[usize; 4]>> = vec![None; count];
+        for (index, owner) in self.owners.iter().enumerate().filter(|(_, owner)| **owner != 0) {
+            let (x, y) = (index % width, index / width);
+            let [left, top, right, bottom] = boxes[*owner as usize - 1].unwrap_or([x, y, x, y]);
+            boxes[*owner as usize - 1] = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+        }
+        let mask = |(number, place): (usize, Option<[usize; 4]>)| {
+            let [left, top, right, bottom] = place?;
+            let mut mask = ColorImage::filled([right - left + 1, bottom - top + 1], Color32::TRANSPARENT);
+            for (x, y) in (top..=bottom).flat_map(|y| (left..=right).map(move |x| (x, y))) {
+                if self.owners[y * width + x] as usize == number + 1 {
+                    mask[(x - left, y - top)] = Color32::WHITE;
+                }
+            }
+            Some(Seen { at: [left, top], mask })
+        };
+        boxes.into_iter().enumerate().map(mask).collect()
+    }
+
     /// Paints a pixel unless something nearer is there.
     fn put(&mut self, x: usize, y: usize, nearness: f64, colour: Color32) {
         let index = y * self.image.size[0] + x;
@@ -166,6 +210,9 @@ impl Target {
         if nearness > self.nearness[index] {
             self.nearness[index] = nearness;
             self.image.pixels[index] = colour;
+            if let Some(owner) = self.owners.get_mut(index) {
+                *owner = self.owner;
+            }
         }
     }
 
@@ -258,7 +305,7 @@ mod tests {
     }
 
     fn draw(triangles: Vec<Triangle>, camera: &Camera, mode: DrawMode) -> ColorImage {
-        render(&Model { triangles, ..Model::default() }, &Lit::default(), camera, mode, [101, 101], BACKGROUND)
+        render(&Model { triangles, ..Model::default() }, &Lit::default(), &[], camera, mode, [101, 101], BACKGROUND).0
     }
 
     #[test]
@@ -287,7 +334,7 @@ mod tests {
             Model { triangles, parts: vec![("board".into(), 0..1), ("R_0805".into(), 1..2), ("R1".into(), 1..2)] };
         let at = |x, y| pick(&model, &camera(), [101.0, 101.0], [x, y]).collect::<Vec<_>>();
         // Where it is drawn red, and nowhere else.
-        let image = render(&model, &Lit::default(), &camera(), DrawMode::Shaded, [101, 101], BACKGROUND);
+        let image = render(&model, &Lit::default(), &[], &camera(), DrawMode::Shaded, [101, 101], BACKGROUND).0;
         for (x, y) in (0..101).flat_map(|x| (0..101).map(move |y| (x, y))) {
             let name = match image[(x, y)] {
                 BACKGROUND => vec![],
@@ -297,6 +344,21 @@ mod tests {
             assert_eq!(at(x as f32 + 0.5, y as f32 + 0.5), name, "{x}, {y}");
         }
         assert_eq!(at(50.5, 50.5), ["R_0805", "R1"]);
+    }
+
+    #[test]
+    fn a_marked_part_is_seen_where_nothing_hides_it() {
+        // Behind a board, before it, and one that is not there.
+        let triangles = vec![triangle(5.0, -2.0, RED), triangle(30.0, 0.0, BLUE), triangle(5.0, 2.0, RED)];
+        let model = Model { triangles, parts: vec![("D1".into(), 0..1), ("board".into(), 1..2), ("D2".into(), 2..3)] };
+        let marked = ["D1", "D2", "D3"].map(String::from);
+        let (image, seen) = render(&model, &Lit::default(), &marked, &camera(), DrawMode::Shaded, [101, 101], BACKGROUND);
+        let [None, Some(seen), None] = &seen[..] else { panic!("{seen:?}") };
+        for (x, y) in (0..101usize).flat_map(|x| (0..101usize).map(move |y| (x, y))) {
+            let [column, row] = [x.wrapping_sub(seen.at[0]), y.wrapping_sub(seen.at[1])];
+            let is_in = column < seen.mask.size[0] && row < seen.mask.size[1];
+            assert_eq!(is_in && seen.mask[(column, row)] == Color32::WHITE, image[(x, y)].r() > 1, "{x}, {y}");
+        }
     }
 
     #[test]
@@ -357,7 +419,7 @@ mod tests {
             parts: Vec::new(),
             triangles: vec![triangle(1.0, 0.0, RED)],
         };
-        let image = render(&model, &Lit::default(), &camera(), DrawMode::Shaded, [0, 10], BACKGROUND);
+        let image = render(&model, &Lit::default(), &[], &camera(), DrawMode::Shaded, [0, 10], BACKGROUND).0;
         assert!(image.pixels.is_empty());
     }
 
@@ -369,7 +431,7 @@ mod tests {
         let red = |parts: &[&str], extra: Vec<Triangle>| {
             let parts = parts.iter().map(|part| part.to_string()).collect();
             let lit = Lit { parts, extra, colour };
-            let image = render(&model, &lit, &camera(), DrawMode::Shaded, [101, 101], BACKGROUND);
+            let image = render(&model, &lit, &[], &camera(), DrawMode::Shaded, [101, 101], BACKGROUND).0;
             image.pixels[50 * 101 + 50].r()
         };
         assert_eq!(red(&["R2"], Vec::new()), 0);

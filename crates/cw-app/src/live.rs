@@ -44,6 +44,9 @@ pub struct LiveState {
     line: String,
     /// The button that the mouse holds down.
     held: Option<String>,
+    /// The colours of the lights that name one.
+    colours: BTreeMap<String, Color32>,
+    chips: BTreeSet<String>,
     /// The build of the firmware, while it goes on, and how the last went.
     building: Option<Receiver<Result<String, String>>>,
     built: Option<Result<String, String>>,
@@ -63,6 +66,8 @@ impl Default for LiveState {
             chip: String::new(),
             line: String::new(),
             held: None,
+            colours: BTreeMap::new(),
+            chips: BTreeSet::new(),
             building: None,
             built: None,
             then_run: false,
@@ -126,11 +131,58 @@ impl TimingState {
 pub struct Glow {
     /// How bright each light is, 0 to 1.
     pub lamps: BTreeMap<String, f32>,
+    /// Of those whose value names one.
+    pub colours: BTreeMap<String, Color32>,
     pub contacts: BTreeMap<String, bool>,
+    /// The chips that run, whose own light is a small part of them.
+    pub chips: BTreeSet<String>,
+}
+
+/// A light that does not say its colour.
+const LAMP: Color32 = Color32::from_rgb(255, 84, 60);
+
+/// The colour that the value of a light names, as in `led "green"`.
+fn colour_of(value: &str) -> Option<Color32> {
+    let value = value.to_lowercase();
+    let known = [
+        ("red", [255, 60, 48]),
+        ("green", [72, 255, 96]),
+        ("blue", [72, 128, 255]),
+        ("yellow", [255, 214, 64]),
+        ("amber", [255, 170, 40]),
+        ("orange", [255, 140, 40]),
+        ("white", [255, 250, 235]),
+    ];
+    let mut words = value.split(|c: char| !c.is_alphabetic());
+    words.find_map(|word| known.iter().find(|(name, _)| *name == word)).map(|(_, [r, g, b])| Color32::from_rgb(*r, *g, *b))
+}
+
+impl Glow {
+    pub fn colour(&self, lamp: &str) -> Color32 {
+        self.colours.get(lamp).copied().unwrap_or(LAMP)
+    }
+
+    /// The same for the 3D view: the lights, and the contacts that are closed.
+    pub fn in_3d(&self) -> Vec<cw_view3d::Glow> {
+        let rgb = |colour: Color32| [colour.r(), colour.g(), colour.b()];
+        let lamps = self.lamps.iter().filter(|(part, _)| !self.chips.contains(*part)).map(|(part, bright)| {
+            cw_view3d::Glow { part: part.clone(), colour: rgb(self.colour(part)), bright: *bright, halo: true }
+        });
+        let contacts = self.contacts.iter().map(|(part, closed)| {
+            cw_view3d::Glow { part: part.clone(), colour: rgb(theme::GOOD), bright: if *closed { 0.6 } else { 0.0 }, halo: false }
+        });
+        lamps.chain(contacts).collect()
+    }
 }
 
 impl LiveState {
     pub fn start(&mut self, lowered: cw_doc::Lowered) {
+        let coloured = |symbol: &cw_core::schematic::SymbolInstance| {
+            let value = symbol.properties.iter().find(|property| property.name == "Value")?;
+            Some((cw_thermal::reference_of(symbol), colour_of(&value.value)?))
+        };
+        self.chips = cw_build::firmware::chips(&lowered).into_iter().collect();
+        self.colours = lowered.netlist.symbols.iter().filter_map(coloured).collect();
         let live = Live::start(lowered);
         live.speed(self.speed);
         live.watch(self.traced.iter().cloned().collect());
@@ -214,7 +266,7 @@ impl LiveState {
         let state = self.live.as_ref()?.state();
         let bright = |amps: &f64| (amps / BRIGHT).clamp(0.0, 1.0).sqrt() as f32;
         let lamps = state.lamps.iter().map(|(name, amps)| (name.clone(), bright(amps))).collect();
-        Some(Glow { lamps, contacts: state.contacts.clone() })
+        Some(Glow { lamps, colours: self.colours.clone(), contacts: state.contacts.clone(), chips: self.chips.clone() })
     }
 
     fn contact(&mut self, part: &str, closed: bool) {
@@ -239,8 +291,17 @@ impl LiveState {
             }
             let extent = crate::canvas::extent(symbol, drawing);
             let is_in = (extent.min.x.0..=extent.max.x.0).contains(&at.x.0) && (extent.min.y.0..=extent.max.y.0).contains(&at.y.0);
-            is_in.then(|| (reference, symbol.lib_id.ends_with("SW_SPST")))
+            is_in.then(|| (reference, is_switch(symbol)))
         })
+    }
+
+    /// The same for a part under the pointer in the 3D view.
+    pub fn contact_of(&self, part: &str, schematic: &Schematic) -> Option<(String, bool)> {
+        let is_known = self.live.as_ref()?.state().contacts.contains_key(part);
+        let stays = schematic.items.iter().any(|item| {
+            matches!(item, Item::Symbol(symbol) if is_switch(symbol) && cw_thermal::reference_of(symbol) == part)
+        });
+        is_known.then(|| (part.to_string(), stays))
     }
 
     /// Lets the mouse press what it is on. Says whether it did, for the click
@@ -272,6 +333,11 @@ impl LiveState {
     }
 }
 
+/// Whether it stays as it is put, unlike a button.
+fn is_switch(symbol: &cw_core::schematic::SymbolInstance) -> bool {
+    symbol.lib_id.ends_with("SW_SPST")
+}
+
 fn rounded(speed: f64) -> String {
     match speed {
         speed if speed >= 10.0 => format!("{speed:.0}"),
@@ -281,11 +347,10 @@ fn rounded(speed: f64) -> String {
 }
 
 /// The light of a lamp, under its symbol.
-pub fn paint_glow(painter: &egui::Painter, body: egui::Rect, bright: f32) {
+pub fn paint_glow(painter: &egui::Painter, body: egui::Rect, colour: Color32, bright: f32) {
     if bright < 0.02 {
         return;
     }
-    let colour = Color32::from_rgb(255, 84, 60);
     let radius = body.size().max_elem().max(12.0);
     for ring in 1..=8 {
         let part = ring as f32 / 8.0;

@@ -133,8 +133,8 @@ pub fn draw(
         if let Some(colour) = colour {
             painter.rect_filled(body.expand(3.0), 4.0, *colour);
         }
-        if let Some(bright) = bright {
-            crate::live::paint_glow(&painter, body, bright);
+        if let (Some(bright), Some(live)) = (bright, scene.live) {
+            crate::live::paint_glow(&painter, body, live.colour(&reference), bright);
         }
         if closed {
             painter.rect_filled(body.expand(3.0), 4.0, theme::GOOD.gamma_multiply(0.35));
