@@ -14,7 +14,7 @@ use crate::analog::Probe;
 use crate::engine::{Bits, Condition, Engine, Pins, SECOND, Time};
 use crate::serial::{Hearer, Sender};
 use crate::talk::Talk;
-use crate::wires::{I2c, Part, Spi};
+use crate::wires::{Heard, I2c, I2cDevice, Part, Served, Spi, SpiDevice};
 
 /// After as long without a word on SPI a transfer is over: 100 µs.
 const PAUSE: Time = 100_000_000;
@@ -31,6 +31,9 @@ struct Bus {
     /// What is where: of a serial port what it sends on and what it hears, of
     /// SPI MOSI, MISO and SCK, and of I2C SDA and SCL.
     pins: [u8; 3],
+    /// Of SPI the pin that selects it as a device, of I2C its second address
+    /// as one, or 0. The first is in `bits`.
+    extra: u8,
 }
 
 impl Bus {
@@ -53,6 +56,16 @@ impl Bus {
 
     fn hears(self) -> bool {
         self.bit > 0 && self.flags & 2 != 0
+    }
+
+    /// An SPI that is the device.
+    fn is_device(self) -> bool {
+        self.bit > 0 && self.flags & 16 != 0
+    }
+
+    /// An I2C that answers, to an address or with an acknowledge.
+    fn answers(self) -> bool {
+        self.hears()
     }
 }
 
@@ -100,7 +113,7 @@ pub(crate) struct Link {
     pub answers: Box<dyn Read>,
     /// Where the buses are, in the order of the answers, if the other side does
     /// not say so.
-    pub fixed: Option<[[u8; 3]; BUSES]>,
+    pub fixed: Option<[[u8; 4]; BUSES]>,
     /// The pin of each channel of the converter. Without any the other side
     /// speaks of pins.
     pub analog: Vec<Option<u8>>,
@@ -123,6 +136,15 @@ pub(crate) struct Remote {
     ports: [(Sender, Hearer); UARTS],
     i2c: [I2c; PARTS],
     spi: [Spi; PARTS],
+    /// The same where the program is the device, what it has to be told once
+    /// the clock waits, whether it was called, and what it sends next.
+    i2c_devices: [I2cDevice; PARTS],
+    spi_devices: [SpiDevice; PARTS],
+    hearing: [Option<(u8, u16)>; PARTS],
+    called: [bool; PARTS],
+    outgoing: [VecDeque<u16>; PARTS],
+    /// The pins that it has changed by answering.
+    answered: Bits,
     /// What goes over I2C and SPI, and what is on its way there.
     talks: [Talk; 2 * PARTS],
     parts: [Option<Part>; PARTS],
@@ -171,6 +193,12 @@ impl Remote {
             ports: Default::default(),
             i2c: Default::default(),
             spi: Default::default(),
+            i2c_devices: Default::default(),
+            spi_devices: Default::default(),
+            hearing: [None; PARTS],
+            called: [false; PARTS],
+            outgoing: Default::default(),
+            answered: 0,
             talks: Default::default(),
             parts: [None; PARTS],
             addresses: [false; PARTS],
@@ -216,12 +244,12 @@ impl Remote {
         self.now = Time::from_le_bytes(take(&mut rest));
         let [driven, high, up, down] = std::array::from_fn(|_| Bits::from_le_bytes(take(&mut rest)));
         let mut bus = |_| {
-            let [a, b, c, d, flags, bits, one, two, three, ..]: [u8; 12] = take(&mut rest);
-            Bus { bit: u32::from_le_bytes([a, b, c, d]), flags, bits, pins: [one, two, three] }
+            let [a, b, c, d, flags, bits, one, two, three, extra, ..]: [u8; 12] = take(&mut rest);
+            Bus { bit: u32::from_le_bytes([a, b, c, d]), flags, bits, pins: [one, two, three], extra }
         };
         let mut buses: [Bus; BUSES] = std::array::from_fn(&mut bus);
         if let Some(fixed) = &self.link.fixed {
-            buses.iter_mut().zip(fixed).for_each(|(bus, pins)| bus.pins = *pins);
+            buses.iter_mut().zip(fixed).for_each(|(bus, [one, two, three, extra])| (bus.pins, bus.extra) = ([*one, *two, *three], *extra));
         }
         let (uart, spi, twi) =
             (std::array::from_fn(|n| buses[n]), std::array::from_fn(|n| buses[UARTS + n]), std::array::from_fn(|n| buses[UARTS + PARTS + n]));
@@ -310,6 +338,7 @@ impl Remote {
                     // It is off, and lets go.
                     _ => {
                         (self.i2c[n], self.parts[n]) = (I2c::default(), None);
+                        self.i2c_devices[n].let_go();
                         self.talks[n].end();
                         return;
                     }
@@ -317,6 +346,25 @@ impl Remote {
                 self.parts[n] = Some(part);
                 let hertz = self.told.twi[n].hertz();
                 self.i2c[n].part(part, hertz, self.now);
+            }
+            // As a device it has done with what it was told, and has a byte for
+            // a read; or it takes no more part.
+            b'D' if word.more as u8 == b'G' => {
+                let device = &mut self.i2c_devices[n];
+                if device.waits {
+                    if device.sends() {
+                        self.talks[n].byte(word.value as u8);
+                    }
+                    device.go(word.value as u8);
+                }
+            }
+            b'D' => self.i2c_devices[n].let_go(),
+            // What it sends next as a device on SPI, instead of what it had.
+            b'Y' => {
+                if word.more != 0 {
+                    self.outgoing[n].clear();
+                }
+                self.outgoing[n].push_back(word.value);
             }
             b'A' => self.measures = Some((self.now, word.value, (n == 1).then_some(word.more as u8))),
             // Its program or its watchdog has reset it.
@@ -327,6 +375,7 @@ impl Remote {
 
     fn clear(&mut self) {
         (self.ports, self.i2c, self.spi) = Default::default();
+        (self.i2c_devices, self.spi_devices, self.hearing, self.called, self.outgoing) = Default::default();
         self.parts = [None; PARTS];
         self.measures = None;
         self.waited = false;
@@ -351,6 +400,12 @@ impl Remote {
         for n in 0..PARTS {
             if self.shown.spi[n].bit > 0 {
                 let [out, back, clock] = [0, 1, 2].map(|line| self.shown.spi[n].pin(line));
+                if self.shown.spi[n].is_device() {
+                    let device = &self.spi_devices[n];
+                    pins.driven &= !(out | clock | if device.is_selected() { 0 } else { back });
+                    pins.high = if device.out { pins.high | back } else { pins.high & !back };
+                    continue;
+                }
                 // Its program says by the direction of a pin whether it is
                 // used at all.
                 let level = if self.spi[n].is_busy() { self.spi[n].clock } else { self.shown.spi[n].flags & 2 != 0 };
@@ -359,9 +414,12 @@ impl Remote {
                 }
                 pins.driven &= !back;
             }
+        }
+        for n in 0..PARTS {
             if self.shown.twi[n].bit > 0 {
                 let [data, clock] = [0, 1].map(|line| self.shown.twi[n].pin(line));
-                for (of, low) in [(data, self.i2c[n].data_low), (clock, self.i2c[n].clock_low)] {
+                let (leads, serves) = (&self.i2c[n], &self.i2c_devices[n]);
+                for (of, low) in [(data, leads.data_low || serves.data_low), (clock, leads.clock_low || serves.clock_low)] {
                     pins.driven = if low { pins.driven | of } else { pins.driven & !of };
                     pins.high &= !of;
                     pins.up &= if low { !of } else { Bits::MAX };
@@ -431,6 +489,7 @@ impl Remote {
     /// Does what is due on the buses. Says whether the others are to hear of
     /// it, or to come this far, before it goes on.
     fn talk(&mut self, until: Time) -> bool {
+        self.serve();
         loop {
             let due = self.next().filter(|(at, ..)| *at <= self.now.min(until));
             let Some((at, looks, what)) = due else {
@@ -499,6 +558,93 @@ impl Remote {
             }
             if self.has_changed(at) {
                 return true;
+            }
+        }
+    }
+
+    /// The buses on which the program is the device: what the wires tell it.
+    fn serve(&mut self) {
+        for n in 0..PARTS {
+            let bus = self.told.twi[n];
+            if bus.bit == 0 {
+                if self.i2c_devices[n].is_in_use() {
+                    self.i2c_devices[n].let_go();
+                }
+                continue;
+            }
+            // What it says itself as the controller is not for it.
+            if self.parts[n].is_some() || (!bus.answers() && !self.i2c_devices[n].is_in_use()) {
+                continue;
+            }
+            let [data, clock] = [0, 1].map(|line| self.level() & bus.pin(line) != 0);
+            let device = &mut self.i2c_devices[n];
+            let sends = device.sends();
+            let mut news = None;
+            match device.level(data, clock) {
+                Some(Heard::Start | Heard::Stop) => {
+                    self.talks[n].end();
+                    self.hearing[n] = None;
+                    news = std::mem::take(&mut self.called[n]).then_some((b'P', 0));
+                }
+                Some(Heard::Address { address, read }) => {
+                    let is_ours = bus.answers() && (address == bus.bits || (address == bus.extra && address != 0));
+                    device.acknowledge(is_ours);
+                    if is_ours {
+                        self.talks[n].begin(address, read);
+                        self.hearing[n] = Some((b'C', u16::from(read) | u16::from(address) << 8));
+                        self.called[n] = true;
+                    }
+                }
+                Some(Heard::Byte(byte)) => {
+                    self.talks[n].byte(byte);
+                    device.acknowledge(bus.answers());
+                    if bus.answers() {
+                        self.hearing[n] = Some((b'B', byte.into()));
+                    } else {
+                        // The last that it takes.
+                        self.talks[n].add("refused");
+                        self.called[n] = false;
+                        news = Some((b'L', byte.into()));
+                    }
+                }
+                Some(Heard::Waits) => news = self.hearing[n].take().or(sends.then_some((b'K', 0))),
+                Some(Heard::Refused) => news = Some((b'N', 0)),
+                None => {}
+            }
+            if let Some((what, value)) = news {
+                self.tell(b'd', n, value, what.into());
+            }
+        }
+        for n in 0..PARTS {
+            let bus = self.told.spi[n];
+            let Some(frame) = self.spi_frame(n).filter(|_| bus.is_device()) else { continue };
+            let select = 1u128.checked_shl(bus.extra.into()).unwrap_or(0);
+            // Its program may say so itself, or a pin that is not in the air.
+            let selected = bus.flags & 32 != 0 || (self.inputs.0 & select != 0 && self.level() & select == 0);
+            let [input, clock] = [0, 2].map(|line| self.level() & bus.pin(line) != 0);
+            let next = self.outgoing[n].front().copied().unwrap_or(0);
+            let was_selected = self.spi_devices[n].is_selected();
+            match self.spi_devices[n].level(selected, clock, input, frame, bus.ordered(next.into())) {
+                Served::Nothing => {}
+                Served::Begins => {
+                    self.outgoing[n].pop_front();
+                    self.words[n] = next;
+                    self.tell(b'y', n, 0, 0);
+                }
+                Served::Word(word) => {
+                    let word = bus.ordered(word);
+                    self.tell(b'x', n, word as u16, 0);
+                    self.talks[PARTS + n].swap(word, self.words[n].into(), bus.bits.into());
+                    self.swapped = self.now;
+                    // With one register for both ways that is what goes next.
+                    if self.link.arch == Arch::Avr {
+                        self.outgoing[n] = VecDeque::from([word as u16]);
+                    }
+                }
+            }
+            if was_selected && !selected {
+                self.tell(b'y', n, 1, 0);
+                self.talks[PARTS + n].end();
             }
         }
     }
@@ -650,6 +796,25 @@ impl Engine for Remote {
                 self.ports[n].1.level(level & of != 0, at, frame, bit);
             }
         }
+        // As a device it answers at this time, and not when its clock is.
+        let mut mine = 0;
+        for n in 0..PARTS {
+            let (twi, spi) = (self.told.twi[n], self.told.spi[n]);
+            mine |= if twi.answers() || self.i2c_devices[n].is_in_use() { twi.pin(0) | twi.pin(1) } else { 0 };
+            mine |= if spi.is_device() { spi.pin(1) } else { 0 };
+        }
+        if mine & self.wired != 0 {
+            self.serve();
+            let pins = self.pins.with(mine, self.look());
+            if pins != self.pins {
+                self.pins = pins;
+                self.answered |= mine;
+            }
+        }
+    }
+
+    fn answered(&mut self) -> Bits {
+        std::mem::take(&mut self.answered)
     }
 
     fn wire(&mut self, pins: Bits) {

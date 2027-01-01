@@ -31,8 +31,8 @@ pub struct Kind {
     chips: &'static [(&'static str, &'static str)],
     /// What a serial port sends on and hears.
     uarts: [(&'static str, &'static str); UARTS],
-    /// MOSI, MISO and SCK.
-    spis: [[&'static str; 3]; PARTS],
+    /// MOSI, MISO, SCK and SS.
+    spis: [[&'static str; 4]; PARTS],
     /// SDA and SCL.
     twis: [[&'static str; 2]; PARTS],
     /// The analog inputs, by their channels.
@@ -40,7 +40,7 @@ pub struct Kind {
 }
 
 const NONE: (&str, &str) = ("", "");
-const NO_SPI: [&str; 3] = [""; 3];
+const NO_SPI: [&str; 4] = [""; 4];
 const NO_TWI: [&str; 2] = [""; 2];
 
 /// Only those that pass the programs of `tests/avr.rs`.
@@ -54,14 +54,14 @@ const KINDS: [Kind; 6] = [
             ("ATmega328", "atmega328p"),
         ],
         uarts: [("D1", "D0"), NONE, NONE, NONE],
-        spis: [["B3", "B4", "B5"], NO_SPI],
+        spis: [["B3", "B4", "B5", "B2"], NO_SPI],
         twis: [["C4", "C5"], NO_TWI],
         analog: &["C0", "C1", "C2", "C3", "C4", "C5", "ADC6", "ADC7"],
     },
     Kind {
         chips: &[("ATmega16", "atmega16"), ("ATmega32", "atmega32")],
         uarts: [("D1", "D0"), NONE, NONE, NONE],
-        spis: [["B5", "B6", "B7"], NO_SPI],
+        spis: [["B5", "B6", "B7", "B4"], NO_SPI],
         twis: [["C1", "C0"], NO_TWI],
         analog: &["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"],
     },
@@ -73,28 +73,28 @@ const KINDS: [Kind; 6] = [
             ("ATmega1284", "atmega1284p"),
         ],
         uarts: [("D1", "D0"), ("D3", "D2"), NONE, NONE],
-        spis: [["B5", "B6", "B7"], NO_SPI],
+        spis: [["B5", "B6", "B7", "B4"], NO_SPI],
         twis: [["C1", "C0"], NO_TWI],
         analog: &["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"],
     },
     Kind {
         chips: &[("ATmega128", "atmega128")],
         uarts: [("E1", "E0"), ("D3", "D2"), NONE, NONE],
-        spis: [["B2", "B3", "B1"], NO_SPI],
+        spis: [["B2", "B3", "B1", "B0"], NO_SPI],
         twis: [["D1", "D0"], NO_TWI],
         analog: &["F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"],
     },
     Kind {
         chips: &[("ATmega1280", "atmega1280"), ("ATmega2560", "atmega2560")],
         uarts: [("E1", "E0"), ("D3", "D2"), ("H1", "H0"), ("J1", "J0")],
-        spis: [["B2", "B3", "B1"], NO_SPI],
+        spis: [["B2", "B3", "B1", "B0"], NO_SPI],
         twis: [["D1", "D0"], NO_TWI],
         analog: &["F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "K0", "K1", "K2", "K3", "K4", "K5", "K6", "K7"],
     },
     Kind {
         chips: &[("ATmega32U4", "atmega32u4")],
         uarts: [NONE, ("D3", "D2"), NONE, NONE],
-        spis: [["B2", "B3", "B1"], NO_SPI],
+        spis: [["B2", "B3", "B1", "B0"], NO_SPI],
         twis: [["D1", "D0"], NO_TWI],
         analog: &["F0", "F1", "", "", "F4", "F5", "F6", "F7", "D4", "D6", "D7", "B4", "B5", "B6"],
     },
@@ -297,9 +297,9 @@ pub(crate) fn run(board: &Board, volts: f64, full: f64) -> Result<Remote, String
     let (process, mut orders, answers): Started = start(&mut command)?;
     let process = Process(process);
     let kind = board.chip.kind;
-    let uart = |n: usize| kind.uarts.get(n).map_or([u8::MAX; 3], |(sends, hears)| [place(sends), place(hears), u8::MAX]);
-    let spi = |n: usize| kind.spis.get(n).map_or([u8::MAX; 3], |lines| lines.map(place));
-    let twi = |n: usize| kind.twis.get(n).map_or([u8::MAX; 3], |[data, clock]| [place(data), place(clock), u8::MAX]);
+    let uart = |n: usize| kind.uarts.get(n).map_or([u8::MAX; 4], |(sends, hears)| [place(sends), place(hears), u8::MAX, u8::MAX]);
+    let spi = |n: usize| kind.spis.get(n).map_or([u8::MAX; 4], |lines| lines.map(place));
+    let twi = |n: usize| kind.twis.get(n).map_or([u8::MAX; 4], |[data, clock]| [place(data), place(clock), u8::MAX, 0]);
     let fixed = std::array::from_fn(|n| match n.checked_sub(remote::UARTS) {
         None => uart(n),
         Some(n) if n < remote::PARTS => spi(n),

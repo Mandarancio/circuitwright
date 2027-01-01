@@ -416,7 +416,7 @@ U1.GPIO17 -- cs -- U2.GPIO17
         cosim.run(50 * MS).unwrap();
         let said = cosim.said();
         let passed = cosim.passed();
-        let asked = "nobody: 1\nat 3: 1 3 11 ee 42\nat 8: 1 3 80 01 ff\nat 4: 1 1 ee\nswapped a5 11 80 01\n";
+        let asked = "nobody: 1\nat 3: 1 3 11 ee 42\nat 8: 1 3 80 01 ff\nat 4: 1 1 ee\nswapped a5 11 80 01\nslowly ff 11 80 01\n";
         assert_eq!(text_of(&said, "U1").replace('\r', ""), asked, "{first} {second}: {passed:?}");
         assert_eq!(text_of(&said, "U2").replace('\r', ""), "got 11ee42\n", "{first} {second}");
         // Both ends tell the same of what goes over the wires.

@@ -40,5 +40,13 @@ int main() {
     spi_write_read_blocking(spi0, (uint8_t[]){0x10, 0x7f, 0x00, 0xfe}, in, 4);
     gpio_put(17, 1);
     printf("swapped %02x %02x %02x %02x\n", in[0], in[1], in[2], in[3]);
+    // With time for a device that answers by its program.
+    gpio_put(17, 0);
+    for (int n = 0; n < 4; n++) {
+        sleep_us(50);
+        spi_write_read_blocking(spi0, (uint8_t[]){0x10, 0x7f, 0x00, 0xfe} + n, in + n, 1);
+    }
+    gpio_put(17, 1);
+    printf("slowly %02x %02x %02x %02x\n", in[0], in[1], in[2], in[3]);
     while (true) sleep_ms(100);
 }

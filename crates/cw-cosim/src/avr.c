@@ -47,6 +47,11 @@ typedef struct {
     // What is on the wires: 'S', 'W', 'R' or 'P', or nothing.
     uint8_t busy, status;
     uint8_t reads, acknowledges, holds;
+    // As a device: whether another one has called it, and waits for it.
+    uint8_t serves, waits;
+    // What it is to hear once the program is through with what was before.
+    char later;
+    int value;
 } Twi;
 
 static avr_t* avr;
@@ -143,14 +148,14 @@ static void hear(avr_uart_t* p, uint8_t byte) {
     p->cycles_per_byte = uart_time(p);
 }
 
-// SPI, as the one that leads. simavr's own is through at once, whatever the
-// wires say.
+// SPI. simavr's own is through at once, whatever the wires say.
 
 static Bus spi_bus(const avr_spi_t* p) {
-    if (!avr_regbit_get(avr, p->spe) || !avr_regbit_get(avr, p->mstr)) return (Bus){0};
+    if (!avr_regbit_get(avr, p->spe)) return (Bus){0};
     static const uint8_t slow[] = {4, 16, 64, 128};
     const uint8_t control = avr->data[p->r_spcr];
     const uint32_t cycles = slow[control & 3] >> (avr_regbit_get(avr, p->spr[2]) ? 1 : 0);
+    if (!avr_regbit_get(avr, p->mstr)) return (Bus){4, (uint8_t)(16 | (control >> 3 & 1) << 1 | (control >> 2 & 1) << 2 | (control >> 5 & 1) << 3), 8};
     // At rest high, taken at the second edge, the last bit first.
     return (Bus){cycles, (uint8_t)(1 | (control >> 3 & 1) << 1 | (control >> 2 & 1) << 2 | (control >> 5 & 1) << 3), 8};
 }
@@ -168,18 +173,22 @@ static void spi_write(avr_t* of, avr_io_addr_t addr, uint8_t v, void* param) {
         return;
     }
     avr->data[p->r_spsr] &= (uint8_t)~(1 << 6);
+    if (!avr_regbit_get(avr, p->mstr)) {
+        tell('Y', n, v, 1);
+        return;
+    }
     spi_busy[n] = 1;
     tell('X', n, v, 0);
 }
 
 static void spi_done(int n, uint8_t byte) {
-    if (!spi_busy[n]) return;
+    if (!spis[n] || (!spi_busy[n] && avr_regbit_get(avr, spis[n]->mstr))) return;
     spi_busy[n] = 0;
     avr->data[spis[n]->r_spdr] = byte;
     avr_raise_interrupt(avr, &spis[n]->spi);
 }
 
-// I2C, as the one that leads, by the states of the data sheet.
+// I2C, by the states of the data sheet.
 
 static void twi_state(Twi* twi, uint8_t status) {
     twi->status = status;
@@ -187,10 +196,18 @@ static void twi_state(Twi* twi, uint8_t status) {
     *at = (uint8_t)((*at & 3) | status);
 }
 
+static void twi_serve(int n, char what, int value);
+
 static void twi_act(int n) {
     Twi* twi = &twis[n];
     avr_twi_t* p = twi->of;
     if (twi->busy || !avr_regbit_get(avr, p->twen) || avr_regbit_get(avr, p->twi.raised)) return;
+    if (twi->later) {
+        const char what = twi->later;
+        twi->later = 0;
+        twi_serve(n, what, twi->value);
+        return;
+    }
     const uint8_t data = avr->data[p->r_twdr];
     int value = 0;
     if (avr_regbit_get(avr, p->twsto)) {
@@ -216,6 +233,14 @@ static void twi_act(int n) {
                 twi->busy = 'R';
                 value = twi->acknowledges = avr_regbit_get(avr, p->twea);
                 break;
+            // As a device it lets the clock go, in a read with a byte.
+            case 0x60: case 0x80: case 0xa8: case 0xb8:
+                if (twi->waits) {
+                    twi->waits = 0;
+                    twi->acknowledges = avr_regbit_get(avr, p->twea);
+                    tell('D', n, data, 'G');
+                }
+                return;
             default:
                 return;
         }
@@ -233,8 +258,8 @@ static void twi_control(avr_t* of, avr_io_addr_t addr, uint8_t v, void* param) {
     }
     avr_core_watch_write(avr, addr, (uint8_t)((v & ~flag) | (avr->data[addr] & flag)));
     if (!avr_regbit_get(avr, p->twen)) {
-        const int was_on = twis[n].busy || twis[n].holds;
-        twis[n].busy = twis[n].holds = 0;
+        const int was_on = twis[n].busy || twis[n].holds || twis[n].serves;
+        twis[n].busy = twis[n].holds = twis[n].serves = twis[n].waits = twis[n].later = 0;
         twi_state(&twis[n], 0xf8);
         if (was_on) tell('T', n, 0, 'X');
         halt();
@@ -280,6 +305,43 @@ static void twi_done(int n, int result, uint8_t byte) {
     avr_raise_interrupt(avr, &p->twi);
 }
 
+// As a device: 'C' it is called, for a read if `value` is odd, 'B' a byte has
+// come, 'L' the last one that it takes, 'K' the controller has taken one, 'N'
+// that was the last, 'P' a stop, or a start anew.
+static void twi_serve(int n, char what, int value) {
+    Twi* twi = &twis[n];
+    avr_twi_t* p = twi->of;
+    if (!p || !avr_regbit_get(avr, p->twen)) return;
+    if (avr_regbit_get(avr, p->twi.raised)) {
+        twi->later = what, twi->value = value;
+        return;
+    }
+    uint8_t status;
+    switch (what) {
+        case 'C':
+            twi->serves = (uint8_t)(1 + (value & 1));
+            status = value & 1 ? 0xa8 : 0x60;
+            break;
+        case 'B': case 'L':
+            avr->data[p->r_twdr] = (uint8_t)value;
+            status = what == 'B' ? 0x80 : 0x88;
+            break;
+        case 'K':
+            // It has said that there is no more: ones go out from now on.
+            status = twi->acknowledges ? 0xb8 : 0xc8;
+            if (!twi->acknowledges) tell('D', n, 0, 'L');
+            break;
+        case 'N': status = 0xc0; break;
+        default:
+            if (twi->serves != 1) return;
+            status = 0xa0;
+    }
+    twi->waits = status == 0x60 || status == 0x80 || status == 0xa8 || status == 0xb8;
+    if (!twi->waits) twi->serves = 0;
+    twi_state(twi, status);
+    avr_raise_interrupt(avr, &p->twi);
+}
+
 // The analog converter. simavr asks when it takes the sample, and tells the
 // result some cycles later: until then the volts come from the board.
 
@@ -321,7 +383,7 @@ static void on_reset(avr_t* of) {
     frame = 0x86, upper = 0;
     memset(spi_busy, 0, sizeof spi_busy);
     for (int n = 0; n < PARTS; n++) {
-        twis[n].busy = twis[n].holds = 0;
+        twis[n].busy = twis[n].holds = twis[n].serves = twis[n].waits = twis[n].later = 0;
         if (twis[n].of) twi_state(&twis[n], 0xf8);
     }
     dirty = 1;
@@ -555,7 +617,10 @@ int main(int arguments, char** argument) {
             switch (word->what) {
                 case 'u': if (word->unit < UARTS && uarts[word->unit]) hear(uarts[word->unit], (uint8_t)word->value); break;
                 case 'x': if (word->unit < PARTS) spi_done(word->unit, (uint8_t)word->value); break;
+                // As a device: a word is on its way, or was given up.
+                case 'y': if (word->unit < PARTS) spi_busy[word->unit] = !word->value; break;
                 case 't': if (word->unit < PARTS) twi_done(word->unit, word->value, (uint8_t)word->more); break;
+                case 'd': if (word->unit < PARTS) twi_serve(word->unit, (char)word->more, word->value); break;
                 case 'a':
                     volts[word->unit & 1] = (int32_t)word->more;
                     // The second one comes first.
@@ -576,7 +641,9 @@ int main(int arguments, char** argument) {
             if (spis[n]) answer.spi[n] = told(spi_bus(spis[n]));
             if (twis[n].of && avr_regbit_get(avr, twis[n].of->twen)) {
                 const uint32_t rate = avr->data[twis[n].of->r_twbr];
-                answer.twi[n] = told((Bus){16 + (rate * 2 << (2 * (avr->data[twis[n].of->r_twsr] & 3))), 1, 8});
+                const int answers = avr_regbit_get(avr, twis[n].of->twea);
+                answer.twi[n] = told((Bus){16 + (rate * 2 << (2 * (avr->data[twis[n].of->r_twsr] & 3))), (uint8_t)(1 | answers << 1),
+                    (uint8_t)(avr->data[twis[n].of->r_twar] >> 1)});
             }
         }
         fwrite(&answer, sizeof answer, 1, out);
