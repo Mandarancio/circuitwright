@@ -62,7 +62,7 @@ board {
   product has to meet; look it up there.
 - `at U1` is for the surroundings of a chip whose pins are close together.
 - `area … clearance` allows less, or asks for more, in one part of the board.
-- `keepout` keeps copper away, such as from under an antenna.
+- `keepout` keeps copper away, such as from under an antenna. What a footprint of KiCad keeps free needs no line.
 
 ## USB, CAN and other pairs
 

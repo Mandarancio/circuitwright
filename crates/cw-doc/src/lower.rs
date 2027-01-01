@@ -1265,9 +1265,9 @@ fn board_from(
                     let message = format!("`{library_id}` has no pad for pin {pin} of `{reference}`");
                     warnings.push(Diagnostic::warning(place.span, message));
                 }
-                let (mut pads, mut windows, models) = match found {
-                    Some(found) => (found.pads, found.windows, found.models),
-                    None => (lib.map(simple_pads).unwrap_or_default(), Vec::new(), Vec::new()),
+                let (mut pads, mut windows, models, bare) = match found {
+                    Some(found) => (found.pads, found.windows, found.models, found.keepouts),
+                    None => (lib.map(simple_pads).unwrap_or_default(), Vec::new(), Vec::new(), Vec::new()),
                 };
                 for pad in &mut windows {
                     if layer == PcbLayer::Bcu {
@@ -1295,6 +1295,7 @@ fn board_from(
                     pads,
                     windows,
                     models,
+                    keepouts: bare.iter().map(|area| area.placed(at, rotation, layer)).collect(),
                 });
             }
             ast::BoardItem::Route(route) => {

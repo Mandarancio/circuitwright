@@ -621,6 +621,7 @@ mod tests {
                     },
                 ],
                 models: Vec::new(),
+                keepouts: Vec::new(),
             }],
             segments: vec![Segment {
                 start: [100.0, 90.0],

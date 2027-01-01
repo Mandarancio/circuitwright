@@ -1055,7 +1055,7 @@ impl<'a> Router<'a> {
         }
         // Where there is no copper of it, there is nothing to end on.
         let edge = self.rules.via_size / 2.0;
-        for (area, layer) in board.keepouts.iter().filter(|area| area.planes).flat_map(|area| {
+        for (area, layer) in board.bare_areas().filter(|area| area.planes).flat_map(|area| {
             (0..self.layers.len()).filter(|layer| area.on(self.layers[*layer])).map(move |layer| (area, layer))
         }) {
             for (node, off) in self.near(&area.polygon, edge) {
@@ -1089,7 +1089,7 @@ impl<'a> Router<'a> {
         let rooms: Vec<f64> = self.widths.iter().map(|width| room(*width)).collect();
         let via = self.rules.via_size / 2.0;
         let widest = rooms.iter().copied().fold(via, f64::max);
-        for area in &board.keepouts {
+        for area in board.bare_areas() {
             for (node, off) in self.near(&area.polygon, widest) {
                 for (class, _) in rooms.iter().enumerate().filter(|(_, room)| area.tracks && off < **room) {
                     for layer in (0..self.layers.len()).filter(|layer| area.on(self.layers[*layer])) {

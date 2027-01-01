@@ -161,8 +161,10 @@ impl Field {
         if board.outline.len() >= 3 {
             self.keep_within(&board.outline, EDGE);
         }
-        for area in board.keepouts.iter().filter(|area| area.planes && area.on(zone.layer)) {
-            self.keep_to(&area.polygon, SPARE, false);
+        for area in board.bare_areas().filter(|area| area.planes && area.on(zone.layer)) {
+            // An edge of the fill goes across one cell at most, and may cut a
+            // sharp corner by half of that.
+            self.keep_to(&area.polygon, SPARE + self.pitch * std::f64::consts::FRAC_1_SQRT_2, false);
         }
         // Another plane that lies over this one.
         let space = |net: usize, from: [f64; 2], to: [f64; 2]| {
@@ -501,6 +503,7 @@ mod tests {
                 footprint: String::new(),
             }],
             models: Vec::new(),
+            keepouts: Vec::new(),
         });
     }
 

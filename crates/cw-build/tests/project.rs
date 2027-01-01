@@ -155,6 +155,57 @@ fn parts_of_its_own() {
     there_and_back("code", &entry);
 }
 
+/// The antenna of a Pico W wants no copper below it, whichever side and way
+/// the module lies.
+#[test]
+fn copper_keeps_off_what_a_footprint_keeps_free() {
+    const MODULE: &str = "Module:RaspberryPi_Pico_Common_THT";
+    if !cw_pcb::library::footprint(MODULE).is_ok_and(|part| !part.keepouts.is_empty()) {
+        eprintln!("skipped: no footprint with an antenna");
+        return;
+    }
+    let dir = common::scratch("bare");
+    let entry = dir.join("main.ecl");
+    let code = format!(
+        "part pico {{\n    left 1 A, 3 GND, 20 B\n    right 40 C, 21 D\n    footprint \"{MODULE}\"\n}}\n\
+         U1, U2 = pico\nU1.GND -- GND\nU2.GND -- GND\nU1.A -- a -- U2.B\nU1.C -- c -- U2.D\nU1.D -- d -- U2.C\n\
+         board \"p\" {{\n    size 140, 70\n    place U1 at 10, 8\n    place U2 at 70, 30 rotated 90 on bottom\n    \
+         plane GND on top\n    plane GND on bottom\n    route all 0.3mm\n}}\n"
+    );
+    std::fs::write(&entry, code).unwrap();
+    let design = exported(&entry, &dir.join("out"), "p");
+    let lowered = design.lowered.as_ref().unwrap();
+    let board = lowered.board.as_ref().unwrap();
+    assert!(cw_pcb::ratsnest(board).is_empty());
+    assert_eq!(cw_build::violations(board), Vec::<String>::new());
+    // Where we have them is where KiCad's file does.
+    let text = std::fs::read_to_string(dir.join("out/p.kicad_pcb")).unwrap();
+    let theirs = cw_pcb::load::load(&text).unwrap();
+    for part in &board.footprints {
+        let other = theirs.footprint_by_reference(&part.reference).unwrap();
+        assert!(!part.keepouts.is_empty() && part.keepouts.len() == other.keepouts.len());
+        for (ours, theirs) in part.keepouts.iter().zip(&other.keepouts) {
+            let (ours, theirs) = (&ours.polygon, &theirs.polygon);
+            let same = ours.len() == theirs.len() && ours.iter().zip(theirs).all(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-3);
+            assert!(same, "{}: {ours:?} {theirs:?}", part.reference);
+            let middle = [0, 1].map(|axis| ours.iter().map(|at| at[axis]).sum::<f64>() / ours.len() as f64);
+            assert!(board.plane_at(part.layer, middle).is_none(), "{}", part.reference);
+        }
+        // Nor does the edge of a plane cut a corner.
+        for (area, fill) in part.keepouts.iter().flat_map(|area| board.zones.iter().flat_map(|zone| &zone.fill).map(move |fill| (area, fill))) {
+            let sides = fill.iter().zip(fill.iter().cycle().skip(1));
+            let least = sides.map(|(from, to)| area.off(*from, *to)).fold(f64::INFINITY, f64::min);
+            assert!(least > 0.0, "{}: {least}", part.reference);
+        }
+    }
+    if let Some(found) = report(["pcb", "drc"], &dir.join("out/p.kicad_pcb"), &[]) {
+        let found = found["violations"].as_array().unwrap();
+        let barred: Vec<&Value> = found.iter().filter(|one| one["type"] == "items_not_allowed").collect();
+        assert!(barred.is_empty(), "{barred:#?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn what_was_changed_in_kicad_stays() {
     let dir = common::scratch("project-again");

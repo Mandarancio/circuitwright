@@ -385,12 +385,18 @@ fn parse_footprint(fields: &[Sexp]) -> Option<Footprint> {
     let mut pads = Vec::new();
     let mut windows = Vec::new();
     let mut models = Vec::new();
+    let mut keepouts = Vec::new();
 
     for item in &fields[1..] {
         let Some(inner) = as_list(item) else { continue };
         let Some(name) = head(inner) else { continue };
         match name {
             "model" => models.extend(parse_model(inner)),
+            "zone" => {
+                let bars = inner.iter().filter_map(as_list).find(|field| head(field) == Some("keepout"));
+                let area = bars.and_then(|bars| parse_keepout(inner, bars));
+                keepouts.extend(area.filter(|area| area.tracks || area.vias || area.planes));
+            }
             "at" => {
                 if let Some(values) = point(inner) {
                     at = values;
@@ -435,6 +441,7 @@ fn parse_footprint(fields: &[Sexp]) -> Option<Footprint> {
         pads,
         windows,
         models,
+        keepouts,
     })
 }
 

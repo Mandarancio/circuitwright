@@ -42,7 +42,7 @@ impl Room<'_> {
                 || between_lines(line, (t.start, t.end)) - half - t.width / 2.0
                     >= least(t.net) - slack
         };
-        self.board.keepouts.iter().all(|area| !area.bars_track(line, width, layer))
+        self.board.bare_areas().all(|area| !area.bars_track(line, width, layer))
             && self.board.segments.iter().all(track)
             && self.board.vias.iter().all(|via| {
                 !via.on(layer)

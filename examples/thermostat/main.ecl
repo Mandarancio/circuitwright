@@ -76,5 +76,8 @@ board "thermostat" {
     place R3 at 42, 40
     place D1 at 50, 40
     plane GND
+    rules {
+        clearance 0.15mm        # as between the pads of U2
+    }
     route all 0.25mm
 }

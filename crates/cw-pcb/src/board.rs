@@ -160,6 +160,9 @@ pub struct Footprint {
     pub windows: Vec<Pad>,
     /// The bodies of the part, for the 3D view.
     pub models: Vec<Model>,
+    /// What its maker wants free of copper, as below an antenna, in board
+    /// coordinates.
+    pub keepouts: Vec<Keepout>,
 }
 
 /// A 3D model of a part, as a footprint names it.
@@ -305,6 +308,25 @@ pub struct Keepout {
 }
 
 impl Keepout {
+    /// That of a part as its library has it, where the part is.
+    pub fn placed(&self, at: [f64; 2], rotation: f64, side: Layer) -> Self {
+        let below = side == Layer::Bcu;
+        let corner = |[x, y]: &[f64; 2]| {
+            let [x, y] = rotated([if below { -x } else { *x }, *y], rotation);
+            [at[0] + x, at[1] + y]
+        };
+        let turned = |layer: &Layer| match layer {
+            Layer::Fcu if below => Layer::Bcu,
+            Layer::Bcu if below => Layer::Fcu,
+            layer => *layer,
+        };
+        Self {
+            layers: self.layers.iter().map(turned).collect(),
+            polygon: self.polygon.iter().map(corner).collect(),
+            ..*self
+        }
+    }
+
     pub fn on(&self, layer: Layer) -> bool {
         self.layers.is_empty() || self.layers.contains(&layer)
     }
@@ -511,9 +533,14 @@ impl Board {
         self.footprints.iter().flat_map(|f| f.pads.iter().map(move |p| (f, p)))
     }
 
+    /// The areas without copper: the board's own and those of its parts.
+    pub fn bare_areas(&self) -> impl Iterator<Item = &Keepout> {
+        self.keepouts.iter().chain(self.footprints.iter().flat_map(|part| &part.keepouts))
+    }
+
     /// Whether planes are kept off a place.
     pub fn bare_at(&self, layer: Layer, at: [f64; 2]) -> bool {
-        self.keepouts.iter().any(|area| area.planes && area.on(layer) && crate::geometry::inside(at, &area.polygon))
+        self.bare_areas().any(|area| area.planes && area.on(layer) && crate::geometry::inside(at, &area.polygon))
     }
 
     /// The zone a layer has at a place, the one on top.
@@ -577,6 +604,7 @@ mod tests {
                 layer: Layer::Fcu,
                 pads: vec![],
                 models: Vec::new(),
+                keepouts: Vec::new(),
             }],
             ..Default::default()
         };

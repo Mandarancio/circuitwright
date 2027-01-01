@@ -276,6 +276,7 @@ mod tests {
                 layer: Layer::Fcu,
                 pads,
                 models: Vec::new(),
+                keepouts: Vec::new(),
             });
         }
         board
@@ -373,6 +374,7 @@ mod tests {
             layer: Layer::Fcu,
             pads: vec![pad("1", 1, [1.0, 0.0]), pad("2", 1, [0.0, 1.0])],
             models: Vec::new(),
+            keepouts: Vec::new(),
         });
         let rats = ratsnest(&board);
         assert_eq!(rats.len(), 1);

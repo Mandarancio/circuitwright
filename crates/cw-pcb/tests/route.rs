@@ -39,6 +39,7 @@ fn part(name: &str, at: [f64; 2], pads: Vec<Pad>) -> Footprint {
         layer: Layer::Fcu,
         pads,
         models: Vec::new(),
+        keepouts: Vec::new(),
     }
 }
 

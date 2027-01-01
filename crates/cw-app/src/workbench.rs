@@ -2070,6 +2070,7 @@ board "demo" {
             layer: cw_pcb::Layer::Fcu,
             pads: vec![pad(net)],
             models: Vec::new(),
+            keepouts: Vec::new(),
         };
         let net = |index: usize, name: &str| cw_pcb::Net { index, name: name.into() };
         let board = cw_pcb::Board {

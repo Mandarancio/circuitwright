@@ -542,7 +542,9 @@ board {
 }
 ```
 
-Its corners are given like those of a plane. Pads may be there.
+Its corners are given like those of a plane. Pads may be there. Areas that a
+footprint of KiCad keeps free, as under the antenna of a module, count by
+themselves.
 
 ### Pairs and equal lengths
 

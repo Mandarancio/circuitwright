@@ -214,7 +214,7 @@ pub fn draw(
         }
     }
 
-    for area in &board.keepouts {
+    for area in board.bare_areas() {
         let ink = theme::WARN.gamma_multiply(if area.on(layer) { 0.7 } else { 0.25 });
         let stroke = egui::Stroke::new(1.0_f32, ink);
         let step = f64::from(9.0 / mm(1.0).max(1e-3)).max(0.8);

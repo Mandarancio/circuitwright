@@ -154,5 +154,5 @@ Done when an iCE40 example's file is accepted by nextpnr.
 
 ## Left from before
 
-Still open in `rebuild-plan.md`, and not part of this goal: a small local language model, pairs drawn over several layers, areas free of
-copper that library footprints bring along, and `layers auto` beyond four.
+Still open in `rebuild-plan.md`, and not part of this goal: a small local language model, pairs drawn over several layers, and
+`layers auto` beyond four. (Areas free of copper that library footprints bring along: done.)

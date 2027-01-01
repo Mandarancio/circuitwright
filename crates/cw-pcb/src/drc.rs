@@ -117,7 +117,7 @@ fn spacing_check(board: &Board) -> DrcCheck {
 /// Tracks and vias in areas that are to be free of them.
 fn keepout_check(board: &Board) -> DrcCheck {
     let mut violations = Vec::new();
-    for area in &board.keepouts {
+    for area in board.bare_areas() {
         let tracks = board.segments.iter().filter(|t| area.bars_track((t.start, t.end), t.width, t.layer));
         violations.extend(tracks.map(|track| {
             let ([x0, y0], [x1, y1]) = (track.start, track.end);
@@ -482,6 +482,7 @@ mod tests {
             layer: Layer::Fcu,
             pads: vec![pad("R1", "1", 1, [0.0, 0.0]), pad("R1", "2", 2, [2.0, 0.0])],
             models: Vec::new(),
+            keepouts: Vec::new(),
         }]);
         let checks = run_drc(&board, 0.2, 0.5);
         assert!(checks.iter().all(DrcCheck::clean), "{checks:?}");
@@ -500,6 +501,7 @@ mod tests {
                 layer: Layer::Fcu,
                 pads: vec![pad("R1", "1", 1, [0.0, 0.0])],
                 models: Vec::new(),
+                keepouts: Vec::new(),
             },
             Footprint {
                 windows: Vec::new(),
@@ -511,6 +513,7 @@ mod tests {
                 layer: Layer::Fcu,
                 pads: vec![pad("C1", "1", 2, [0.0, 0.0])],
                 models: Vec::new(),
+                keepouts: Vec::new(),
             },
         ]);
         let checks = run_drc(&board, 0.2, 0.5);
@@ -531,6 +534,7 @@ mod tests {
             layer: Layer::Fcu,
             pads: vec![pad("R1", "1", 1, [0.0, 0.0])],
             models: Vec::new(),
+            keepouts: Vec::new(),
         }]);
         board.segments.push(Segment {
             start: [0.0, 0.0],
@@ -557,6 +561,7 @@ mod tests {
             layer: Layer::Fcu,
             pads: vec![pad("R1", "1", 1, [5.0, 5.0])],
             models: Vec::new(),
+            keepouts: Vec::new(),
         }]);
         board.vias.push(Via {
             at: [5.0, 5.0],
@@ -581,6 +586,7 @@ mod tests {
             layer: crate::Layer::Fcu,
             pads: vec![pad("R1", "1", 1, [0.0, 0.0])],
             models: Vec::new(),
+            keepouts: Vec::new(),
         }]);
         board.segments.push(crate::Segment {
             start: [0.0, 10.0],
@@ -625,6 +631,7 @@ mod tests {
             layer: Layer::Fcu,
             pads: vec![pad("R1", "1", 1, [1.0, 0.0])],
             models: Vec::new(),
+            keepouts: Vec::new(),
         }]);
         let footprint = &board.footprints[0];
         let centre = footprint.pad_centre(&footprint.pads[0]);
