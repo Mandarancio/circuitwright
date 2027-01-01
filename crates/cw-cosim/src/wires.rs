@@ -257,6 +257,210 @@ impl Spi {
     }
 }
 
+/// What a device on I2C hears of the controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Heard {
+    /// A start, or a repeated one. What follows it is an address.
+    Start,
+    /// An address, 7 bits, or later a byte: does it [`I2cDevice::acknowledge`]?
+    Address { address: u8, read: bool },
+    Byte(u8),
+    /// The clock is held until the device lets it [`I2cDevice::go`], in a read
+    /// with the next byte.
+    Waits,
+    /// The controller does not want another byte.
+    Refused,
+    Stop,
+}
+
+/// An I2C that is the device: it hears the wires and holds them low.
+#[derive(Debug, Default)]
+pub(crate) struct I2cDevice {
+    /// The levels as they were.
+    data: bool,
+    clock: bool,
+    /// Whether it takes part in the transfer.
+    joins: bool,
+    /// The first byte after a start is an address.
+    is_address: bool,
+    read: bool,
+    /// How many edges of the clock this byte has had, and its bits.
+    rises: u8,
+    bits: u8,
+    acknowledges: bool,
+    /// What it sends.
+    byte: u8,
+    pub waits: bool,
+    pub data_low: bool,
+    pub clock_low: bool,
+}
+
+impl I2cDevice {
+    /// The wires have these levels now.
+    pub fn level(&mut self, data: bool, clock: bool) -> Option<Heard> {
+        let (was_data, was_clock) = (std::mem::replace(&mut self.data, data), std::mem::replace(&mut self.clock, clock));
+        match (was_clock, clock) {
+            (true, true) if was_data && !data => {
+                self.let_go();
+                (self.joins, self.is_address) = (true, true);
+                Some(Heard::Start)
+            }
+            (true, true) if !was_data && data => {
+                self.let_go();
+                Some(Heard::Stop)
+            }
+            (false, true) if self.joins => self.rise(data),
+            (true, false) if self.joins => self.fall(),
+            _ => None,
+        }
+    }
+
+    fn rise(&mut self, data: bool) -> Option<Heard> {
+        self.rises += 1;
+        if self.rises <= 8 {
+            self.bits = self.bits << 1 | u8::from(data);
+        } else if self.sends() && data {
+            // The ninth is the controller's word on what it has read.
+            self.let_go();
+            return Some(Heard::Refused);
+        }
+        None
+    }
+
+    fn fall(&mut self) -> Option<Heard> {
+        match self.rises {
+            0 => None,
+            8 if self.sends() => {
+                self.data_low = false;
+                None
+            }
+            8 => Some(match self.is_address {
+                true => Heard::Address { address: self.bits >> 1, read: self.bits & 1 == 1 },
+                false => Heard::Byte(self.bits),
+            }),
+            9 if !self.sends() && !self.acknowledges => {
+                self.let_go();
+                None
+            }
+            9 => {
+                if self.is_address {
+                    (self.is_address, self.read) = (false, self.bits & 1 == 1);
+                }
+                (self.rises, self.bits) = (0, 0);
+                (self.data_low, self.clock_low, self.waits) = (false, true, true);
+                Some(Heard::Waits)
+            }
+            _ => {
+                if self.sends() {
+                    self.data_low = self.byte >> (7 - self.rises) & 1 == 0;
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether the byte on the wires is its own.
+    pub fn sends(&self) -> bool {
+        self.read && !self.is_address
+    }
+
+    /// It answers to the address, or takes the byte.
+    pub fn acknowledge(&mut self, yes: bool) {
+        (self.acknowledges, self.data_low) = (yes, yes);
+    }
+
+    /// Lets the clock go on, in a read with this byte.
+    pub fn go(&mut self, byte: u8) {
+        (self.waits, self.clock_low, self.byte) = (false, false, byte);
+        self.data_low = self.sends() && byte & 0x80 == 0;
+    }
+
+    pub fn is_in_use(&self) -> bool {
+        self.joins || self.data_low || self.clock_low
+    }
+
+    /// It takes no part until the next start.
+    pub fn let_go(&mut self) {
+        *self = I2cDevice { data: self.data, clock: self.clock, ..Default::default() };
+    }
+}
+
+/// An SPI that is the device.
+#[derive(Debug, Default)]
+pub(crate) struct SpiDevice {
+    selected: bool,
+    clock: bool,
+    /// The word on its way out, and how much of that which comes in is there.
+    word: Option<u32>,
+    taken: u32,
+    bits: u8,
+    /// It takes one word for each time that it is selected, where bits are
+    /// taken at the first edge: so is the PL022 of the RP2040 and RP2350.
+    pub once: bool,
+    is_over: bool,
+    /// What its output has, while it is selected.
+    pub out: bool,
+}
+
+/// What came of a level at the pins of an SPI that is the device.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Served {
+    Nothing,
+    /// The word that was `next` is on its way.
+    Begins,
+    /// It is through, and this one has come in.
+    Word(u32),
+}
+
+impl SpiDevice {
+    pub fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    /// The wires have these levels now. `next` is the word to send next.
+    pub fn level(&mut self, selected: bool, clock: bool, input: bool, frame: SpiFrame, next: u32) -> Served {
+        let was_clock = std::mem::replace(&mut self.clock, clock);
+        if !std::mem::replace(&mut self.selected, selected) && selected {
+            (self.word, self.taken, self.bits, self.is_over) = (None, 0, 0, false);
+        }
+        let top = |word: u32, bit: u8| word >> (frame.bits - 1 - bit) & 1 == 1;
+        if !selected {
+            return Served::Nothing;
+        }
+        // The first bit is out before the clock moves, if that takes it then.
+        if self.bits == 0 && self.word.is_none() && !frame.second_edge && clock == frame.rests_high {
+            self.out = top(next, 0);
+        }
+        if was_clock == clock || (self.once && self.is_over && !frame.second_edge) {
+            return Served::Nothing;
+        }
+        let is_first = clock != frame.rests_high;
+        if is_first == frame.second_edge {
+            // The edge at which the next bit goes out.
+            if self.bits == 0 {
+                if !frame.second_edge {
+                    return Served::Nothing;
+                }
+                self.word = Some(next);
+            }
+            if let Some(word) = self.word.filter(|_| self.bits < frame.bits) {
+                self.out = top(word, self.bits);
+            }
+            return if self.bits == 0 { Served::Begins } else { Served::Nothing };
+        }
+        let begins = self.word.is_none();
+        self.word.get_or_insert(next);
+        self.taken = self.taken << 1 | u32::from(input);
+        self.bits += 1;
+        if self.bits < frame.bits {
+            return if begins { Served::Begins } else { Served::Nothing };
+        }
+        let taken = std::mem::take(&mut self.taken);
+        (self.word, self.bits, self.is_over) = (None, 0, true);
+        Served::Word(taken)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +596,37 @@ mod tests {
             };
             assert_eq!((word, heard, clocks, end), (0xC5, 0xC5, 16, 8 * SECOND / 1_000_000), "{frame:?}");
             assert_eq!(spi.clock, rests_high);
+        }
+    }
+
+    /// Two words from a controller that keeps the device selected, in each
+    /// mode. One that wants to be selected anew for each word misses the
+    /// second where bits are taken at the first edge.
+    #[test]
+    fn words_reach_a_device() {
+        for (mode, once) in [(0, false), (0, true), (1, true), (2, false), (3, true)] {
+            let frame = SpiFrame { bits: 8, rests_high: mode >> 1 == 1, second_edge: mode & 1 == 1, hz: 1_000_000 };
+            let (mut spi, mut device) = (Spi::default(), SpiDevice { once, clock: frame.rests_high, ..Default::default() });
+            spi.rest(frame);
+            let mut words = VecDeque::from([0x93, 0x2d]);
+            let (mut came, mut back) = (Vec::new(), Vec::new());
+            device.level(true, frame.rests_high, false, frame, words[0]);
+            for word in [0x35, 0xca] {
+                spi.begin(word, frame, 0);
+                while spi.is_busy() {
+                    back.extend(spi.step(device.out));
+                    match device.level(true, spi.clock, spi.out, frame, words.front().copied().unwrap_or(0)) {
+                        Served::Begins => drop(words.pop_front()),
+                        Served::Word(word) => came.push(word),
+                        Served::Nothing => {}
+                    }
+                }
+            }
+            if once && mode == 0 {
+                assert_eq!((came, back[0]), (vec![0x35], 0x93));
+            } else {
+                assert_eq!((came, back), (vec![0x35, 0xca], vec![0x93, 0x2d]), "mode {mode}");
+            }
         }
     }
 }

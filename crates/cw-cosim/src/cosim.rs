@@ -368,6 +368,10 @@ impl Cosim {
     /// Puts what a chip does with its pins on the nets.
     fn pins_changed(&mut self, chip: usize, at: Time) {
         let pins = if self.chips[chip].held { Pins::default() } else { self.chips[chip].engine.pins() };
+        self.put(chip, pins, at);
+    }
+
+    fn put(&mut self, chip: usize, pins: Pins, at: Time) {
         self.chips[chip].shown = pins;
         let volts = self.circuit.chips[chip].volts;
         let mut groups = Vec::new();
@@ -437,6 +441,11 @@ impl Cosim {
         self.suspect(at);
         // Those that only answer do so now.
         for chip in 0..self.chips.len() {
+            let answered = self.chips[chip].engine.answered();
+            if answered != 0 && !self.chips[chip].held {
+                let pins = self.chips[chip].shown.with(answered, self.chips[chip].engine.pins());
+                self.put(chip, pins, at);
+            }
             let running = &self.chips[chip];
             if running.engine.reacts() && !running.held && running.engine.pins() != running.shown {
                 self.pins_changed(chip, at);

@@ -377,3 +377,53 @@ fn firmware_waits_for_a_sensor_with_a_script() {
         assert!(troubles.len() == 1 && troubles[0].text.contains("the model of U2 has a mistake: `write`"), "{chip}: {troubles:?}");
     }
 }
+
+/// A microcontroller is itself the device on I2C and SPI, and another one asks.
+#[test]
+fn a_chip_is_the_device_of_another() {
+    const PINS: &str = "part mcu {
+    left   1 GPIO0, 2 GPIO4, 3 GPIO5, 4 GPIO16, 5 GPIO17, 6 GPIO18, 7 GPIO19
+    right  8 IOVDD
+    bottom 9 GND
+}
+V3 = 3.3V
+U1 = mcu
+U2 = mcu
+V3 -- U1.IOVDD
+V3 -- U2.IOVDD
+U1.GND -- GND
+U2.GND -- GND
+R1 = 4k7
+R2 = 4k7
+V3 -- R1 -- sda -- U1.GPIO4
+V3 -- R2 -- scl -- U1.GPIO5
+sda -- U2.GPIO4
+scl -- U2.GPIO5
+U1.GPIO19 -- mosi -- U2.GPIO16
+U2.GPIO19 -- miso -- U1.GPIO16
+U1.GPIO18 -- sck -- U2.GPIO18
+U1.GPIO17 -- cs -- U2.GPIO17
+";
+    let lowered = cw_doc::lower(&cw_lang::parse(PINS).0).unwrap();
+    for (first, second) in [("rp2040", "rp2350"), ("rp2350", "rp2040")] {
+        let program = |reference: &str, file: String| {
+            let path = format!("{}/tests/firmware/{file}.elf", env!("CARGO_MANIFEST_DIR"));
+            Program { reference: reference.into(), runs: Runs::Firmware(Image::read(path.as_ref()).unwrap()) }
+        };
+        let circuit = Circuit::new(&lowered.netlist, &lowered.library, &["U1".into(), "U2".into()]).unwrap();
+        let programs = [program("U1", format!("{first}/ask")), program("U2", format!("{second}/device"))];
+        let mut cosim = Cosim::new(circuit, &programs, None, true).unwrap();
+        cosim.run(50 * MS).unwrap();
+        let said = cosim.said();
+        let passed = cosim.passed();
+        let asked = "nobody: 1\nat 3: 1 3 11 ee 42\nat 8: 1 3 80 01 ff\nat 4: 1 1 ee\nswapped a5 11 80 01\n";
+        assert_eq!(text_of(&said, "U1").replace('\r', ""), asked, "{first} {second}: {passed:?}");
+        assert_eq!(text_of(&said, "U2").replace('\r', ""), "got 11ee42\n", "{first} {second}");
+        // Both ends tell the same of what goes over the wires.
+        let of = |chip: &str| passed.iter().find(|(name, _)| name == chip).map(|(_, text)| text.clone()).unwrap();
+        for line in ["write 42: 03 11 ee 42\n", "read 42: 80 01 ff\n", "10 7f 00 fe -> a5 11 80 01\n"] {
+            assert!(of("U1").contains(line) && of("U2").contains(line), "{first} {second}: {passed:?}");
+        }
+        assert_eq!(cosim.troubles(), [], "{first} {second}");
+    }
+}

@@ -30,6 +30,14 @@ pub struct Pins {
     pub down: Bits,
 }
 
+impl Pins {
+    /// The same, but those of `mask` as in `new`.
+    pub fn with(self, mask: Bits, new: Pins) -> Pins {
+        let of = |old: Bits, new: Bits| old & !mask | new & mask;
+        Pins { driven: of(self.driven, new.driven), high: of(self.high, new.high), up: of(self.up, new.up), down: of(self.down, new.down) }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Condition {
     Running,
@@ -43,6 +51,12 @@ pub enum Condition {
 pub trait Engine {
     /// How long it has run.
     fn now(&self) -> Time;
+
+    /// The pins that its last inputs have changed at once, as the device on a
+    /// bus does: that is no work of its program, which may be ahead by then.
+    fn answered(&mut self) -> Bits {
+        0
+    }
 
     /// How far all that it does to its pins is known. An emulator goes in steps,
     /// and what a bus does within one comes out afterwards, one by one.

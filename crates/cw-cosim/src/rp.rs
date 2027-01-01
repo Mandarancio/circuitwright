@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rp2350_emu::{I2cOrder, I2cReply, PinState, SpiPins, UsbPlug};
+use rp2350_emu::{I2cOrder, I2cReply, I2cServed, PinState, SpiPins, UsbPlug};
 
 use crate::debug::{Arch, Inspect, Stops};
 use crate::analog::Probe;
@@ -11,7 +11,7 @@ use crate::image::Image;
 use crate::serial::{Hearer, Sender};
 use crate::talk::Talk;
 use crate::usb::{Cable, Echo};
-use crate::wires::{I2c, Spi};
+use crate::wires::{Heard, I2c, I2cDevice, Served, Spi, SpiDevice};
 
 /// The clocks between two looks at the pins while a core is awake.
 const QUANTUM: u32 = 64;
@@ -66,6 +66,15 @@ pub struct Rp {
     ports: [(Sender, Hearer); 2],
     i2c: [I2c; 2],
     spi: [Spi; 2],
+    /// The same where the program is the device.
+    i2c_devices: [I2cDevice; 2],
+    spi_devices: [SpiDevice; 2],
+    /// Whether an SPI is a device, and then whether it drives its output.
+    is_device: [Option<bool>; 2],
+    /// The pins that it has changed by answering.
+    answered: Bits,
+    /// What the device has taken and has no room for yet.
+    pending: [Option<u8>; 2],
     /// The others have come as far as this, and it can look at a wire.
     waited: bool,
     /// What goes over I2C and SPI, and what is on its way there.
@@ -128,6 +137,11 @@ impl Rp {
             ports: Default::default(),
             i2c: Default::default(),
             spi: Default::default(),
+            i2c_devices: Default::default(),
+            spi_devices: Default::default(),
+            is_device: [None; 2],
+            answered: 0,
+            pending: [None; 2],
             waited: false,
             talks: Default::default(),
             orders: [None; 2],
@@ -166,14 +180,18 @@ impl Rp {
                 drive(both!(&self.chip, e => e.uart_pins(n)).0, false);
             }
             let (data, clock) = both!(&self.chip, e => e.i2c_pins(n));
-            if self.i2c[n].data_low {
+            if self.i2c[n].data_low || self.i2c_devices[n].data_low {
                 drive(data, false);
             }
-            if self.i2c[n].clock_low {
+            if self.i2c[n].clock_low || self.i2c_devices[n].clock_low {
                 drive(clock, false);
             }
             let (spi, is) = (both!(&self.chip, e => e.spi_pins(n)), &self.spi[n]);
-            if spi != SpiPins::default() {
+            if let Some(answers) = self.is_device[n] {
+                if answers && self.spi_devices[n].is_selected() {
+                    drive(spi.tx, self.spi_devices[n].out);
+                }
+            } else if spi != SpiPins::default() {
                 drive(spi.clock, is.clock);
                 drive(spi.tx, is.out);
                 drive(spi.select, !is.selects);
@@ -207,7 +225,7 @@ impl Rp {
                 self.i2c[n].begin(order, hz, now);
                 self.orders[n] = Some(order);
             }
-            if !self.spi[n].is_busy() && both!(&self.chip, e => e.spi_pins(n)) != SpiPins::default() {
+            if self.is_device[n].is_none() && !self.spi[n].is_busy() && both!(&self.chip, e => e.spi_pins(n)) != SpiPins::default() {
                 let frame = both!(&mut self.chip, e => e.spi_frame(n));
                 match both!(&mut self.chip, e => e.spi_order(n)) {
                     Some(word) => {
@@ -239,6 +257,7 @@ impl Rp {
     /// Does what is due on the buses. Says whether the others are to hear of
     /// it, or to come this far, before it goes on.
     fn talk(&mut self, until: Time) -> bool {
+        self.serve();
         self.take(self.now);
         // The program selects a device on SPI by a pin of its own.
         let selects = both!(&self.chip, e => e.bus.sio.gpio_out);
@@ -291,6 +310,91 @@ impl Rp {
             }
             if self.has_changed(at) {
                 return true;
+            }
+        }
+    }
+
+    /// The buses on which the program is the device: what the wires tell it, and
+    /// what it has for them by now.
+    fn serve(&mut self) {
+        for n in 0..2 {
+            let Some(address) = both!(&mut self.chip, e => e.i2c_device(n)) else {
+                if self.i2c_devices[n].is_in_use() {
+                    self.i2c_devices[n].let_go();
+                }
+                continue;
+            };
+            let (data, clock) = both!(&self.chip, e => e.i2c_pins(n));
+            if data & self.wired == 0 || clock & self.wired == 0 {
+                continue;
+            }
+            let (data, clock) = (self.is_high(data), self.is_high(clock));
+            let (device, talk) = (&mut self.i2c_devices[n], &mut self.talks[n]);
+            let heard = device.level(data, clock);
+            let mut served = |what: I2cServed| both!(&mut self.chip, e => e.i2c_serve(n, what));
+            match heard {
+                Some(Heard::Start) => {
+                    talk.end();
+                    served(I2cServed::Start);
+                }
+                Some(Heard::Address { address: called, read }) => {
+                    device.acknowledge(called == address);
+                    if called == address {
+                        talk.begin(address, read);
+                        served(I2cServed::Called { read });
+                    }
+                }
+                Some(Heard::Byte(byte)) => {
+                    talk.byte(byte);
+                    device.acknowledge(true);
+                    self.pending[n] = Some(byte);
+                }
+                Some(Heard::Refused) => served(I2cServed::Ended),
+                Some(Heard::Stop) => {
+                    talk.end();
+                    served(I2cServed::Stop);
+                }
+                Some(Heard::Waits) | None => {}
+            }
+            if !device.waits {
+                continue;
+            }
+            if device.sends() {
+                if let Some(byte) = both!(&mut self.chip, e => e.i2c_byte_to_serve(n)) {
+                    talk.byte(byte);
+                    device.go(byte);
+                }
+            } else {
+                self.pending[n] = self.pending[n].filter(|byte| !both!(&mut self.chip, e => e.i2c_served_byte(n, *byte)));
+                if self.pending[n].is_none() {
+                    device.go(0);
+                }
+            }
+        }
+        for n in 0..2 {
+            self.is_device[n] = both!(&mut self.chip, e => e.spi_device(n));
+            if self.is_device[n].is_none() {
+                continue;
+            }
+            let (pins, frame, next) = both!(&mut self.chip, e => (e.spi_pins(n), e.spi_frame(n), e.spi_word_to_serve(n)));
+            let selected = pins.select != 0 && self.inputs.0 & pins.select != 0 && !self.is_high(pins.select);
+            let (clock, input) = (self.is_high(pins.clock), pins.rx != 0 && self.is_high(pins.rx));
+            let was_selected = self.spi_devices[n].is_selected();
+            self.spi_devices[n].once = true;
+            match self.spi_devices[n].level(selected, clock, input, frame, next) {
+                Served::Nothing => {}
+                Served::Begins => {
+                    self.words[n] = next;
+                    both!(&mut self.chip, e => e.spi_serve(n));
+                }
+                Served::Word(word) => {
+                    both!(&mut self.chip, e => e.spi_done(n, word));
+                    self.talks[2 + n].swap(word, self.words[n], frame.bits.into());
+                    self.swapped = self.now;
+                }
+            }
+            if was_selected && !selected {
+                self.talks[2 + n].end();
             }
         }
     }
@@ -482,6 +586,7 @@ impl Engine for Rp {
         let computer = Box::new(self.cable.computer());
         both!(&mut self.chip, e => e.plug_usb(Some(UsbPlug::Host(computer))));
         (self.ports, self.i2c, self.spi) = Default::default();
+        (self.i2c_devices, self.spi_devices, self.is_device, self.pending) = Default::default();
         self.waited = false;
         self.measures = None;
         self.talks.iter_mut().for_each(Talk::end);
@@ -517,6 +622,10 @@ impl Engine for Rp {
         self.talks.iter_mut().map(Talk::take).collect()
     }
 
+    fn answered(&mut self) -> Bits {
+        std::mem::take(&mut self.answered)
+    }
+
     fn reached(&self) -> Time {
         self.next().map_or(self.now, |(at, _, _)| at.min(self.now))
     }
@@ -550,6 +659,21 @@ impl Engine for Rp {
             let Some(bit) = self.bit(port) else { continue };
             let frame = both!(&mut self.chip, e => e.uart_frame(port));
             self.ports[port].1.level(level & hears == hears, at, frame, bit);
+        }
+        // As a device it answers at this time, and not when its clock is.
+        let devices = [0, 1].map(|n| both!(&mut self.chip, e => (e.i2c_device(n).is_some(), e.spi_device(n).is_some())));
+        let mut mine = 0;
+        for (n, (i2c, spi)) in devices.into_iter().enumerate() {
+            let (data, clock) = both!(&self.chip, e => e.i2c_pins(n));
+            mine |= if i2c { data | clock } else { 0 } | if spi { both!(&self.chip, e => e.spi_pins(n)).tx } else { 0 };
+        }
+        if mine & self.wired != 0 && !self.held {
+            self.serve();
+            let pins = self.pins.with(mine.into(), self.look());
+            if pins != self.pins {
+                self.pins = pins;
+                self.answered |= Bits::from(mine);
+            }
         }
     }
 
