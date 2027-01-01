@@ -31,6 +31,10 @@ Change the areas with the mouse:
 its own. `+` makes a new one; the right mouse button on one renames, moves or deletes
 it. The project remembers all this. **Layout > Save layout as my default** takes it for new projects.
 
+A project with a [program](firmware.md) has two more: **Firmware**, to write and build it with the files, the code, the circuit and
+the console in view, and **Live**, with the circuit and the board in use as it runs. **Live** beside Run, or `Shift+F5`, goes there.
+One that you delete stays away.
+
 A part that you pick in one view is lit in the others, which move to it. You can turn that off in the
 settings, under **Follow**.
 

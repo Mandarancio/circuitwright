@@ -202,6 +202,7 @@ impl Desk {
                 layout.active = index;
             }
         }
+        show_programs(&mut layout, &workbench);
         let (settings, unread) = match Settings::load_from(&settings_file(&files)) {
             Ok(settings) => (settings.in_range(), None),
             Err(error) => (Settings::default(), Some(format!("{error}; the usual ones are used"))),
@@ -319,6 +320,7 @@ impl Desk {
         for command in commands {
             self.perform(command, ctx);
         }
+        show_programs(&mut self.layout, &self.workbench);
         self.keep_layout(ctx);
         theme::point_out(ctx);
     }
@@ -550,8 +552,13 @@ impl Desk {
             Command::RunLive if self.workbench.live.is_on() => self.workbench.live.stop(),
             Command::RunLive => {
                 self.workbench.run_live();
-                if self.workbench.live.is_on() && !self.shows(View::Live) {
-                    self.layout.reveal(View::Live);
+                if self.workbench.live.is_on() {
+                    show_programs(&mut self.layout, &self.workbench);
+                    if !self.layout.go_live() {
+                        self.layout.reveal(View::Live);
+                    }
+                    let live = self.layout.areas().into_iter().find(|area| area.1 == View::Live);
+                    self.active = live.map(|area| area.0).or(self.active);
                 }
             }
             Command::BuildFirmware | Command::BuildAndRun if self.workbench.live.is_building() => {}
@@ -625,9 +632,7 @@ impl Desk {
                 }
             }
             Command::NextWorkspace | Command::PreviousWorkspace => {
-                let count = self.layout.workspaces.len();
-                let step = if command == Command::NextWorkspace { 1 } else { count - 1 };
-                self.layout.active = (self.layout.active + step) % count;
+                self.layout.step(command == Command::NextWorkspace);
             }
             Command::DuplicateWorkspace => self.layout.duplicate_workspace(self.layout.active),
             Command::KeepLayout => {
@@ -990,8 +995,8 @@ impl Desk {
         let mut remove = None;
         let mut duplicate = None;
         let mut order = None;
-        let count = self.layout.workspaces.len();
-        for index in 0..count {
+        let shown = self.layout.shown();
+        for (at, &index) in shown.iter().enumerate() {
             if let Some((_, name)) = self.renaming.as_mut().filter(|renamed| renamed.0 == index) {
                 let field = ui.add(egui::TextEdit::singleline(name).desired_width(90.0));
                 if field.lost_focus() {
@@ -1020,14 +1025,14 @@ impl Desk {
                 if ui.button("Duplicate").clicked() {
                     duplicate = Some(index);
                 }
-                if ui.add_enabled(index > 0, egui::Button::new("Move left")).clicked() {
-                    order = Some((index, index - 1));
+                if ui.add_enabled(at > 0, egui::Button::new("Move left")).clicked() {
+                    order = Some((index, shown[at - 1]));
                 }
-                if ui.add_enabled(index + 1 < count, egui::Button::new("Move right")).clicked() {
-                    order = Some((index, index + 1));
+                if ui.add_enabled(at + 1 < shown.len(), egui::Button::new("Move right")).clicked() {
+                    order = Some((index, shown[at + 1]));
                 }
                 ui.separator();
-                if ui.add_enabled(count > 1, egui::Button::new("Delete")).clicked() {
+                if ui.add_enabled(shown.len() > 1, egui::Button::new("Delete")).clicked() {
                     remove = Some(index);
                 }
             });
@@ -1837,6 +1842,15 @@ fn run_button(ui: &mut Ui, keys: &Keys, running: bool) -> bool {
     ui.painter().text(text, Align2::LEFT_CENTER, "Run", font, Color32::WHITE);
     let hint = keys.hint(ui.ctx(), "Run simulation and tests", Command::Simulate);
     response.on_hover_text(hint).clicked() && !running
+}
+
+/// Shows the workspaces for programs when the project has one. Code that cannot
+/// be read says nothing about that, so they stay as they are.
+fn show_programs(layout: &mut Layout, workbench: &Workbench) {
+    let has = workbench.has_programs() || workbench.live.is_on() || workbench.kind == cw_build::program::Kind::Mixed;
+    if has || workbench.document.is_some() || workbench.open_file.is_none() {
+        layout.show_programs(has);
+    }
 }
 
 /// Starts and stops the firmware, for a project that has some, and tells how

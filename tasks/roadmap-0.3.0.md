@@ -129,6 +129,10 @@ Each family is offered only when it passes the same fixed programs as the others
 - [x] ATtiny25/45/85, 24/44/84 and 2313/4313, which lead I2C and SPI by their USI; that is ours, for simavr's does not know of open drains
 - [ ] Later: an ATtiny as the device on a bus
 
+## Asked for on the way
+
+- [x] Workspaces **Firmware** and **Live** for projects with a program; starting the program goes to **Live**
+
 ## R31: ESP32
 
 By [esp-emu](https://github.com/espressif/esp-emulator), Espressif's own emulator: Apache 2.0, a ready program for Linux and macOS, nine chips from the

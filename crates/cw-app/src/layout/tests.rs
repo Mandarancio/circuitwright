@@ -256,3 +256,35 @@ fn the_project_layout_wins_over_the_users_and_that_over_the_factory() {
     assert_eq!(layout.areas().len(), 1);
     assert!(problem.unwrap().contains("layout.toml"));
 }
+
+#[test]
+fn an_older_layout_gets_the_workspaces_for_programs_once() {
+    // As written before there were any.
+    let old = Layout::factory(false).to_toml().replace("has_programs = false\n", "").replace("active = 0", "active = 4");
+    let mut layout = Layout::from_toml(&old).unwrap();
+    layout.show_programs(false);
+    assert_eq!(layout.workspaces.len(), 5);
+    layout.show_programs(true);
+    let names: Vec<_> = layout.workspaces.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["Design", "Parts", "Board", "Simulate", "Firmware", "Live", "Assist"]);
+    assert_eq!(layout.workspace().name, "Assist", "the one shown stays");
+    let mut ids: Vec<_> = layout.workspaces.iter().flat_map(|w| w.root.areas()).map(|a| a.0.0).collect();
+    let count = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), count);
+
+    // One that is deleted stays so, also in the file.
+    assert!(layout.remove_workspace(5));
+    let mut back = Layout::from_toml(&layout.to_toml()).unwrap();
+    back.show_programs(true);
+    assert_eq!(back.workspaces.len(), 6);
+    assert!(!back.go_live());
+
+    // Hidden ones are neither shown nor gone to.
+    back.active = 4;
+    back.show_programs(false);
+    assert_eq!((back.active, back.shown().len()), (0, 5));
+    back.reveal(View::Live);
+    assert_eq!(back.active, 0);
+}

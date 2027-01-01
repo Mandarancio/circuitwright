@@ -486,8 +486,12 @@ fn errors_of_a_build_lead_to_their_line() {
         window.frame(vec![]);
         std::thread::sleep(Duration::from_millis(5));
     }
-    window.desk.layout.reveal(View::Problems);
-    window.click("'one' undeclared");
+    // Where the firmware is written; what the build said is there as well.
+    assert_eq!(window.desk.layout.workspace().name, "Firmware");
+    let list = window.area(View::Problems).1;
+    let mut output = window.frame(vec![]);
+    output.shapes.retain(|shape| list.contains_rect(shape.clip_rect));
+    window.tap(find(&output, "'one' undeclared").expect("it is in the list"));
     let workbench = &window.desk.workbench;
     assert!(workbench.open_file.as_ref().unwrap().ends_with("fw/main.c"));
     let at = workbench.buffer.find("one").unwrap();
@@ -1935,6 +1939,7 @@ fn the_firmware_runs_in_the_window() {
     window.desk.settings.follow = false;
     window.press(Modifiers::SHIFT, EguiKey::F5);
     assert!(window.desk.workbench.live.is_on(), "{:?}", window.desk.workbench.message);
+    assert_eq!(window.desk.layout.workspace().name, "Live");
     assert!(window.desk.shows(View::Live));
     let until = |window: &mut Window, what: &str| {
         let start = std::time::Instant::now();
@@ -2034,6 +2039,41 @@ fn the_board_is_used_in_3d() {
     assert!(!window.desk.workbench.live.holds());
     assert_eq!(window.desk.workbench.selected, None, "a press is no pick");
     wait(&mut window, "the light", &|window| window.desk.workbench.live.glow().unwrap().lamps["D1"] > 0.1);
+}
+
+/// The workspaces for programs are there while the project has one.
+#[test]
+fn a_project_with_a_program_has_workspaces_for_it() {
+    let mut window = Window::open();
+    let ctx = window.ctx.clone();
+    let count = window.desk.layout.workspaces.len();
+    assert!(find(&window.frame(vec![]), "Firmware").is_none());
+    let code = window.desk.workbench.buffer.clone();
+    typed_into(&mut window, "part pico {\n    left 1 GPIO0, 2 GND\n}\nU1 = pico\nfirmware U1 \"app.elf\"\n");
+    window.settle();
+    assert_eq!(window.desk.layout.shown().len(), count + 2);
+    assert_eq!(window.desk.layout.workspace().name, "Design", "nothing moves by itself");
+    let tab = window.find("Firmware");
+    window.tap(tab);
+    assert_eq!(window.desk.layout.workspace().name, "Firmware");
+    assert!(!window.frame(vec![]).shapes.is_empty());
+
+    // Code that cannot be read for the moment changes nothing.
+    let sound = window.desk.workbench.buffer.clone();
+    window.desk.workbench.set_buffer(sound + "}\n");
+    window.settle();
+    assert_eq!(window.desk.layout.workspace().name, "Firmware");
+
+    // Without the program they are gone, and not stepped through.
+    window.desk.workbench.set_buffer(code);
+    window.settle();
+    assert_eq!(window.desk.layout.workspace().name, "Design");
+    assert!(find(&window.frame(vec![]), "Firmware").is_none());
+    for _ in 0..count {
+        window.desk.perform(Command::NextWorkspace, &ctx);
+        assert!(window.desk.layout.workspace().purpose.is_none());
+    }
+    assert_eq!(window.desk.layout.workspace().name, "Design");
 }
 
 /// Puts a line at the end of the open file.

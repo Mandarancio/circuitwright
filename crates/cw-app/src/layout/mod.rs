@@ -255,10 +255,22 @@ pub struct Border {
     within: Rect,
 }
 
+/// What a workspace is for, of those that only a project with a program needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Purpose {
+    /// Writing and building programs.
+    Firmware,
+    /// The circuit with its programs as they run.
+    Live,
+}
+
 /// A named arrangement of areas.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<Purpose>,
     pub root: Node,
     /// The area that has the whole window for now.
     #[serde(skip)]
@@ -270,7 +282,14 @@ pub struct Workspace {
 pub struct Layout {
     /// The workspace shown.
     pub active: usize,
+    /// Whether it got the workspaces for programs, so that one that the user
+    /// deleted does not come back.
+    #[serde(default)]
+    has_programs: bool,
     pub workspaces: Vec<Workspace>,
+    /// Whether the project has a program, and so those workspaces are shown.
+    #[serde(skip)]
+    programs: bool,
     #[serde(skip)]
     next_id: u64,
 }
@@ -295,7 +314,7 @@ impl Files {
 impl Layout {
     /// A layout from its parts, checked and with ids given out.
     fn settled(active: usize, workspaces: Vec<Workspace>) -> Self {
-        let mut layout = Self { active, workspaces, next_id: 0 };
+        let mut layout = Self { active, has_programs: false, workspaces, programs: false, next_id: 0 };
         layout.active = active.min(layout.workspaces.len().saturating_sub(1));
         for workspace in &mut layout.workspaces {
             workspace.root.settle(&mut layout.next_id);
@@ -392,7 +411,8 @@ impl Layout {
         if layout.workspaces.is_empty() {
             return Err("it has no workspaces".into());
         }
-        Ok(Self::settled(layout.active, layout.workspaces))
+        let has_programs = layout.has_programs;
+        Ok(Self { has_programs, programs: has_programs, ..Self::settled(layout.active, layout.workspaces) })
     }
 
     /// The first of `files` that holds a layout, or the factory's, and
@@ -417,6 +437,58 @@ impl Layout {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(path, self.to_toml())
+    }
+
+    /// Shows the workspaces for programs, or not. A layout that never had them
+    /// gets them, before the one for the assistant.
+    pub fn show_programs(&mut self, programs: bool) {
+        self.programs = programs;
+        if programs && !self.has_programs {
+            self.has_programs = true;
+            let at = self.workspaces.iter().position(|w| w.name == "Assist").unwrap_or(self.workspaces.len());
+            let new = programs_workspaces().map(|mut new| {
+                new.root.settle(&mut self.next_id);
+                new.name = self.free_name(&new.name);
+                new
+            });
+            if self.active >= at {
+                self.active += new.len();
+            }
+            self.workspaces.splice(at..at, new);
+        }
+        let shown = self.shown();
+        if !shown.contains(&self.active) {
+            self.active = shown.first().copied().unwrap_or(0);
+        }
+    }
+
+    /// The workspaces that the project needs, by their index.
+    pub fn shown(&self) -> Vec<usize> {
+        (0..self.workspaces.len()).filter(|index| self.programs || self.workspaces[*index].purpose.is_none()).collect()
+    }
+
+    /// Shows the next workspace, or the one before.
+    pub fn step(&mut self, forward: bool) {
+        let shown = self.shown();
+        if let Some(at) = shown.iter().position(|index| *index == self.active) {
+            let step = if forward { 1 } else { shown.len() - 1 };
+            self.active = shown[(at + step) % shown.len()];
+        }
+    }
+
+    /// Goes to where the programs run. Returns whether there is such a
+    /// workspace; the user may have deleted it.
+    pub fn go_live(&mut self) -> bool {
+        let live = self.shown().into_iter().find(|index| self.workspaces[*index].purpose == Some(Purpose::Live));
+        self.active = live.unwrap_or(self.active);
+        live.is_some()
+    }
+
+    /// `name`, or that with a number when there is such a workspace.
+    fn free_name(&self, name: &str) -> String {
+        let free = |name: &String| self.workspaces.iter().all(|w| w.name != *name);
+        let numbered = (2..).map(|n| format!("{name} {n}"));
+        std::iter::once(name.to_string()).chain(numbered).find(free).expect("some number is free")
     }
 
     pub fn workspace(&self) -> &Workspace {
@@ -568,11 +640,9 @@ impl Layout {
         };
         copy.root.settle(&mut self.next_id);
         copy.maximized = None;
-        let base = copy.name.clone();
-        copy.name = (2..)
-            .map(|n| format!("{base} {n}"))
-            .find(|name| self.workspaces.iter().all(|w| w.name != *name))
-            .expect("some number is free");
+        copy.name = self.free_name(&copy.name);
+        // The copy is the user's own.
+        copy.purpose = None;
         self.workspaces.insert(index + 1, copy);
         self.active = index + 1;
     }
@@ -594,7 +664,7 @@ impl Layout {
     pub fn reveal(&mut self, view: View) {
         let has = |w: &Workspace| w.root.areas().iter().any(|area| area.1 == view);
         if !has(self.workspace()) {
-            if let Some(index) = self.workspaces.iter().position(has) {
+            if let Some(index) = self.shown().into_iter().find(|index| has(&self.workspaces[*index])) {
                 self.active = index;
             } else {
                 // The biggest area has the most room to give.
@@ -622,7 +692,23 @@ impl Layout {
 }
 
 fn workspace(name: &str, root: Node) -> Workspace {
-    Workspace { name: name.into(), root, maximized: None }
+    Workspace { name: name.into(), purpose: None, root, maximized: None }
+}
+
+/// Those that a project with a program gets.
+fn programs_workspaces() -> [Workspace; 2] {
+    use Axis::{Columns, Rows};
+    use View::*;
+    let area = Node::area;
+    let split = Node::split;
+    let code = split(Rows, 0.78, area(Editor), area(Problems));
+    let circuit = split(Rows, 0.5, area(Schematic), area(Live));
+    let firmware = split(Columns, 0.14, area(Files), split(Columns, 0.56, code, circuit));
+    let live = split(Columns, 0.46, split(Rows, 0.55, area(Schematic), area(View3d)), area(Live));
+    [
+        Workspace { purpose: Some(Purpose::Firmware), ..workspace("Firmware", firmware) },
+        Workspace { purpose: Some(Purpose::Live), ..workspace("Live", live) },
+    ]
 }
 
 #[cfg(test)]

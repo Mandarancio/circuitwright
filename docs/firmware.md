@@ -99,7 +99,7 @@ A new project can begin with both, too. On the command line this is [`program`](
 
 ## Live
 
-**Live** beside Run, or `Shift+F5`, starts it and opens the Live view:
+**Live** beside Run, or `Shift+F5`, starts it and goes to the workspace **Live**:
 
 - Lights glow in the schematic and on the board of the 3D view, in the colour that their value names: `D1 = led "green"`. A press on a
   button there, or on its name in the view, closes it for as long as you hold the mouse; a switch stays, and so does a button
