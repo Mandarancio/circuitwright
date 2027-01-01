@@ -50,6 +50,7 @@ pub const PICO_SDK: &str = "pico-sdk";
 pub const AVR: &str = "avr";
 pub const SIMAVR: &str = "simavr";
 pub const RENODE: &str = "renode";
+pub const ESP_EMU: &str = "esp-emu";
 pub const OLLAMA: &str = "ollama";
 pub const CARGO: &str = "cargo";
 pub const CLANGD: &str = "clangd";
@@ -57,7 +58,7 @@ pub const RUST_ANALYZER: &str = "rust-analyzer";
 pub const VERIBLE: &str = "verible";
 pub const VHDL_LS: &str = "vhdl-ls";
 
-pub const TOOLS: [Tool; 24] = [
+pub const TOOLS: [Tool; 25] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -173,6 +174,12 @@ pub const TOOLS: [Tool; 24] = [
         ..program(RENODE, "Renode", "Runs the programs of STM32 chips", "renode")
     },
     Tool {
+        least: Some((1, 7)),
+        site: "https://github.com/espressif/esp-emulator/releases/latest",
+        packages: &[],
+        ..program(ESP_EMU, "esp-emu", "Runs the programs of ESP32 chips", "esp-emu")
+    },
+    Tool {
         site: "https://ollama.com/download",
         packages: &[("pacman", "ollama"), ("dnf", "ollama"), ("brew", "ollama"), ("winget", "Ollama.Ollama")],
         ..program(OLLAMA, "Ollama", "Runs language models on this computer, for the assistant", "ollama")
@@ -216,7 +223,7 @@ pub struct Goal {
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 12] = [
+pub const GOALS: [Goal; 13] = [
     Goal {
         id: "simulation",
         name: "Simulation",
@@ -256,6 +263,14 @@ pub const GOALS: [Goal; 12] = [
         tools: &[CMAKE, ARM, RENODE],
         either: &[],
         then: "The Live view and the tests run the program that a firmware line names.",
+    },
+    Goal {
+        id: "esp32",
+        name: "ESP32 firmware",
+        about: "Programs for Espressif's ESP32-C3",
+        tools: &[ESP_EMU],
+        either: &[],
+        then: "The Live view and the tests run the program that a firmware line names: the merged image that Arduino and ESP-IDF make.",
     },
     Goal {
         id: "rust",
@@ -370,6 +385,7 @@ fn all_on_path(name: &str) -> impl Iterator<Item = PathBuf> {
     folders.extend(home().map(|home| home.join(".local/bin")));
     // As its guide unpacks it.
     folders.extend(home().map(|home| home.join("renode")).filter(|_| name == "renode"));
+    folders.extend(home().map(|home| home.join("esp-emu")).filter(|_| name == "esp-emu"));
     if name == "yosys" || name.starts_with("nextpnr-") {
         folders.push("/opt/oss-cad-suite/bin".into());
         folders.extend(home().map(|home| home.join("oss-cad-suite/bin")));

@@ -1,4 +1,4 @@
-//! Reads a finished firmware: ELF, Intel HEX or UF2.
+//! Reads a finished firmware: ELF, Intel HEX, UF2 or the image of a flash.
 
 use std::path::Path;
 
@@ -11,6 +11,8 @@ pub enum Family {
     Avr,
     /// ST's chips with an Arm core, of which `stm32.rs` knows the single ones.
     Stm32,
+    /// Espressif's, of which `esp.rs` knows the single ones.
+    Esp,
 }
 
 impl Family {
@@ -20,6 +22,7 @@ impl Family {
             Family::Rp2350 => "RP2350",
             Family::Avr => "AVR",
             Family::Stm32 => "STM32",
+            Family::Esp => "ESP32",
         }
     }
 }
@@ -44,6 +47,8 @@ const STM32_FLASH: std::ops::Range<u32> = 0x0800_0000..0x0820_0000;
 const ARM: u16 = 40;
 const AVR: u16 = 83;
 const RISC_V: u16 = 243;
+const XTENSA: u16 = 94;
+const MERGED: &str = "of an ESP32's program take the merged image, `….merged.bin`, for the ELF file has no bootloader";
 /// Begins the block that tells the RP2350's boot ROM about a program.
 const BLOCK: [u8; 4] = [0xd3, 0xde, 0xff, 0xff];
 
@@ -73,8 +78,10 @@ impl Image {
             uf2(data)?
         } else if data.first() == Some(&b':') {
             hex(data)?
+        } else if [0, 0x1000, 0x2000].iter().any(|at| data.get(*at) == Some(&ESP)) {
+            return esp(data);
         } else {
-            return Err("this is no ELF, HEX or UF2 file".into());
+            return Err("this is no ELF, HEX or UF2 file, nor the merged image of an ESP32".into());
         };
         let start = parts.iter().map(|part| part.0).min();
         let start = start.ok_or("nothing in it goes into the flash; a program that runs from RAM does not work here")?;
@@ -85,6 +92,27 @@ impl Image {
         let family = told.unwrap_or(if parts.iter().any(found) { Family::Rp2350 } else { Family::Rp2040 });
         Ok(Image { parts, family, device })
     }
+}
+
+/// Begins each program of an ESP32, the bootloader first.
+const ESP: u8 = 0xe9;
+
+/// What `esptool merge-bin` makes, and Arduino as `….merged.bin`: all that is in
+/// the flash, from its start.
+fn esp(data: &[u8]) -> Result<Image, String> {
+    let at = [0, 0x1000, 0x2000].into_iter().find(|at| data.get(*at) == Some(&ESP)).unwrap_or(0);
+    // The table of partitions, which a program alone does not have.
+    if data.get(0x8000..0x8002) != Some(&[0xaa, 0x50]) {
+        return Err("this is a part of an ESP32's program: take the merged image, which has the bootloader and the partitions too".into());
+    }
+    let number = half(data, at + 12).unwrap_or(0);
+    let device = crate::esp::device_of(number).ok_or_else(|| {
+        let known = [(0, "ESP32"), (2, "ESP32-S2"), (9, "ESP32-S3"), (12, "ESP32-C2"), (13, "ESP32-C6"), (16, "ESP32-H2"), (18, "ESP32-P4"), (23, "ESP32-C5")];
+        let name = known.iter().find(|(id, _)| *id == number).map_or("another chip of Espressif's", |known| known.1);
+        format!("this program is for an {name}; only those of the {} run here", crate::esp::Chip::all().collect::<Vec<_>>().join(", "))
+    })?;
+    let end = data.iter().rposition(|byte| *byte != 0xff).map_or(0, |last| last + 1);
+    Ok(Image { parts: vec![(0, data[..end].to_vec())], family: Family::Esp, device: Some(device.into()) })
 }
 
 /// The chip that avr-gcc has built for, which it notes in a section of its own:
@@ -117,6 +145,9 @@ fn elf(data: &[u8]) -> Result<Parts, String> {
             if begins(&STM32_FLASH) { (STM32_FLASH, Some(Family::Stm32)) } else { (FLASH, None) }
         }
         AVR => (AVR_FLASH, Some(Family::Avr)),
+        XTENSA => return Err(MERGED.into()),
+        // The program of an ESP32-C3 and its like runs out of its flash there.
+        RISC_V if data.len() > 52 && word(data, 24).is_some_and(|start| (0x4000_0000..0x6000_0000).contains(&start)) => return Err(MERGED.into()),
         RISC_V => return Err("this program is for the chip's RISC-V cores; only the Arm ones are simulated".into()),
         _ => return Err("this ELF file is for neither an Arm chip nor an AVR".into()),
     };

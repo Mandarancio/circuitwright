@@ -145,10 +145,18 @@ What the trial showed, to be kept in mind:
 - By default the firmware reaches the user's network. Give it `restrict=yes`, and for names an address that leads nowhere, for that alone is let through.
 - It can outlive who started it: end it ourselves. Keep `ESP_EMU_DISABLE_AUTOUPDATES=1`.
 - I2C, SPI and UART come as bytes, as from simavr; the levels are made here. While a device has not answered, its time stands still.
+- `--console usb-jtag` leaves UART0 to us, with the time of each byte. All of it goes over one connection, and a second registration replaces the first: that
+  is how claims follow the pins that the program chooses.
+- It answers on its port for GDB only when it is granted 1 µs or more, and not at all while a transfer waits. So the registers of SPI are those of the step before.
+- SPI goes to a claim whose pin the program drives low, and to none when two are. So we claim one pad of its flash alone, made a GPIO and driven low from outside,
+  and the real select is a level on the nets. That works for a select by the program and by the controller.
+- `EnDrive` low and high is the reset; the emulator's time then starts at 0 again.
 
-- [ ] The engine: clock, pins, pulls and the serial port, for the ESP32-C3
-- [ ] I2C, SPI and ADC on the nets
-- [ ] The fixed programs, built with ESP-IDF or Arduino; then the ESP32, S3 and C6, and the others that pass
+- [x] The engine: clock, pins, pulls and the serial port, for the ESP32-C3
+- [x] I2C, SPI and ADC on the nets
+- [ ] The second serial port, the console on USB, and being a device on I2C and SPI
+- [x] The fixed program, built with Arduino
+- [ ] The ESP32, S3 and C6, and the others that pass
 - [ ] The tool with its guide, a program to start from, building it, and the merged image that the emulator takes
 - [ ] GDB for the user
 

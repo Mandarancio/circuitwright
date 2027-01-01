@@ -827,6 +827,11 @@ impl Engine for Remote {
         self.probes.insert(gpio, probe);
     }
 
+    fn sets_up(&self) -> Time {
+        // An ESP32 reads its program out of the flash first.
+        if self.link.arch == Arch::RiscV { SECOND / 5 } else { SECOND / 50 }
+    }
+
     fn passed(&mut self) -> String {
         if self.now > self.swapped + PAUSE {
             self.talks[PARTS..].iter_mut().for_each(Talk::end);

@@ -107,6 +107,11 @@ pub trait Engine {
         false
     }
 
+    /// How long it may take until its program has set up its pins.
+    fn sets_up(&self) -> Time {
+        SECOND / 50
+    }
+
     /// The transfers on its buses since the last call, a line for each.
     fn passed(&mut self) -> String {
         String::new()
@@ -138,6 +143,7 @@ pub fn engine_for(image: &Image) -> Result<Box<dyn Engine>, String> {
         Family::Rp2350 => Box::new(crate::rp::Rp::rp2350(image)?),
         Family::Rp2040 => Box::new(crate::rp::Rp::rp2040(image)?),
         // `avr::Board` has which one it is, and its clock.
+        Family::Esp => return Err("this program is for an ESP32, and nothing says which".into()),
         Family::Stm32 => return Err("this program is for an STM32, and nothing says which".into()),
         Family::Avr => return Err("this program is for an AVR, and nothing says which".into()),
     })

@@ -229,6 +229,26 @@ three. This needs
 `temperature` and `power` of a part that firmware drives go by its mean power over the last `run`. Let that be several periods of
 a PWM.
 
+## On an ESP32
+
+The ESP32-C3 runs by [esp-emu](installation.md#the-other-programs), Espressif's own emulator, with the program as it goes on the board. Name the merged image, which has
+the bootloader and the partitions too:
+
+```ecl
+firmware U1 "build/blink.ino.merged.bin"
+```
+
+Arduino makes it with **Sketch > Export Compiled Binary**, or `arduino-cli compile --output-dir build`. ESP-IDF makes it with `idf.py merge-bin`, and for others there is
+`esptool merge-bin`. The ELF file is not enough.
+
+- The pins, their pulls and open drains, PWM, the first serial port, I2C, SPI with a select of the program or of the controller, and the converter are on the nets.
+- It begins some 45 ms after the start: the chip reads its program out of the flash first. What the boot ROM says is on the console, but for its first lines.
+- It hears a change at a pin up to 10 µs late.
+- When the program changes the speed or the mode of SPI less than 10 µs before a transfer, that one still goes as before.
+- A read of 31 bytes or more on I2C ends without the last byte being refused.
+- Wi-Fi and Bluetooth lead nowhere: a program on the circuit does not get at your network.
+- The second serial port, the USB port, a look into it with GDB and the other ESP32s are still to come.
+
 ## FPGAs
 
 For Lattice's iCE40 and ECP5, AMD's 7 series, Cologne Chip's GateMate and Gowin's FPGAs the Live view has **Add a design**. It adds a block [`fpga`](language.md#fpga) with a port for
@@ -289,7 +309,7 @@ A clock comes in best on a pin that is made for it, such as `IOT_46b_G0`. The ru
 
 ## What is not there yet
 
-- Other microcontrollers than the RP2040, the RP2350, [these AVRs](#on-an-avr-or-an-arduino) and [these STM32s](#on-an-stm32).
+- Other microcontrollers than the RP2040, the RP2350, [these AVRs](#on-an-avr-or-an-arduino), [these STM32s](#on-an-stm32) and the [ESP32-C3](#on-an-esp32).
 - Of USB there is only the serial port: a keyboard, a drive or a device of your own finds no computer that knows it.
 - The second core, PIO and DMA are those of the emulator, [picoem](https://github.com/Mandarancio/picoem), and not part of our tests. Its
   timing is good to some microseconds.

@@ -1,0 +1,87 @@
+// The fixed program of the ESP32s, by Arduino: each thing at the pins once, by
+// the letter that comes on the serial port. `esp.sh` builds it.
+#include <SPI.h>
+#include <Wire.h>
+
+#define LED 4
+#define KEY 5
+#define SENSE 3
+#define DATA 6
+#define CLOCK 7
+#define OUT 10
+#define BACK 1
+#define BEAT 0
+#define SELECT 8
+#define DIM 9
+
+static volatile int presses = 0;
+static void IRAM_ATTR pressed() { presses++; }
+
+void setup() {
+    Serial.begin(115200);
+    pinMode(LED, OUTPUT);
+    pinMode(KEY, INPUT_PULLUP);
+    attachInterrupt(KEY, pressed, FALLING);
+    Wire.begin(DATA, CLOCK, 100000);
+    SPI.begin(BEAT, BACK, OUT);
+    pinMode(SELECT, OUTPUT);
+    digitalWrite(SELECT, HIGH);
+    // A quarter of the time, by the timer alone.
+    ledcAttach(DIM, 1000, 8);
+    ledcWrite(DIM, 64);
+    Serial.println("ready");
+}
+
+static void thermometer() {
+    Wire.beginTransmission(0x48);
+    Wire.write(0x00);
+    int found = Wire.endTransmission(false);
+    int count = Wire.requestFrom(0x48, 2);
+    int first = Wire.read(), second = Wire.read();
+    Wire.beginTransmission(0x21);
+    int nobody = Wire.endTransmission();
+    Serial.printf("i2c %d %d %d, nobody %d\n", found, count, (first << 8 | second) / 128, nobody);
+}
+
+static uint8_t registers(uint8_t address, uint8_t value) {
+    SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+    digitalWrite(SELECT, LOW);
+    SPI.transfer(address);
+    uint8_t back = SPI.transfer(value);
+    digitalWrite(SELECT, HIGH);
+    SPI.endTransaction();
+    return back;
+}
+
+void loop() {
+    while (!Serial.available()) {
+        digitalWrite(LED, HIGH);
+        delayMicroseconds(200);
+        digitalWrite(LED, LOW);
+        delayMicroseconds(300);
+    }
+    switch (Serial.read()) {
+    case 'i': thermometer(); break;
+    case 's': {
+        int start = registers(0xA0, 0);
+        registers(0x10, 0x41);
+        Serial.printf("spi %02x %02x\n", start, registers(0xA1, 0));
+        break;
+    }
+    case 'h': {
+        // The controller selects by itself, and sends all at once.
+        SPI.end();
+        SPI.begin(BEAT, BACK, OUT, SELECT);
+        SPI.setHwCs(true);
+        SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+        uint8_t bytes[2] = {0xA0, 0};
+        SPI.transferBytes(bytes, bytes, 2);
+        SPI.endTransaction();
+        Serial.printf("selects %02x\n", bytes[1]);
+        break;
+    }
+    case 'a': Serial.printf("mv %d\n", (int)analogReadMilliVolts(SENSE)); break;
+    case 'k': Serial.printf("key %d pressed %d\n", digitalRead(KEY), presses); break;
+    case 'f': pinMode(LED, INPUT); delay(1); Serial.println("free"); delay(5); pinMode(LED, OUTPUT); break;
+    }
+}

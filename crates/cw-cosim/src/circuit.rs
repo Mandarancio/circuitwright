@@ -616,18 +616,20 @@ impl Circuit {
 pub enum Micro {
     Avr(crate::avr::Chip),
     Stm32(crate::stm32::Chip),
+    Esp(crate::esp::Chip),
 }
 
 impl Micro {
     /// The chip that a part is, by the name of its symbol or its value.
     pub fn of(name: &str) -> Option<Micro> {
-        crate::avr::Chip::of(name).map(Micro::Avr).or_else(|| crate::stm32::Chip::of(name).map(Micro::Stm32))
+        crate::avr::Chip::of(name).map(Micro::Avr).or_else(|| crate::stm32::Chip::of(name).map(Micro::Stm32)).or_else(|| crate::esp::Chip::of(name).map(Micro::Esp))
     }
 
     pub fn name(&self) -> &'static str {
         match self {
             Micro::Avr(chip) => chip.name,
             Micro::Stm32(chip) => chip.name(),
+            Micro::Esp(chip) => chip.name(),
         }
     }
 
@@ -636,13 +638,14 @@ impl Micro {
         match self {
             Micro::Avr(chip) => chip.pin(name),
             Micro::Stm32(chip) => chip.pin(name),
+            Micro::Esp(chip) => chip.pin(name),
         }
     }
 
     fn light(&self) -> Option<u8> {
         match self {
             Micro::Avr(chip) => chip.light(),
-            Micro::Stm32(_) => None,
+            Micro::Stm32(_) | Micro::Esp(_) => None,
         }
     }
 }
@@ -674,11 +677,12 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
         Some(_) if is_arduino => Some(5.0),
         Some(Micro::Stm32(_)) => supply(&|name| name.starts_with("VDD") && name != "VDDA"),
         Some(Micro::Avr(_)) => supply(&|name| name == "VCC"),
+        Some(Micro::Esp(_)) => supply(&|name| name.starts_with("VDD") || ["3V3", "VCC"].contains(&name)),
         None => supply(&is_io).or_else(|| supply(&is_any).filter(|_| site.is_model)),
     };
     let is_reference = |name: &str| ["ADC_VREF", "ADC_AVDD", "VREF", "VREF+", "VDDA", "AREF"].contains(&name);
     let full = supply(&is_reference);
-    let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM", "PROGRAM_B_0", "RECONFIG_N"].iter().any(|known| plain(name).split('/').any(|word| word == *known)));
+    let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM", "PROGRAM_B_0", "RECONFIG_N"].iter().chain(if matches!(site.chip, Some(Micro::Esp(_))) { &["EN", "CHIP_EN", "CHIP_PU"][..] } else { &[] }).any(|known| plain(name).split('/').any(|word| word == *known)));
     let mut found: Vec<ChipPin> = Vec::new();
     if let Some(ports) = &site.ports {
         let on = ports.iter().enumerate().filter_map(|(index, port)| Some((index, port, *pins.get(port.pin.as_str())?)));

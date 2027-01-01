@@ -26,7 +26,6 @@ const GLANCE: Time = 50_000_000;
 /// How long something must be wrong before it is told: that a line is turned
 /// round, or not set up yet, is no trouble. An RP2350 takes 12 ms to start.
 const FOR_A_WHILE: Time = 1_000_000;
-const SET_UP: Time = 20_000_000_000;
 /// The most that a pin of the chips gives, in amperes.
 const MOST: f64 = 0.03;
 /// Where an input is low and where it is high, by its supply.
@@ -48,6 +47,7 @@ pub enum Runs {
     /// An AVR, which runs its program apart from ours.
     Avr(Box<crate::avr::Board>),
     Stm32(Box<crate::stm32::Board>),
+    Esp(Box<crate::esp::Board>),
     Design(Design),
     /// Only its answers on a bus.
     Model(Box<Model>),
@@ -163,6 +163,7 @@ impl Cosim {
             let mut engine: Box<dyn Engine> = match &program.runs {
                 Runs::Firmware(image) => engine_for(image)?,
                 Runs::Stm32(board) => Box::new(crate::stm32::run(board, chip.full)?),
+                Runs::Esp(board) => Box::new(crate::esp::run(board)?),
                 Runs::Avr(board) => Box::new(crate::avr::run(board, chip.volts, chip.full)?),
                 Runs::Model(model) => Box::new(model.start()?),
                 Runs::Design(design) => {
@@ -540,8 +541,10 @@ impl Cosim {
 
     /// Tells what has been wrong for long enough. Each only once.
     fn report(&mut self, now: Time) {
+        // That of the slowest, for it may be the one to hold the net.
+        let set_up = self.chips.iter().map(|chip| chip.engine.sets_up()).max().unwrap_or(0);
         for suspect in self.suspects.iter_mut().filter(|suspect| !suspect.told) {
-            let wait = if suspect.kind == TroubleKind::Floating { SET_UP } else { FOR_A_WHILE };
+            let wait = if suspect.kind == TroubleKind::Floating { set_up } else { FOR_A_WHILE };
             if now.saturating_sub(suspect.since) < wait {
                 continue;
             }

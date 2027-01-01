@@ -153,6 +153,9 @@ pub fn add(lowered: &Lowered, chip: &Chip, root: &Path, have: Option<&Path>) -> 
         Takes::Micro(kind) => match (have, kind) {
             (Some(have), _) => existing(lowered, chip, kind, root, have)?,
             (None, Micro::Avr(kind)) => avr_firmware(lowered, chip, kind, folder("firmware"), root),
+            (None, Micro::Esp(kind)) => {
+                return Err(format!("no program to start from is there for an {} yet: name one that Arduino or ESP-IDF has made, its merged image", kind.name()));
+            }
             (None, Micro::Stm32(kind)) => crate::stm32::firmware(lowered, chip, kind, folder("firmware"), root),
         },
         Takes::Gateware { family, format: None } => {
@@ -221,7 +224,7 @@ fn firmware(
 /// is new, unless the board says otherwise; and then the code does.
 fn stated(lowered: &Lowered, chip: &Chip, kind: Micro) -> &'static str {
     let is_known = crate::firmware::clock(lowered, &lowered.netlist, &chip.reference, kind).is_some();
-    if is_known || matches!(kind, Micro::Stm32(_)) { "" } else { " clock 1MHz" }
+    if is_known || matches!(kind, Micro::Stm32(_) | Micro::Esp(_)) { "" } else { " clock 1MHz" }
 }
 
 /// A program that is there already, for an AVR or an STM32.

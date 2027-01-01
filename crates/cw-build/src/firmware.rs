@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use cw_cosim::design::Port;
-use cw_cosim::{Micro, avr, stm32};
+use cw_cosim::{Micro, avr, esp, stm32};
 use cw_cosim::{Circuit, Cosim, Design, Family, Image, Marked, Model, Program, Runs, SECOND, Site, TroubleKind, seconds, time};
 use cw_lang::Diagnostic;
 use cw_lang::ast::{ActionKind, Pull, Step};
@@ -70,6 +70,8 @@ pub(crate) fn clock(lowered: &Lowered, netlist: &Netlist, reference: &str, chip:
     let is_input = |name: &str| match chip {
         Micro::Avr(_) => name.to_uppercase().split('/').any(|word| word == "XTAL1"),
         Micro::Stm32(chip) => chip.pin(name).is_some_and(|(pin, _)| pin == chip.crystal()),
+        // All have one of 40 MHz.
+        Micro::Esp(_) => false,
     };
     let input = drawn.pins.iter().find(|pin| is_input(&pin.name))?;
     let net = netlist.nets.iter().find(|net| net.pins.iter().any(|pin| pin.symbol == symbol.uuid && pin.number == input.number))?;
@@ -93,7 +95,7 @@ fn clocks(lowered: &Lowered) -> Vec<Diagnostic> {
         let text = match micro(&lowered.netlist, reference) {
             // Without a crystal it has one of its own, and the program can
             // tell which it takes.
-            Some(Micro::Stm32(_)) => return None,
+            Some(Micro::Stm32(_) | Micro::Esp(_)) => return None,
             Some(chip) if clock(lowered, &lowered.netlist, reference, chip).is_none() => format!(
                 "nothing says how fast `{reference}` runs: as it is new, at 1 MHz. With other fuses say so, as `clock 8MHz` after the file, or put a crystal on its XTAL1"
             ),
@@ -166,6 +168,7 @@ pub(crate) fn fits(image: &Image, chip: Micro) -> bool {
     match chip {
         Micro::Avr(chip) => image.family == Family::Avr && image.device.as_ref().is_none_or(|device| chip.runs(device)),
         Micro::Stm32(_) => image.family == Family::Stm32,
+        Micro::Esp(chip) => image.family == Family::Esp && image.device.as_deref() == Some(chip.device()),
     }
 }
 
@@ -182,6 +185,7 @@ fn micro_program(
     let Some(chip) = known.or_else(|| Micro::of(of)) else {
         let (all, kind) = match image.family {
             Family::Stm32 => (stm32::Chip::all().collect::<Vec<_>>(), "STM32 chips"),
+            Family::Esp => (esp::Chip::all().collect(), "ESP32 chips"),
             _ => (avr::Chip::all().collect(), "AVRs"),
         };
         return Err(format!("{file} is for an {of}, and `{reference}` is none of the {kind} that run here: {}", all.join(", ")));
@@ -192,6 +196,7 @@ fn micro_program(
     let hertz = clock(lowered, netlist, reference, chip);
     let runs = match chip {
         Micro::Avr(chip) => Runs::Avr(Box::new(avr::Board::new(chip, image, hertz.unwrap_or(avr::AS_NEW), &cache()?)?)),
+        Micro::Esp(chip) => Runs::Esp(Box::new(esp::Board::new(chip, image, &cache()?)?)),
         Micro::Stm32(chip) => Runs::Stm32(Box::new(stm32::Board::new(chip, image, hertz, &cache()?)?)),
     };
     Ok(Program { reference: reference.clone(), runs })
@@ -202,7 +207,7 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
     let program = |program: &cw_doc::Firmware| {
         let image = Image::read(&program.file)?;
         let known = micro(netlist, &program.reference);
-        if matches!(image.family, Family::Avr | Family::Stm32) || known.is_some() {
+        if matches!(image.family, Family::Avr | Family::Stm32 | Family::Esp) || known.is_some() {
             return micro_program(lowered, netlist, program, &image, known);
         }
         // A symbol of one's own may say nothing of the chip.
@@ -221,6 +226,7 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
         let chip = match &program.runs {
             Runs::Avr(board) => Some(Micro::Avr(board.chip)),
             Runs::Stm32(board) => Some(Micro::Stm32(board.chip)),
+            Runs::Esp(board) => Some(Micro::Esp(board.chip)),
             _ => None,
         };
         Site { chip, ..program.reference.as_str().into() }

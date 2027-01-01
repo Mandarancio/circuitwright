@@ -8,6 +8,8 @@ pub enum Arch {
     CortexM { floats: bool },
     /// R0 to R31 and SREG, of a byte each, SP of 2 and PC of 4.
     Avr,
+    /// X0 to X31 and PC, of 4 bytes each.
+    RiscV,
 }
 
 impl Arch {
@@ -17,12 +19,17 @@ impl Arch {
             Arch::CortexM { floats: false } => vec![4; 19],
             Arch::CortexM { floats: true } => [vec![4; 19], vec![8; 16], vec![4]].concat(),
             Arch::Avr => [vec![1; 33], vec![2, 4]].concat(),
+            Arch::RiscV => vec![4; 33],
         }
     }
 
     /// Where the program counter is among them.
     pub fn counter(self) -> usize {
-        if self == Arch::Avr { 34 } else { 15 }
+        match self {
+            Arch::CortexM { .. } => 15,
+            Arch::Avr => 34,
+            Arch::RiscV => 32,
+        }
     }
 }
 

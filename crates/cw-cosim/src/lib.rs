@@ -12,6 +12,7 @@ mod cosim;
 pub mod debug;
 pub mod design;
 mod engine;
+pub mod esp;
 pub mod gdb;
 mod image;
 pub mod model;
