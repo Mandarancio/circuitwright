@@ -18,10 +18,10 @@ Name the file that your own tools build, an ELF, HEX or UF2:
 firmware U1 "firmware/lamp.elf"
 ```
 
-### On an ATmega or an Arduino
+### On an AVR or an Arduino
 
 The programs of these AVRs run too, on the chip alone or on an Arduino Uno or classic Nano: ATmega8, 16, 32, 48, 88, 128, 164, 168,
-324, 328, 644, 1280, 1284, 2560 and 32U4, each with the letters P and A as well. An ELF or HEX file from avr-gcc or from
+324, 328, 328PB, 644, 1280, 1284, 2560 and 32U4, and ATtiny24, 25, 44, 45, 84, 85, 2313 and 4313, each with the letters P, A and V as well. An ELF or HEX file from avr-gcc or from
 **Sketch > Export Compiled Binary** of the Arduino IDE will do.
 
 ```ecl
@@ -39,8 +39,10 @@ calls it once, at the first run.
 - The ADC reads the nets against `AVCC`, `AREF` or the chip's own reference, as the program chooses. It samples when the program starts it,
   not at the event of a timer.
 - The timers, their PWM outputs, pin interrupts, sleep and the watchdog are those of simavr.
-- The USB of an ATmega32U4 is not there: its console is the serial port. An ATtiny, an ATmega328PB and the newer AVRs, such as the
-  ATmega4809, do not run.
+- The USB of an ATmega32U4 is not there: its console is the serial port. The newer AVRs, such as the
+  ATmega4809 and the ATtiny1614, do not run.
+- An ATtiny has the USI in place of I2C and SPI. The program can lead either bus with it, as Arduino's libraries for these chips do. Only the
+  ATtiny2313 and 4313 have a serial port: with the others nothing comes to the console, so check their nets.
 
 ### On an STM32
 
@@ -265,7 +267,7 @@ A clock comes in best on a pin that is made for it, such as `IOT_46b_G0`. The ru
 
 ## What is not there yet
 
-- Other microcontrollers than the RP2040, the RP2350, [these AVRs](#on-an-atmega-or-an-arduino) and [these STM32s](#on-an-stm32).
+- Other microcontrollers than the RP2040, the RP2350, [these AVRs](#on-an-avr-or-an-arduino) and [these STM32s](#on-an-stm32).
 - Of USB there is only the serial port: a keyboard, a drive or a device of your own finds no computer that knows it.
 - The second core, PIO and DMA are those of the emulator, [picoem](https://github.com/Mandarancio/picoem), and not part of our tests. Its
   timing is good to some microseconds.

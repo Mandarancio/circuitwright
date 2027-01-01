@@ -4,9 +4,38 @@
    It is built for each chip, with a clock of 8 MHz. */
 #include <avr/interrupt.h>
 #include <avr/io.h>
+#if defined(__AVR_ATmega328PB__) && defined(SECOND)
+/* The other of each of its buses. */
+#define TWCR TWCR1
+#define TWSR TWSR1
+#define TWBR TWBR1
+#define TWDR TWDR1
+#define SPCR SPCR1
+#define SPSR SPSR1
+#define SPDR SPDR1
+#define STATUS UCSR1A
+#define CONTROL UCSR1B
+#define RATE UBRR1L
+#define DATA UDR1
+#define HEARD USART1_RX_vect
+#elif defined(__AVR_ATmega328PB__)
+#define TWCR TWCR0
+#define TWSR TWSR0
+#define TWBR TWBR0
+#define TWDR TWDR0
+#define TWAR TWAR0
+#define SPCR SPCR0
+#define SPSR SPSR0
+#define SPDR SPDR0
+#undef TWI_vect
+#define TWI_vect TWI0_vect
+#undef SPI_STC_vect
+#define SPI_STC_vect SPI0_STC_vect
+#endif
 
 /* The older ones and those with several ports call things differently. */
-#if defined(UCSR0A)
+#if defined(STATUS)
+#elif defined(UCSR0A)
 #define STATUS UCSR0A
 #define CONTROL UCSR0B
 #define RATE UBRR0L
@@ -22,7 +51,8 @@
 #define RATE UBRRL
 #define DATA UDR
 #endif
-#if defined(USART_RX_vect)
+#if defined(HEARD)
+#elif defined(USART_RX_vect)
 #define HEARD USART_RX_vect
 #elif defined(USART0_RX_vect)
 #define HEARD USART0_RX_vect
@@ -35,7 +65,17 @@
 #define TIMSK1 TIMSK
 #endif
 /* SS, MOSI and SCK. */
-#if defined(__AVR_ATmega8__) || defined(__AVR_ATmega48P__) || defined(__AVR_ATmega88P__) || defined(__AVR_ATmega168P__) || defined(__AVR_ATmega328P__)
+#ifdef SECOND
+enum { SELECT = 2, OUT = 3, CHANNEL = 2 };
+#define BUS PORTE
+#define BUS_DDR DDRE
+#else
+enum { CHANNEL = 0 };
+#define BUS PORTB
+#define BUS_DDR DDRB
+#endif
+#if defined(SECOND)
+#elif defined(__AVR_ATmega8__) || defined(__AVR_ATmega48P__) || defined(__AVR_ATmega88P__) || defined(__AVR_ATmega168P__) || defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328PB__)
 enum { SELECT = 2, OUT = 3, CLOCK = 5 };
 #elif defined(PORTF)
 enum { SELECT = 0, OUT = 2, CLOCK = 1 };
@@ -106,19 +146,19 @@ static uint8_t swap(uint8_t byte) {
 
 static void registers(void) {
     SPCR = 1 << SPE | 1 << MSTR | 1 << SPR0;
-    PORTB &= ~(1 << SELECT);
+    BUS &= ~(1 << SELECT);
     swap(0x10);
     swap(0x5a);
-    PORTB |= 1 << SELECT;
-    PORTB &= ~(1 << SELECT);
+    BUS |= 1 << SELECT;
+    BUS &= ~(1 << SELECT);
     swap(0xa0);
     hex(swap(0));
     hex(swap(0));
-    PORTB |= 1 << SELECT;
+    BUS |= 1 << SELECT;
 }
 
 static void volts(void) {
-    ADMUX = 1 << REFS0;
+    ADMUX = 1 << REFS0 | CHANNEL;
     ADCSRA = 1 << ADEN | 1 << ADSC | 6;
     while (ADCSRA & 1 << ADSC) {}
     uint16_t seen = ADC;
@@ -128,8 +168,13 @@ static void volts(void) {
 
 int main(void) {
     DDRD = 1 << BLINK | 1 << LIGHT;
-    PORTB |= 1 << SELECT;
-    DDRB |= 1 << SELECT | 1 << OUT | 1 << CLOCK;
+    BUS |= 1 << SELECT;
+    BUS_DDR |= 1 << SELECT | 1 << OUT;
+#ifdef SECOND
+    DDRC |= 1 << 1;
+#else
+    DDRB |= 1 << CLOCK;
+#endif
     PORTD = 1 << KEY;
     /* Every 10 ms: a clock of 1 MHz up to 9999. */
     OCR1A = 9999;

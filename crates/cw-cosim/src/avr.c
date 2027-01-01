@@ -19,6 +19,7 @@
 #include "avr_spi.h"
 #include "avr_twi.h"
 #include "avr_uart.h"
+#include "avr_usi.h"
 #include "avr_watchdog.h"
 
 #define UARTS 4
@@ -71,6 +72,9 @@ static Word words[64];
 static int count;
 static char trouble[200];
 
+static void usi_look(void);
+static void usi_pins(Bits* is_driven, Bits* is_high, Bits* is_up);
+
 static uint64_t now(void) { return base + (uint64_t)((Bits)avr->cycle * SECOND / hertz); }
 
 // The instruction that is being done is the last one for now.
@@ -86,6 +90,7 @@ static void tell(char what, int unit, int value, uint32_t more) {
 
 static void look(void) {
     Bits is_driven = 0, is_high = 0, is_up = 0;
+    usi_look();
     for (int n = 0; n < PORTS; n++) {
         const avr_ioport_t* port = ports[n];
         if (!port) continue;
@@ -94,6 +99,7 @@ static void look(void) {
         is_high |= (Bits)(out & level) << (8 * n);
         if (!port->pud.reg || !avr_regbit_get(avr, port->pud)) is_up |= (Bits)(uint8_t)(~out & level) << (8 * n);
     }
+    usi_pins(&is_driven, &is_high, &is_up);
     if (is_driven != driven || is_high != high || is_up != up) stop = 1;
     driven = is_driven, high = is_high, up = is_up;
     dirty = 0;
@@ -342,6 +348,145 @@ static void twi_serve(int n, char what, int value) {
     avr_raise_interrupt(avr, &p->twi);
 }
 
+// The USI of the small ones, which is half of a bus: it shifts, counts and
+// toggles the clock, and the program does the rest. simavr's own does not know
+// of open drains nor of the register that the clock toggles in, so this is
+// ours, by the levels at the pins.
+static avr_usi_t *usi, of_usi;
+// The levels from outside, those at its two inputs when last looked at, and
+// what its output is held at.
+static Bits outside;
+static uint8_t usi_clock = 1, usi_data = 1, usi_out;
+
+static int usi_get(avr_regbit_t bit) { return avr_regbit_get(avr, bit); }
+
+static int usi_pin(avr_regbit_t pin) {
+    for (int n = 0; n < PORTS; n++) if (ports[n] && ports[n]->r_port == pin.reg) return 8 * n + pin.bit;
+    return 0;
+}
+
+static int usi_is_out(avr_regbit_t pin) { return avr->data[ports[usi_pin(pin) / 8]->r_ddr] >> pin.bit & 1; }
+
+// Whether it keeps the clock low: after a start, or also once it is full.
+static int usi_holds(void) {
+    const int mode = usi_get(of_usi.usiwm);
+    return mode > 1 && !usi_clock && (usi_get(of_usi.usi_start.raised) || (mode == 3 && usi_get(of_usi.usi_ovf.raised)));
+}
+
+static int usi_level(avr_regbit_t pin, int is_clock) {
+    const int there = (int)(outside >> usi_pin(pin) & 1);
+    if (!usi_is_out(pin)) return there;
+    const int own = avr->data[pin.reg] >> pin.bit & 1;
+    if (usi_get(of_usi.usiwm) < 2) return own;
+    return own && (is_clock || usi_out) && there;
+}
+
+static void usi_count(void) {
+    uint8_t* at = &avr->data[of_usi.r_usisr];
+    const int next = (*at & 15) + 1;
+    *at = (uint8_t)((*at & 0xf0) | (next & 15));
+    if (next < 16) return;
+    if (of_usi.r_usibr) avr->data[of_usi.r_usibr] = avr->data[of_usi.r_usidr];
+    avr_raise_interrupt(avr, &usi->usi_ovf);
+}
+
+static void usi_shift(void) { avr->data[of_usi.r_usidr] = (uint8_t)(avr->data[of_usi.r_usidr] << 1 | usi_data); }
+
+// The output follows the register but while the clock is at its active level.
+static void usi_follow(void) {
+    const int source = usi_get(of_usi.usics);
+    if (source < 2 || usi_clock == (source == 3)) usi_out = avr->data[of_usi.r_usidr] >> 7;
+}
+
+static void usi_look(void) {
+    if (!usi) return;
+    const int source = usi_get(of_usi.usics), mode = usi_get(of_usi.usiwm);
+    const int clock = usi_level(of_usi.pin_usck, 1);
+    if (clock != usi_clock) {
+        usi_clock = (uint8_t)clock;
+        if (source > 1) {
+            if (clock == (source == 2)) usi_shift();
+            if (!usi_get(of_usi.usiclk)) usi_count();
+        }
+        usi_follow();
+    }
+    const int data = usi_level(of_usi.pin_di, 0);
+    if (data != usi_data) {
+        usi_data = (uint8_t)data;
+        if (mode > 1 && usi_clock) {
+            if (data) avr->data[of_usi.r_usisr] |= (uint8_t)(1 << of_usi.usipf.bit);
+            else avr_raise_interrupt(avr, &usi->usi_start);
+        }
+    }
+}
+
+// What of it is at the pins.
+static void usi_pins(Bits* is_driven, Bits* is_high, Bits* is_up) {
+    const int mode = usi ? usi_get(of_usi.usiwm) : 0;
+    if (mode == 1) {
+        const Bits out = (Bits)1 << usi_pin(of_usi.pin_do) & *is_driven;
+        *is_high = usi_out ? *is_high | out : *is_high & ~out;
+    }
+    if (mode < 2) return;
+    const Bits data = (Bits)1 << usi_pin(of_usi.pin_di) & *is_driven, clock = (Bits)1 << usi_pin(of_usi.pin_usck) & *is_driven;
+    // It only ever pulls them low.
+    if (usi_out) *is_driven &= ~(data & *is_high);
+    if (!usi_holds()) *is_driven &= ~(clock & *is_high);
+    *is_high &= ~(data | clock);
+}
+
+static void usi_data_write(avr_t* of, avr_io_addr_t addr, uint8_t v, void* param) {
+    avr->data[addr] = v;
+    usi_follow();
+    on_port(0, 0, 0);
+}
+
+static void usi_status_write(avr_t* of, avr_io_addr_t addr, uint8_t v, void* param) {
+    const avr_regbit_t start = of_usi.usi_start.raised, full = of_usi.usi_ovf.raised;
+    if (v >> start.bit & 1) avr_clear_interrupt(avr, &usi->usi_start);
+    if (v >> full.bit & 1) avr_clear_interrupt(avr, &usi->usi_ovf);
+    // Its flags go off where a one is written.
+    const uint8_t flags = (uint8_t)(1 << start.bit | 1 << full.bit | 1 << of_usi.usipf.bit);
+    avr->data[addr] = (uint8_t)((avr->data[addr] & flags & ~v) | (v & 15));
+    on_port(0, 0, 0);
+}
+
+static void usi_control_write(avr_t* of, avr_io_addr_t addr, uint8_t v, void* param) {
+    const int is_strobe = v >> of_usi.usiclk.bit & 1, toggles = v >> of_usi.usitc.bit & 1;
+    avr->data[addr] = (uint8_t)(v & ~(1 << of_usi.usitc.bit));
+    const int source = usi_get(of_usi.usics);
+    usi_follow();
+    if (toggles) {
+        avr->data[of_usi.pin_usck.reg] ^= (uint8_t)(1 << of_usi.pin_usck.bit);
+        // Here the strobe chooses what is counted.
+        if (source > 1 && is_strobe) usi_count();
+    }
+    if (is_strobe && !source) {
+        usi_shift();
+        usi_count();
+        usi_follow();
+    }
+    usi_look();
+    on_port(0, 0, 0);
+}
+
+static uint8_t usi_control_read(avr_t* of, avr_io_addr_t addr, void* param) {
+    return (uint8_t)(avr->data[addr] & ~(1 << of_usi.usiclk.bit));
+}
+
+static uint8_t usi_status_read(avr_t* of, avr_io_addr_t addr, void* param) {
+    const int differs = usi_get(of_usi.usiwm) > 1 && usi_is_out(of_usi.pin_di) && usi_out != usi_data;
+    return (uint8_t)(avr->data[addr] | differs << of_usi.usidc.bit);
+}
+
+static void usi_timer(struct avr_irq_t* irq, uint32_t value, void* param) {
+    if (usi_get(of_usi.usics) != 1) return;
+    usi_shift();
+    usi_count();
+    usi_follow();
+    on_port(0, 0, 0);
+}
+
 // The analog converter. simavr asks when it takes the sample, and tells the
 // result some cycles later: until then the volts come from the board.
 
@@ -381,6 +526,7 @@ static void on_reset(avr_t* of) {
     avr->cycle = 0;
     if (core_reset) core_reset(of);
     frame = 0x86, upper = 0;
+    usi_clock = usi_data = 1, usi_out = 0;
     memset(spi_busy, 0, sizeof spi_busy);
     for (int n = 0; n < PARTS; n++) {
         twis[n].busy = twis[n].holds = twis[n].serves = twis[n].waits = twis[n].later = 0;
@@ -435,6 +581,17 @@ static void wire(void) {
             avr->io[AVR_DATA_TO_IO(p->r_twcr)].w.param = (void*)(intptr_t)n;
             avr->io[AVR_DATA_TO_IO(p->r_twsr)].w.c = twi_prescale;
             avr->io[AVR_DATA_TO_IO(p->r_twsr)].w.param = (void*)(intptr_t)n;
+        } else if (!strcmp(io->kind, "usi")) {
+            usi = (avr_usi_t*)io;
+            of_usi = *usi;
+            // So that its own does nothing.
+            usi->usiwm.mask = usi->usics.mask = 0;
+            avr->io[AVR_DATA_TO_IO(usi->r_usidr)].w.c = usi_data_write;
+            avr->io[AVR_DATA_TO_IO(usi->r_usisr)].w.c = usi_status_write;
+            avr->io[AVR_DATA_TO_IO(usi->r_usisr)].r.c = usi_status_read;
+            avr->io[AVR_DATA_TO_IO(usi->r_usicr)].w.c = usi_control_write;
+            avr->io[AVR_DATA_TO_IO(usi->r_usicr)].r.c = usi_control_read;
+            avr_irq_register_notify(io->irq + USI_IRQ_TIM0_COMP, usi_timer, 0);
         } else if (!strcmp(io->kind, "watchdog")) {
             // Where it has no interrupt of its own, the second reset trips
             // over these.
@@ -448,6 +605,7 @@ static void wire(void) {
 }
 
 static void set(Bits level) {
+    outside = level;
     for (int n = 0; n < PORTS; n++) {
         avr_ioport_t* port = ports[n];
         if (!port) continue;
@@ -612,6 +770,7 @@ int main(int arguments, char** argument) {
             stop = count = 0;
         }
         set(order.level);
+        if (usi) look();
         for (int n = 0; n < order.count; n++) {
             const Word* word = &heard[n];
             switch (word->what) {

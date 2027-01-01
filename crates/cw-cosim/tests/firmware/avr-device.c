@@ -4,6 +4,20 @@
    which then gets its own word again. */
 #include <avr/interrupt.h>
 #include <avr/io.h>
+#ifdef __AVR_ATmega328PB__
+#define TWCR TWCR0
+#define TWSR TWSR0
+#define TWBR TWBR0
+#define TWDR TWDR0
+#define TWAR TWAR0
+#define SPCR SPCR0
+#define SPSR SPSR0
+#define SPDR SPDR0
+#undef TWI_vect
+#define TWI_vect TWI0_vect
+#undef SPI_STC_vect
+#define SPI_STC_vect SPI0_STC_vect
+#endif
 
 #if defined(UCSR0A)
 #define STATUS UCSR0A
@@ -22,7 +36,7 @@
 #define DATA UDR
 #endif
 /* MISO. */
-#if defined(__AVR_ATmega8__) || defined(__AVR_ATmega48P__) || defined(__AVR_ATmega88P__) || defined(__AVR_ATmega168P__) || defined(__AVR_ATmega328P__)
+#if defined(__AVR_ATmega8__) || defined(__AVR_ATmega48P__) || defined(__AVR_ATmega88P__) || defined(__AVR_ATmega168P__) || defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328PB__)
 enum { OUT = 4 };
 #elif defined(PORTF)
 enum { OUT = 3 };

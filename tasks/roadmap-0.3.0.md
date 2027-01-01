@@ -123,8 +123,9 @@ Each family is offered only when it passes the same fixed programs as the others
 
 ## R30: more AVRs
 
-- [ ] ATmega328PB
-- [ ] ATtiny25/45/85, 24/44/84 and 2313/4313, with the USI for I2C and SPI; those without a serial port tell nothing on a console
+- [x] ATmega328PB, with the second one of each of its buses
+- [x] ATtiny25/45/85, 24/44/84 and 2313/4313, which lead I2C and SPI by their USI; that is ours, for simavr's does not know of open drains
+- [ ] Later: an ATtiny as the device on a bus
 
 ## R31: ESP32
 

@@ -238,7 +238,7 @@ fn existing(lowered: &Lowered, chip: &Chip, kind: Micro, root: &Path, have: &Pat
 /// The same for an AVR, with avr-gcc and avr-libc alone.
 fn avr_firmware(lowered: &Lowered, chip: &Chip, kind: avr::Chip, folder: PathBuf, root: &Path) -> Added {
     let clock = crate::firmware::clock(lowered, &lowered.netlist, &chip.reference, Micro::Avr(kind));
-    let (uart, serial) = kind.console();
+    let console = kind.console();
     let all = pins(lowered, chip, &|name: &str| kind.pin(name).map(|(bit, _)| bit).filter(|bit| *bit < 96));
     let mut header = format!("// The pins of {} by the nets of the board. Written once, by Circuitwright.\n#pragma once\n\n", chip.name);
     for (word, net, bit) in &all {
@@ -247,7 +247,8 @@ fn avr_firmware(lowered: &Lowered, chip: &Chip, kind: avr::Chip, folder: PathBuf
         _ = writeln!(header, "// {net}, P{port}{bit}\n#define {word} {bit}\n#define {word}_DDR DDR{port}\n#define {word}_PORT PORT{port}\n#define {word}_IN PIN{port}\n");
     }
     // Unless the board has something else on the serial port.
-    let free = !all.iter().any(|(_, net, bit)| serial.contains(bit) && !net.to_uppercase().contains(['T', 'R']));
+    let free = console.is_some_and(|(_, serial)| !all.iter().any(|(_, net, bit)| serial.contains(bit) && !net.to_uppercase().contains(['T', 'R'])));
+    let uart = console.map_or("", |(uart, _)| uart);
     let say = format!(
         "#define BAUD 9600\n#include <util/setbaud.h>\n\nstatic void begin(void) {{\n    UBRR{uart}H = UBRRH_VALUE;\n    UBRR{uart}L = UBRRL_VALUE;\n\
          #if USE_2X\n    UCSR{uart}A |= 1 << U2X{uart};\n#endif\n    UCSR{uart}B = 1 << RXEN{uart} | 1 << TXEN{uart};\n}}\n\n\

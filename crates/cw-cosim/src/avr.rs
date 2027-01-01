@@ -44,7 +44,7 @@ const NO_SPI: [&str; 4] = [""; 4];
 const NO_TWI: [&str; 2] = [""; 2];
 
 /// Only those that pass the programs of `tests/avr.rs`.
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 10] = [
     Kind {
         chips: &[
             ("ATmega8", "atmega8"),
@@ -97,6 +97,35 @@ const KINDS: [Kind; 6] = [
         spis: [["B2", "B3", "B1", "B0"], NO_SPI],
         twis: [["D1", "D0"], NO_TWI],
         analog: &["F0", "F1", "", "", "F4", "F5", "F6", "F7", "D4", "D6", "D7", "B4", "B5", "B6"],
+    },
+    Kind {
+        chips: &[("ATmega328PB", "atmega328pb")],
+        uarts: [("D1", "D0"), ("B3", "B4"), NONE, NONE],
+        spis: [["B3", "B4", "B5", "B2"], ["E3", "C0", "C1", "E2"]],
+        twis: [["C4", "C5"], ["E0", "E1"]],
+        analog: &["C0", "C1", "C2", "C3", "C4", "C5", "E2", "E3"],
+    },
+    // These have half of a bus, for I2C and SPI, which is all at the pins.
+    Kind {
+        chips: &[("ATtiny25", "attiny25"), ("ATtiny45", "attiny45"), ("ATtiny85", "attiny85")],
+        uarts: [NONE; UARTS],
+        spis: [NO_SPI; PARTS],
+        twis: [NO_TWI; PARTS],
+        analog: &["B5", "B2", "B4", "B3"],
+    },
+    Kind {
+        chips: &[("ATtiny24", "attiny24"), ("ATtiny44", "attiny44"), ("ATtiny84", "attiny84")],
+        uarts: [NONE; UARTS],
+        spis: [NO_SPI; PARTS],
+        twis: [NO_TWI; PARTS],
+        analog: &["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"],
+    },
+    Kind {
+        chips: &[("ATtiny2313", "attiny2313"), ("ATtiny4313", "attiny4313")],
+        uarts: [("D1", "D0"), NONE, NONE, NONE],
+        spis: [NO_SPI; PARTS],
+        twis: [NO_TWI; PARTS],
+        analog: &[],
     },
 ];
 
@@ -157,7 +186,6 @@ impl Chip {
         }
         words.into_iter().find_map(|word| {
             // `ATmega48PA`, `ATmega1284P` and `ATmega16L` are as those without.
-            // An `ATmega328PB` has more on its pins.
             let plain = ["PA", "P", "A", "L", "V"].into_iter().find_map(|end| word.strip_suffix(end));
             chip(word, false).or_else(|| chip(plain?, false))
         })
@@ -187,13 +215,14 @@ impl Chip {
     }
 
     /// The registers of the serial port for a program to begin with: the
-    /// number in their names, if they have one, and its pins.
-    pub fn console(&self) -> (&'static str, [u8; 2]) {
-        let is_plain = ["ATmega8", "ATmega16", "ATmega32"].contains(&self.name);
-        let at = self.kind.uarts.iter().position(|uart| *uart != NONE).unwrap_or(0);
+    /// number in their names, if they have one, and its pins. Most of the
+    /// small ones have none.
+    pub fn console(&self) -> Option<(&'static str, [u8; 2])> {
+        let is_plain = ["ATmega8", "ATmega16", "ATmega32", "ATtiny2313", "ATtiny4313"].contains(&self.name);
+        let at = self.kind.uarts.iter().position(|uart| *uart != NONE)?;
         let (sends, hears) = self.kind.uarts[at];
         let number = if is_plain { "" } else { ["0", "1"][at.min(1)] };
-        (number, [sends, hears].map(|pin| bit_of(pin).unwrap_or(0)))
+        Some((number, [sends, hears].map(|pin| bit_of(pin).unwrap_or(0))))
     }
 
     /// The light on the board of an Arduino.
@@ -326,11 +355,15 @@ mod tests {
             ("ATmega8L-8P", "ATmega8"),
             ("ATmega2560-16A", "ATmega2560"),
             ("Arduino_UNO_R3", "ATmega328"),
+            ("ATmega328PB-A", "ATmega328PB"),
+            ("MCU_Microchip_ATtiny:ATtiny85-20P", "ATtiny85"),
+            ("ATtiny2313A-P", "ATtiny2313"),
+            ("ATtiny84V-10SS", "ATtiny84"),
             ("Arduino_Nano_v3.x", "ATmega328"),
         ] {
             assert_eq!(name(text), Some(known), "{text}");
         }
-        for text in ["ATmega328PB-A", "ATtiny85-20P", "ATmega4809-A", "Arduino_Nano_Every", "Arduino_UNO_R4_WiFi", "RP2040", "ATmega"] {
+        for text in ["ATtiny13A", "ATtiny1614-SS", "ATmega4809-A", "Arduino_Nano_Every", "Arduino_UNO_R4_WiFi", "RP2040", "ATmega"] {
             assert_eq!(name(text), None, "{text}");
         }
         assert!(Chip::of("ATmega328P").unwrap().runs("atmega328"));

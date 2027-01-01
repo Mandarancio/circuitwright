@@ -5,10 +5,11 @@ use cw_cosim::avr::{Board, Chip};
 use cw_cosim::{Circuit, Condition, Cosim, Image, Model, Program, Runs, SECOND, Site};
 
 const MS: u64 = SECOND / 1000;
-const CHIPS: [&str; 15] = [
+const CHIPS: [&str; 16] = [
     "atmega8", "atmega48p", "atmega88p", "atmega168p", "atmega328p", "atmega16", "atmega32", "atmega164p", "atmega324p", "atmega644p",
-    "atmega1284p", "atmega128", "atmega1280", "atmega2560", "atmega32u4",
+    "atmega1284p", "atmega128", "atmega1280", "atmega2560", "atmega32u4", "atmega328pb",
 ];
+const SMALL: [&str; 8] = ["attiny25", "attiny45", "attiny85", "attiny24", "attiny44", "attiny84", "attiny2313", "attiny4313"];
 
 fn has_simavr() -> bool {
     let has = [cw_core::tools::SIMAVR, cw_core::tools::COMPILER].iter().all(|tool| cw_core::tools::place(tool).is_some());
@@ -63,9 +64,10 @@ U1.GND -- GND
 }
 
 const THERMOMETER: &str = "[i2c]\naddress = 0x48\n[input.temperature]\nrange = [-40, 125]\nstart = 100\n\
-    [register.0]\nbits = 16\nread = \"temperature / 0.0078125\"\n";
+    [register.0]\nbits = 16\nread = \"temperature / 0.0078125\"\n\
+    [register.0x10]\nwrite = true\n[register.0x11]\nwrite = true\n[register.0x12]\nwrite = true\n";
 const REGISTERS: &str = "[spi]\nselect = \"CS\"\nclock = \"SCK\"\nin = \"SDI\"\nout = \"SDO\"\nmode = 0\n\
-    [register.0x10]\nwrite = true\n[register.0x20]\nstart = 0x12\n[register.0x21]\nread = \"register(0x10) + 1\"\n";
+    [register.0x10]\nwrite = true\n[register.0x11]\nwrite = true\n[register.0x12]\nwrite = true\n[register.0x13]\nwrite = true\n[register.0x14]\nwrite = true\n[register.0x20]\nstart = 0x12\n[register.0x21]\nread = \"register(0x10) + 1\"\n";
 
 fn text(cosim: &mut Cosim) -> String {
     cosim.said().into_iter().map(|said| String::from_utf8_lossy(&said.bytes).into_owned()).collect()
@@ -84,12 +86,14 @@ fn edges(cosim: &Cosim, net: &str) -> Vec<(f64, bool)> {
 }
 
 fn pass(name: &str) {
+    let chip = name.trim_start_matches("second-");
     // Where SDA, SCL, CS, MOSI, MISO, SCK, an analog input, and the serial
     // port are.
     let pins = match name {
-        "atmega8" | "atmega48p" | "atmega88p" | "atmega168p" | "atmega328p" => ["PC4", "PC5", "PB2", "PB3", "PB4", "PB5", "PC0", "PD0", "PD1"],
+        "atmega8" | "atmega48p" | "atmega88p" | "atmega168p" | "atmega328p" | "atmega328pb" => ["PC4", "PC5", "PB2", "PB3", "PB4", "PB5", "PC0", "PD0", "PD1"],
         "atmega128" | "atmega1280" | "atmega2560" => ["PD1", "PD0", "PB0", "PB2", "PB3", "PB1", "PF0", "PE0", "PE1"],
         "atmega32u4" => ["PD1", "PD0", "PB0", "PB2", "PB3", "PB1", "PF0", "PD2", "PD3"],
+        "second-atmega328pb" => ["PE0", "PE1", "PE2", "PE3", "PC0", "PC1", "PC2", "PB4", "PB3"],
         _ => ["PC1", "PC0", "PB4", "PB5", "PB6", "PB7", "PA0", "PD0", "PD1"],
     };
     let [sda, scl, select, out, back, clock, analog, _, sends] = pins;
@@ -101,7 +105,7 @@ fn pass(name: &str) {
          SW1 = button\nU1.PD5 -- key -- SW1 -- GND\nR7 = 100k\nU1.{sends} -- tx -- R7 -- GND\n"
     );
     let all: Vec<&str> = pins.into_iter().chain(["PD4", "PD5", "PD7"]).collect();
-    let mut cosim = board(name, name, 8e6, &code, &all);
+    let mut cosim = board(chip, name, 8e6, &code, &all);
     cosim.run(100 * MS).unwrap();
     assert_eq!(text(&mut cosim), "ready\n", "{name}");
 
@@ -163,7 +167,91 @@ fn each_chip_passes_the_program() {
     }
     // The first one builds what calls simavr.
     pass(CHIPS[0]);
-    std::thread::scope(|scope| CHIPS[1..].iter().for_each(|chip| _ = scope.spawn(|| pass(chip))));
+    std::thread::scope(|scope| CHIPS[1..].iter().chain(&["second-atmega328pb"]).for_each(|chip| _ = scope.spawn(|| pass(chip))));
+}
+
+/// Where a small one has MOSI or SDA, MISO, SCK or SCL, CS, an analog input,
+/// and a light that blinks, a key and a light for it. The first is an input in
+/// SPI: there the data go out at the second.
+fn places(name: &str) -> [&'static str; 8] {
+    match name {
+        "attiny25" | "attiny45" | "attiny85" => ["PB0", "PB1", "PB2", "PB3", "PB4", "PB4", "PB3", "PB1"],
+        "attiny24" | "attiny44" | "attiny84" => ["PA6", "PA5", "PA4", "PA3", "PA0", "PA1", "PA2", "PA7"],
+        _ => ["PB5", "PB6", "PB7", "PB0", "PD5", "PB1", "PB2", "PB3"],
+    }
+}
+
+/// Runs each of the small ones side by side.
+fn each_small(of: fn(&str)) {
+    if !has_simavr() {
+        return;
+    }
+    of(SMALL[0]);
+    std::thread::scope(|scope| SMALL[1..].iter().for_each(|chip| _ = scope.spawn(|| of(chip))));
+}
+
+#[test]
+fn a_small_one_blinks_and_sees_a_button() {
+    each_small(|name| {
+        let [.., blink, key, light] = places(name);
+        let code = format!(
+            "R1 = 1k\nU1.{blink} -- blink -- R1 -- GND\nR2 = 1k\nU1.{light} -- light -- R2 -- GND\nSW1 = button\nU1.{key} -- key -- SW1 -- GND\n"
+        );
+        let has_serial = name.contains("313");
+        let code = code + if has_serial { "R3 = 100k\nU1.PD1 -- tx -- R3 -- GND\n" } else { "" };
+        let pins = [blink, key, light, "PD0", "PD1"];
+        let mut cosim = board(name, &format!("pins-{name}"), 8e6, &code, if has_serial { &pins } else { &pins[..3] });
+        cosim.run(100 * MS).unwrap();
+        let blinks = edges(&cosim, "blink");
+        assert!(blinks.len() >= 8, "{name}: {blinks:?}");
+        assert!(blinks.windows(2).all(|pair| (pair[1].0 - pair[0].0 - 0.01).abs() < 1e-5), "{name}: {blinks:?}");
+        assert_eq!(edges(&cosim, "light"), [], "{name}");
+        cosim.contact("SW1", true);
+        cosim.run(105 * MS).unwrap();
+        cosim.contact("SW1", false);
+        cosim.run(110 * MS).unwrap();
+        let light = edges(&cosim, "light");
+        assert!(light.len() == 2 && (light[0].0 - 0.1).abs() < 5e-5 && (light[1].0 - 0.105).abs() < 5e-5, "{name}: {light:?}");
+        cosim.send("U1", b"x");
+        cosim.run(115 * MS).unwrap();
+        assert_eq!(text(&mut cosim), if has_serial { "ready\nx" } else { "" }, "{name}");
+        assert_eq!(cosim.troubles(), [], "{name}");
+    });
+}
+
+/// What has passed on the bus of a part.
+fn talk(cosim: &mut Cosim, who: &str) -> String {
+    cosim.passed().into_iter().filter(|(name, _)| name == who).map(|(_, text)| text).collect()
+}
+
+#[test]
+fn a_small_one_leads_i2c() {
+    each_small(|name| {
+        let [data, _, clock, ..] = places(name);
+        let code = format!("U2 = sensor\nV5 -- U2.VDD\nU2.GND -- GND\nR1, R2 = 4.7k\nV5 -- R1 -- sda\nV5 -- R2 -- scl\nU1.{data} -- sda -- U2.SDA\nU1.{clock} -- scl -- U2.SCL\n");
+        let mut cosim = board(name, &format!("twi-{name}"), 8e6, &code, &[data, clock]);
+        cosim.run(20 * MS).unwrap();
+        // Nobody at 49, and 100 degrees.
+        assert_eq!(talk(&mut cosim, "U2"), "write 48: 00\nread 48: 32 00\nwrite 48: 10 01\nwrite 48: 11 32\nwrite 48: 12 00\n", "{name}");
+        assert_eq!(cosim.troubles(), [], "{name}");
+    });
+}
+
+#[test]
+fn a_small_one_leads_spi() {
+    each_small(|name| {
+        let [data, out, clock, select, analog, ..] = places(name);
+        let has_converter = !name.contains("313");
+        let code = format!(
+            "U3 = sensor\nV5 -- U3.VDD\nU3.GND -- GND\nR8 = 10k\nV5 -- R8 -- cs\nU1.{select} -- cs -- U3.CS\nU1.{out} -- U3.SDI\n\
+             U1.{data} -- back -- U3.SDO\nR9 = 100k\nV5 -- R9 -- back\nU1.{clock} -- sck -- U3.SCK\nR3 = 2k\nR4 = 1k\nV5 -- R3 -- third -- R4 -- GND\nthird -- U1.{analog}\n"
+        );
+        let mut cosim = board(name, &format!("spi-{name}"), 8e6, &code, &[data, out, clock, select, analog]);
+        cosim.run(20 * MS).unwrap();
+        let volts = if has_converter { "13 01 -> 00 00\n14 55 -> 00 00\n" } else { "" };
+        assert_eq!(talk(&mut cosim, "U3"), format!("10 5a -> 00 00\na0 00 00 -> 00 12 5b\n11 12 -> 00 00\n12 5b -> 00 00\n{volts}"), "{name}");
+        assert_eq!(cosim.troubles(), [], "{name}");
+    });
 }
 
 #[test]
@@ -222,7 +310,7 @@ fn a_crash_is_told() {
 /// The chip as the device on both buses, and a Pico that talks to it.
 fn serve(name: &str) {
     let [data, clock, select, input, output, beat] = match name {
-        "atmega8" | "atmega48p" | "atmega88p" | "atmega168p" | "atmega328p" => ["PC4", "PC5", "PB2", "PB3", "PB4", "PB5"],
+        "atmega8" | "atmega48p" | "atmega88p" | "atmega168p" | "atmega328p" | "atmega328pb" => ["PC4", "PC5", "PB2", "PB3", "PB4", "PB5"],
         "atmega128" | "atmega1280" | "atmega2560" | "atmega32u4" => ["PD1", "PD0", "PB0", "PB2", "PB3", "PB1"],
         _ => ["PC1", "PC0", "PB4", "PB5", "PB6", "PB7"],
     };
