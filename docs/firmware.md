@@ -225,8 +225,7 @@ A clock comes in best on a pin that is made for it, such as `IOT_46b_G0`. The ru
 
 ## What is not there yet
 
-- Other microcontrollers than the RP2040, the RP2350 and [these AVRs](#on-an-atmega-or-an-arduino).
+- Other microcontrollers than the RP2040, the RP2350, [these AVRs](#on-an-atmega-or-an-arduino) and [these STM32s](#on-an-stm32).
 - Of USB there is only the serial port: a keyboard, a drive or a device of your own finds no computer that knows it.
-- A microcontroller that is itself the device on an I2C or SPI bus, and not the one that asks.
 - The second core, PIO and DMA are those of the emulator, [picoem](https://github.com/Mandarancio/picoem), and not part of our tests. Its
   timing is good to some microseconds.

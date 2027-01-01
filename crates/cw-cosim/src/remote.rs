@@ -581,10 +581,10 @@ impl Remote {
             let sends = device.sends();
             let mut news = None;
             match device.level(data, clock) {
-                Some(Heard::Start | Heard::Stop) => {
+                Some(heard @ (Heard::Start | Heard::Stop)) => {
                     self.talks[n].end();
                     self.hearing[n] = None;
-                    news = std::mem::take(&mut self.called[n]).then_some((b'P', 0));
+                    news = std::mem::take(&mut self.called[n]).then_some((b'P', u16::from(heard == Heard::Start)));
                 }
                 Some(Heard::Address { address, read }) => {
                     let is_ours = bus.answers() && (address == bus.bits || (address == bus.extra && address != 0));
@@ -603,7 +603,6 @@ impl Remote {
                     } else {
                         // The last that it takes.
                         self.talks[n].add("refused");
-                        self.called[n] = false;
                         news = Some((b'L', byte.into()));
                     }
                 }
@@ -617,7 +616,10 @@ impl Remote {
         }
         for n in 0..PARTS {
             let bus = self.told.spi[n];
-            let Some(frame) = self.spi_frame(n).filter(|_| bus.is_device()) else { continue };
+            let Some(frame) = self.spi_frame(n).filter(|_| bus.is_device()) else {
+                self.outgoing[n].clear();
+                continue;
+            };
             let select = 1u128.checked_shl(bus.extra.into()).unwrap_or(0);
             // Its program may say so itself, or a pin that is not in the air.
             let selected = bus.flags & 32 != 0 || (self.inputs.0 & select != 0 && self.level() & select == 0);
@@ -627,9 +629,9 @@ impl Remote {
             match self.spi_devices[n].level(selected, clock, input, frame, bus.ordered(next.into())) {
                 Served::Nothing => {}
                 Served::Begins => {
-                    self.outgoing[n].pop_front();
+                    let had = self.outgoing[n].pop_front().is_some();
                     self.words[n] = next;
-                    self.tell(b'y', n, 0, 0);
+                    self.tell(b'y', n, if had { 0 } else { 2 }, 0);
                 }
                 Served::Word(word) => {
                     let word = bus.ordered(word);

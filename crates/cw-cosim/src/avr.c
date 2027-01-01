@@ -618,7 +618,7 @@ int main(int arguments, char** argument) {
                 case 'u': if (word->unit < UARTS && uarts[word->unit]) hear(uarts[word->unit], (uint8_t)word->value); break;
                 case 'x': if (word->unit < PARTS) spi_done(word->unit, (uint8_t)word->value); break;
                 // As a device: a word is on its way, or was given up.
-                case 'y': if (word->unit < PARTS) spi_busy[word->unit] = !word->value; break;
+                case 'y': if (word->unit < PARTS) spi_busy[word->unit] = word->value != 1; break;
                 case 't': if (word->unit < PARTS) twi_done(word->unit, word->value, (uint8_t)word->more); break;
                 case 'd': if (word->unit < PARTS) twi_serve(word->unit, (char)word->more, word->value); break;
                 case 'a':

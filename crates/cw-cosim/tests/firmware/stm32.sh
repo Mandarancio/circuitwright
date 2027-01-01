@@ -16,7 +16,7 @@ build() {
     cp "$CUBE/$family-hal/Inc/stm32${family}xx_hal_conf_template.h" "$work/stm32${family}xx_hal_conf.h"
     drivers=
     # Not each has all of these.
-    [ "$source" = stm32.c ] && drivers=$(ls "$CUBE/$family-hal/Src/"*.c | grep -E 'hal(_(rcc|gpio|dma|uart|i2c|spi|adc|tim|cortex|flash|pwr)(_ex)?)?\.c$')
+    case "$source" in stm32.c | stm32-device.c) drivers=$(ls "$CUBE/$family-hal/Src/"*.c | grep -E 'hal(_(rcc|gpio|dma|uart|i2c|spi|adc|tim|cortex|flash|pwr)(_ex)?)?\.c$') ;; esac
     size=-Os
     [ "$source" = debug.c ] && size="-Og -g -ffile-prefix-map=$PWD=. -ffile-prefix-map=$CUBE=cube"
     arm-none-eabi-gcc -mcpu=$core -mthumb $size -Wall -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -51,4 +51,9 @@ build f1 STM32F103xB cortex-m3 64 20 stm32-crash.c crash-f1 &
 build f0 STM32F030x8 cortex-m0 64 8 stm32-crash.c crash-f0 &
 build f4 STM32F401xC cortex-m4 256 64 debug.c debug-f4 &
 build f0 STM32F030x8 cortex-m0 64 8 debug.c debug-f0 &
+wait
+build f0 STM32F072xB cortex-m0 128 16 stm32-device.c device-f0 &
+build f1 STM32F103xB cortex-m3 64 20 stm32-device.c device-f1 &
+build f4 STM32F401xC cortex-m4 256 64 stm32-device.c device-f4 &
+build g0 STM32G071xx cortex-m0plus 128 36 stm32-device.c device-g0 &
 wait

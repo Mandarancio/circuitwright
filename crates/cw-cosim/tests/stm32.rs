@@ -214,3 +214,65 @@ fn a_missing_crystal_is_told() {
     cosim.run(20 * MS).unwrap();
     assert!(matches!(cosim.condition("U1"), Some(Condition::Stopped(why)) if why.contains("crystal")), "{:?}", cosim.condition("U1"));
 }
+
+/// One of each family as the device on both buses, and a Pico that talks to it.
+fn serve(name: &str, program: &str) {
+    const CODE: &str = "part pico {
+    left   1 GPIO4, 2 GPIO5, 3 GPIO16, 4 GPIO17, 5 GPIO18, 6 GPIO19
+    right  7 IOVDD, 8 GND
+}
+part mcu {
+    left   1 PB7, 2 PB6, 3 PA4, 4 PA7, 5 PA6, 6 PA5
+    right  7 VDD, 8 VSS
+}
+V3 = 3.3V
+U1 = pico
+U2 = mcu
+V3 -- U1.IOVDD
+V3 -- U2.VDD
+U1.GND -- GND
+U2.VSS -- GND
+R1, R2 = 4.7k
+V3 -- R1 -- sda -- U1.GPIO4
+V3 -- R2 -- scl -- U1.GPIO5
+sda -- U2.PB7
+scl -- U2.PB6
+U1.GPIO19 -- mosi -- U2.PA7
+U1.GPIO16 -- miso -- U2.PA6
+U1.GPIO18 -- sck -- U2.PA5
+U1.GPIO17 -- cs -- U2.PA4
+";
+    let lowered = cw_doc::lower(&cw_lang::parse(CODE).0).unwrap();
+    let chip = Chip::of(&format!("STM32{}T6", name.to_uppercase())).unwrap();
+    let sites = [Site::from("U1"), Site { chip: Some(Micro::Stm32(chip)), ..Site::from("U2") }];
+    let image = |file: &str| Image::read(format!("{}/tests/firmware/{file}.elf", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap();
+    let cache = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stm32");
+    let board = Board::new(chip, &image(&format!("stm32/{program}")), Some(8e6), &cache).unwrap();
+    let programs = [
+        Program { reference: "U1".into(), runs: Runs::Firmware(image("rp2040/ask")) },
+        Program { reference: "U2".into(), runs: Runs::Stm32(Box::new(board)) },
+    ];
+    let mut cosim = Cosim::new(Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap(), &programs, None, true).unwrap();
+    cosim.run(25 * MS).unwrap();
+    let said = cosim.said();
+    let of = |who: &str| -> String {
+        said.iter().filter(|said| said.reference == who).map(|said| String::from_utf8_lossy(&said.bytes).replace('\r', "")).collect()
+    };
+    let passed = cosim.passed();
+    let asked = "nobody: 1\nat 3: 1 3 11 ee 42\nat 8: 1 3 80 01 ff\nat 4: 1 1 ee\nswapped a5 11 80 01\nslowly ff 11 80 01\n";
+    assert_eq!(of("U1"), asked, "{name}: {passed:?}");
+    assert_eq!(of("U2"), "got 11ee42\n", "{name}");
+    for line in ["write 42: 03 11 ee 42\n", "read 42: 80 01 ff\n", "10 7f 00 fe -> ff 11 80 01\n"] {
+        assert!(passed.len() == 2 && passed.iter().all(|(_, text)| text.contains(line)), "{name}: {passed:?}");
+    }
+    assert_eq!(cosim.troubles(), [], "{name}");
+}
+
+#[test]
+fn each_family_is_a_device() {
+    if !has_renode() {
+        return;
+    }
+    let all = [("f072cb", "device-f0"), ("f103c8", "device-f1"), ("f401cc", "device-f4"), ("g071rb", "device-g0")];
+    std::thread::scope(|scope| all.iter().for_each(|(chip, program)| _ = scope.spawn(|| serve(chip, program))));
+}

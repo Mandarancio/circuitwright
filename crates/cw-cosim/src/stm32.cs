@@ -700,6 +700,12 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             case 'x':
                 Spis[word.unit]?.Hear(word.value);
                 break;
+            case 'y':
+                Spis[word.unit]?.Begins(word.value);
+                break;
+            case 'd':
+                I2cs[word.unit]?.Called((char)word.more, word.value);
+                break;
             case 't':
                 I2cs[word.unit]?.Hear(word.value, (byte)word.more);
                 break;
@@ -750,9 +756,9 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         }
 
         // The pins of a bus, as the program has chosen them.
-        private byte[] PinsOf(params string[] keys)
+        private byte[] PinsOf(bool isDevice, params string[] keys)
         {
-            return keys.Select(key => (byte)(Ports.Select(port => port.Find(key)).FirstOrDefault(pin => pin >= 0, 255))).ToArray();
+            return keys.Select(key => (byte)(Ports.Select(port => port.Find(key, isDevice)).FirstOrDefault(pin => pin >= 0, 255))).ToArray();
         }
 
         private void Answer()
@@ -765,26 +771,27 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 to.Write((ulong)of);
                 to.Write((ulong)(of >> 64));
             }
-            void Of(Bus bus, params string[] keys)
+            void Of(int n, Bus bus, params string[] keys)
             {
                 var state = bus?.State ?? default;
                 to.Write(state.bit);
                 to.Write(state.flags);
                 to.Write(state.bits);
-                to.Write(state.bit == 0 ? new byte[] { 255, 255, 255 } : PinsOf(keys).Concat(new byte[] { 255 }).Take(3).ToArray());
-                to.Write(new byte[3]);
+                to.Write(state.bit == 0 ? new byte[] { 255, 255, 255 } : PinsOf(bus.IsDevice, keys).Concat(new byte[] { 255 }).Take(3).ToArray());
+                to.Write(state.bit == 0 ? (byte)0 : bus.Second ?? PinsOf(true, $"S{n + 1}N")[0]);
+                to.Write(new byte[2]);
             }
             for(var n = 0; n < 8; n++)
             {
-                Of(Uarts[n], $"U{n + 1}T", $"U{n + 1}R");
+                Of(n, Uarts[n], $"U{n + 1}T", $"U{n + 1}R");
             }
             for(var n = 0; n < 3; n++)
             {
-                Of(Spis[n], $"S{n + 1}O", $"S{n + 1}I", $"S{n + 1}K");
+                Of(n, Spis[n], $"S{n + 1}O", $"S{n + 1}I", $"S{n + 1}K");
             }
             for(var n = 0; n < 3; n++)
             {
-                Of(I2cs[n], $"I{n + 1}D", $"I{n + 1}C");
+                Of(n, I2cs[n], $"I{n + 1}D", $"I{n + 1}C");
             }
             var pc = running ? Cpu.PC.RawValue : 0;
             to.Write((uint)pc);
@@ -1334,8 +1341,8 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
         private int Config(int pin) => (int)(R[pin / 8] >> 4 * (pin % 8) & 15);
 
-        // Where a line of a bus is, or -1.
-        public int Find(string key)
+        // Where a line of a bus is, or -1. A device hears what the controller says.
+        public int Find(string key, bool isDevice)
         {
             if(!keys.TryGetValue(key, out var pins))
             {
@@ -1344,7 +1351,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             foreach(var pin in pins)
             {
                 // What an F1 hears is at its pin whatever that is set to.
-                var hears = key.EndsWith("R") || key.StartsWith("S") && key.EndsWith("I");
+                var hears = key.EndsWith("R") || key.StartsWith("S") && (key.EndsWith("N") || key.EndsWith("I") != isDevice);
                 if((!isOld || hears || Config(pin) % 4 != 0 && Config(pin) >= 8) && IsOn && At(pin).Any(signal => signal.Key == key))
                 {
                     return 16 * Number + pin;
@@ -1393,7 +1400,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                     {
                         given = signal.Kind == 'T' ? Chip.Timers.GetValueOrDefault(signal.Unit)?.Output(signal.Channel, signal.Role == 'N')
                             // What its bus does there is made in Rust.
-                            : signal.Kind == 'U' && signal.Role == 'T' || signal.Kind == 'S' && signal.Role != 'I' ? true : (bool?)null;
+                            : signal.Kind == 'U' && signal.Role == 'T' || signal.Kind == 'S' && Chip.Spis[signal.Unit - 1]?.Drives(signal.Role) == true ? true : (bool?)null;
                         if(given != null)
                         {
                             break;
@@ -1528,6 +1535,11 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
         // How long a bit takes, 0 when it is off, and how it is set up.
         public abstract (uint bit, byte flags, byte bits) State { get; }
+
+        // It answers, and another one leads.
+        public virtual bool IsDevice => false;
+        // Of I2C its second address, and of SPI none: it has a pin there.
+        public virtual byte? Second => 0;
 
         protected static uint Bit(ulong hertz) => (uint)Math.Clamp(1000000000000ul / Math.Max(1, hertz), 1, uint.MaxValue);
 
@@ -1733,7 +1745,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         private Alarm moving, quiet;
     }
 
-    // SPI, as the controller. The newer chips have room for four bytes each way,
+    // SPI. The newer chips have room for four bytes each way,
     // and words of other lengths than 8 and 16 bits.
     public class Spi : Bus
     {
@@ -1757,22 +1769,28 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         {
             get
             {
-                if(!IsOn || !IsEnabled || (R[0] & 4) == 0)
+                if(!IsOn || !IsEnabled)
                 {
                     return default;
                 }
                 var hertz = (isFast ? Chip.Clock.Bus2 : Chip.Clock.Bus1) >> (int)(R[0] >> 3 & 7) + 1;
-                var flags = 1 | ((R[0] & 2) != 0 ? 2 : 0) | ((R[0] & 1) != 0 ? 4 : 0) | ((R[0] & 0x80) != 0 ? 8 : 0);
+                var flags = 1 | ((R[0] & 2) != 0 ? 2 : 0) | ((R[0] & 1) != 0 ? 4 : 0) | ((R[0] & 0x80) != 0 ? 8 : 0)
+                    | (IsDevice ? 16 : 0) | (IsDevice && (R[0] & 0x300) == 0x200 ? 32 : 0);
                 return (Bit(hertz), (byte)flags, (byte)Bits);
             }
         }
+
+        public override bool IsDevice => (R[0] & 4) == 0;
+        public bool Drives(char role) => role != 'N' && (role == 'I' ? IsDevice && IsOn && IsEnabled : !IsDevice);
+        // Without one its program says whether it is selected.
+        public override byte? Second => IsDevice && (R[0] & 0x200) == 0 ? null : (byte)255;
 
         private uint Status
         {
             get
             {
                 uint Level(int count) => count == 0 ? 0u : count == 1 ? 1u : count < 4 ? 2u : 3u;
-                return (IsFull ? 1u : 0) | (HasRoom ? 2u : 0) | (isLost ? 0x40u : 0) | (isBusy || output.Count > 0 && IsEnabled ? 0x80u : 0)
+                return (IsFull ? 1u : 0) | (HasRoom ? 2u : 0) | (isLost ? 0x40u : 0) | (isBusy || output.Count > 0 && IsEnabled && !IsDevice ? 0x80u : 0)
                     | (isNew ? Level(input.Count) << 9 | Level(output.Count) << 11 : 0);
             }
         }
@@ -1823,9 +1841,9 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             else if(at != 8)
             {
                 base.Write(at, value, width);
-                if(at == 0 && IsEnabled && (R[0] & 4) == 0 && (R[0] & 0x300) != 0)
+                if(at == 0 && !IsEnabled)
                 {
-                    Chip.Stop($"SPI{Unit} is to be the device on its bus, and only the controller is simulated");
+                    (isBusy, isReady) = (false, false);
                 }
             }
             Next();
@@ -1844,7 +1862,13 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
         private void Next()
         {
-            if(isBusy || !IsEnabled || (R[0] & 4) == 0)
+            if(IsDevice && IsEnabled && !isReady && output.Count >= Wide)
+            {
+                // It waits for the controller's clock.
+                isReady = true;
+                Chip.Say('Y', Unit - 1, Front(), 1);
+            }
+            if(isBusy || !IsEnabled || IsDevice)
             {
                 return;
             }
@@ -1855,17 +1879,46 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             }
             else if(!OnlyHears && output.Count >= Wide)
             {
-                var word = (uint)output.Dequeue();
-                word |= Wide == 2 ? (uint)output.Dequeue() << 8 : 0;
+                var word = Front();
+                Drop();
                 isBusy = true;
-                Chip.Say('X', Unit - 1, (ushort)(word & (1u << Bits) - 1));
+                Chip.Say('X', Unit - 1, word);
             }
+        }
+
+        private ushort Front() => (ushort)(((uint)output.Peek() | (Wide == 2 ? (uint)output.ElementAt(1) << 8 : 0)) & (1u << Bits) - 1);
+
+        private void Drop()
+        {
+            for(var n = 0; n < Wide && output.Count > 0; n++)
+            {
+                output.Dequeue();
+            }
+        }
+
+        // As a device: 0 when the word that it had is on its way, 2 when there
+        // was none, and 1 when the controller has given up.
+        public void Begins(int what)
+        {
+            if(!IsDevice || !IsEnabled)
+            {
+                return;
+            }
+            isBusy = what != 1;
+            if(what == 0 && isReady)
+            {
+                isReady = false;
+                Drop();
+            }
+            Next();
+            Update();
+            Kick();
         }
 
         // The word is through.
         public void Hear(ushort value)
         {
-            if(!isBusy)
+            if(!isBusy && !(IsDevice && IsEnabled))
             {
                 return;
             }
@@ -1898,14 +1951,14 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             R[1] = isNew ? 0x700u : 0;
             output.Clear();
             input.Clear();
-            (isBusy, isLost, hasRead) = (false, false, false);
+            (isBusy, isLost, hasRead, isReady) = (false, false, false, false);
             Chip.Interrupt(this, irq, false);
         }
 
         private readonly bool isFast, isNew;
         private readonly int irq;
         private readonly Queue<byte> output = new Queue<byte>(), input = new Queue<byte>();
-        private bool isBusy, isLost, hasRead;
+        private bool isBusy, isLost, hasRead, isReady;
     }
 
     public abstract class I2cBase : Bus
@@ -1919,6 +1972,19 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         // bus that is another's.
         public abstract void Hear(int result, byte value);
 
+        // As a device: 'C' it is called at an address, for a read if the last bit
+        // is set, 'B' a byte has come, 'L' one that it has refused, 'K' the
+        // controller has taken one and wants another, 'N' that was the last, 'P' a
+        // stop, or with 1 a start anew.
+        public abstract void Called(char what, int value);
+
+        // Lets the clock go, in a read with this byte.
+        protected void Release(byte value = 0)
+        {
+            waits = false;
+            Chip.Say('D', Unit - 1, value, 'G');
+        }
+
         protected void Do(char part, uint value = 0)
         {
             doing = part;
@@ -1926,15 +1992,19 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         }
 
         protected char doing;
+        // What it is as a device: 1 when it takes bytes, 2 when it gives them. And
+        // whether the clock waits for it.
+        protected int serves;
+        protected bool waits;
         protected readonly int irq, errors;
     }
 
-    // I2C of the F1 and F4, as the controller.
+    // I2C of the F1 and F4.
     public class OldI2c : I2cBase
     {
         public OldI2c(Chip chip, int unit, ulong at, int enable, int bit, int irq, int errors) : base(chip, unit, at, enable, bit, irq, errors)
         {
-            chip.Dma.Wants[$"I{unit}T"] = () => (R[1] & 0x800) != 0 && isOurs && isWriting && !isAddressed && held == null && hasAddress;
+            chip.Dma.Wants[$"I{unit}T"] = () => (R[1] & 0x800) != 0 && (isOurs && isWriting && hasAddress || serves == 2) && !isAddressed && held == null;
             chip.Dma.Wants[$"I{unit}R"] = () => (R[1] & 0x800) != 0 && full != null;
             Reset();
         }
@@ -1946,19 +2016,24 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 var clock = R[7];
                 var times = (clock & 0x8000) == 0 ? 2u : (clock & 0x4000) == 0 ? 3u : 25u;
                 var by = times * (clock & 0xfff);
-                return !IsOn || (R[0] & 1) == 0 || by == 0 ? default : (Bit(Chip.Clock.Bus1 / by), (byte)1, (byte)8);
+                return !IsOn || (R[0] & 1) == 0 || by == 0 && !IsListening ? default
+                    : (Bit(Chip.Clock.Bus1 / Math.Max(1, by)), (byte)(IsListening ? 3 : 1), First == 0 ? (byte)255 : First);
             }
         }
+
+        private byte First => (byte)(R[2] >> 1 & 127);
+        public override byte? Second => (R[3] & 1) != 0 ? (byte)(R[3] >> 1 & 127) : (byte)0;
+        private bool IsListening => (R[0] & Acknowledge) != 0 && (First != 0 || Second != 0) && !isOurs && doing == 0;
 
         private const uint Start = 0x100, Stop = 0x200, Acknowledge = 0x400, Next_ = 0x800;
 
         private uint Status => (isStarted ? 1u : 0) | (isAddressed ? 2u : 0) | (isFinished ? 4u : 0) | (full != null ? 0x40u : 0)
-            | (isOurs && isWriting && hasAddress && !isAddressed && held == null ? 0x80u : 0) | failures;
+            | ((isOurs && isWriting && hasAddress || serves == 2) && !isAddressed && held == null ? 0x80u : 0) | (isStopped ? 0x10u : 0) | failures;
 
         private void Update()
         {
             var status = Status;
-            var active = (R[1] & 0x200) != 0 && ((status & 7) != 0 || (R[1] & 0x400) != 0 && (status & 0xC0) != 0);
+            var active = (R[1] & 0x200) != 0 && ((status & 0x17) != 0 || (R[1] & 0x400) != 0 && (status & 0xC0) != 0);
             Chip.Interrupt((this, 0), irq, active);
             Chip.Interrupt((this, 1), errors, (R[1] & 0x100) != 0 && failures != 0);
             if((R[1] & 0x800) != 0)
@@ -1990,7 +2065,8 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 return Status;
             case 0x18:
                 {
-                    var value = (isOurs ? 1u : 0) | (isOurs || doing != 0 ? 2u : 0) | (isOurs && isWriting ? 4u : 0);
+                    var value = (isOurs ? 1u : 0) | (isOurs || doing != 0 || serves != 0 ? 2u : 0) | (isOurs && isWriting || serves == 2 ? 4u : 0)
+                        | (isSecond ? 0x80u : 0);
                     if(isAddressed && hasSeen)
                     {
                         isAddressed = false;
@@ -2018,6 +2094,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                     return;
                 }
                 R[0] = value;
+                isStopped &= !hasSeen;
                 if((value & 1) == 0)
                 {
                     Forget();
@@ -2065,6 +2142,20 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         // Does what comes next, when nothing is being done.
         private void Go()
         {
+            if(serves != 0)
+            {
+                if(waits && !isAddressed && serves == 1 && shifted == null)
+                {
+                    Release();
+                }
+                else if(waits && !isAddressed && serves == 2 && held != null)
+                {
+                    var next = held.Value;
+                    (held, isFinished) = (null, false);
+                    Release(next);
+                }
+                return;
+            }
             if(doing != 0 || (R[0] & 1) == 0)
             {
                 return;
@@ -2154,13 +2245,58 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             Update();
         }
 
+        public override void Called(char what, int value)
+        {
+            if((R[0] & 1) == 0)
+            {
+                return;
+            }
+            waits = what == 'C' || what == 'B' || what == 'K';
+            var was = serves;
+            switch(what)
+            {
+            case 'C':
+                serves = 1 + (value & 1);
+                (isAddressed, hasSeen, isFinished, held) = (true, false, false, null);
+                isSecond = value >> 8 != First;
+                break;
+            case 'B':
+            case 'L':
+                if(full == null)
+                {
+                    full = (byte)value;
+                }
+                else
+                {
+                    (shifted, isFinished) = ((byte)value, true);
+                }
+                break;
+            case 'K':
+                isFinished = held == null;
+                break;
+            case 'N':
+                failures |= 0x400;
+                serves = 0;
+                break;
+            default:
+                (serves, held, isFinished) = (0, null, shifted != null);
+                // Not after a refusal, by the manual.
+                isStopped = value == 0 && was != 0;
+                hasSeen = false;
+                break;
+            }
+            Go();
+            Update();
+        }
+
         private void Forget()
         {
-            if(doing != 0 || isOurs)
+            if(doing != 0 || isOurs || serves != 0)
             {
                 Chip.Say('T', Unit - 1, 0, 'X');
             }
             doing = '\0';
+            (serves, waits, isStopped, isSecond) = (0, false, false, false);
             (isOurs, isStarted, isAddress, isAddressed, hasAddress, isFinished, isOver) = (false, false, false, false, false, false, false);
             (full, shifted, held) = (null, null, null);
         }
@@ -2174,12 +2310,12 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             Chip.Interrupt((this, 1), errors, false);
         }
 
-        private bool isOurs, isWriting, isStarted, isAddress, isAddressed, hasAddress, isFinished, isOver, isFirst, hasSeen;
+        private bool isOurs, isWriting, isStarted, isAddress, isAddressed, hasAddress, isFinished, isOver, isFirst, hasSeen, isStopped, isSecond;
         private uint failures;
         private byte? full, shifted, held;
     }
 
-    // I2C of the F0 and G0, as the controller.
+    // I2C of the F0 and G0.
     public class NewI2c : I2cBase
     {
         public NewI2c(Chip chip, int unit, ulong at, int enable, int bit, int irq, int errors) : base(chip, unit, at, enable, bit, irq, errors)
@@ -2218,21 +2354,27 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 var timing = R[4];
                 // And some clocks to see that the line has risen.
                 var by = ((timing & 0xff) + (timing >> 8 & 0xff) + 2) * ((timing >> 28) + 1) + 6;
-                return (Bit(From / by), 1, 8);
+                return (Bit(From / by), (byte)(IsListening ? 3 : 1), First);
             }
         }
 
+        // An address that there is not, if it has none.
+        private byte First => (R[2] & 0x8000) != 0 ? (byte)(R[2] >> 1 & 127) : (byte)255;
+        public override byte? Second => (R[3] & 0x8000) != 0 ? (byte)(R[3] >> 1 & 127) : (byte)0;
+        // The bit to refuse speaks of the bytes, and not of its address.
+        private bool IsListening => !isOurs && doing == 0 && ((R[2] | R[3]) & 0x8000) != 0 && (serves != 1 || (R[1] & 0x8000) == 0);
+
         private bool IsReading => (R[1] & 0x400) != 0;
-        private bool IsAsking => isOurs && hasAddress && !IsReading && held == null && left > 0 && doing == 0;
+        private bool IsAsking => serves == 2 && (flags & 8) == 0 && held == null || isOurs && hasAddress && !IsReading && held == null && left > 0 && doing == 0;
 
         private uint Status => (held == null ? 1u : 0) | (IsAsking ? 2u : 0) | (full != null ? 4u : 0) | flags
             | (isOurs && hasAddress && left == 0 && doing == 0 && full == null && !isStopping ? (R[1] & 1u << 24) != 0 ? 0x80u : (R[1] & 1u << 25) == 0 ? 0x40u : 0 : 0)
-            | (isOurs || doing != 0 ? 0x8000u : 0);
+            | (isOurs || doing != 0 || serves != 0 ? 0x8000u : 0) | called;
 
         private void Update()
         {
             var (status, control) = (Status, R[0]);
-            var active = (control & 2) != 0 && (status & 2) != 0 || (control & 4) != 0 && (status & 4) != 0 || (control & 0x10) != 0 && (status & 0x10) != 0
+            var active = (control & 2) != 0 && (status & 2) != 0 || (control & 4) != 0 && (status & 4) != 0 || (control & 0x10) != 0 && (status & 0x10) != 0 || (control & 8) != 0 && (status & 8) != 0
                 || (control & 0x20) != 0 && (status & 0x20) != 0 || (control & 0x40) != 0 && (status & 0xC0) != 0;
             Chip.Interrupt((this, 0), irq, active);
             Chip.Interrupt((this, 1), errors, (control & 0x80) != 0 && (status & 0x700) != 0);
@@ -2252,7 +2394,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             if(at == 0x24)
             {
                 var value = full ?? 0;
-                full = null;
+                (full, waiting) = (waiting, null);
                 Go();
                 Update();
                 return value;
@@ -2291,6 +2433,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 break;
             case 0x1C:
                 flags &= ~value;
+                Go();
                 break;
             case 0x28:
                 held = (byte)value;
@@ -2305,6 +2448,20 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
         private void Go()
         {
+            if(serves != 0)
+            {
+                if(waits && (flags & 8) == 0 && serves == 1 && waiting == null)
+                {
+                    Release();
+                }
+                else if(waits && (flags & 8) == 0 && serves == 2 && held != null)
+                {
+                    var next = held.Value;
+                    held = null;
+                    Release(next);
+                }
+                return;
+            }
             if(doing != 0 || (R[0] & 1) == 0)
             {
                 return;
@@ -2376,13 +2533,55 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             Update();
         }
 
+        public override void Called(char what, int value)
+        {
+            if((R[0] & 1) == 0)
+            {
+                return;
+            }
+            waits = what == 'C' || what == 'B' || what == 'K';
+            switch(what)
+            {
+            case 'C':
+                serves = 1 + (value & 1);
+                called = (uint)(value & 1) << 16 | (uint)(value >> 8) << 17;
+                flags |= 8;
+                break;
+            case 'B':
+            case 'L':
+                if(full == null)
+                {
+                    full = (byte)value;
+                }
+                else
+                {
+                    waiting = (byte)value;
+                }
+                R[1] &= what == 'L' ? ~0x8000u : ~0u;
+                serves = what == 'L' ? 0 : serves;
+                break;
+            case 'N':
+                flags |= 0x10;
+                serves = 0;
+                break;
+            case 'P':
+                serves = 0;
+                R[1] &= ~0x8000u;
+                flags |= value == 0 ? 0x20u : 0;
+                break;
+            }
+            Go();
+            Update();
+        }
+
         private void Forget()
         {
-            if(doing != 0 || isOurs)
+            if(doing != 0 || isOurs || serves != 0)
             {
                 Chip.Say('T', Unit - 1, 0, 'X');
             }
             doing = '\0';
+            (serves, waits, called, waiting) = (0, false, 0, null);
             (isOurs, hasAddress, isAddress, isStopping, isStarting, left) = (false, false, false, false, false, 0);
             (full, held) = (null, null);
         }
@@ -2398,8 +2597,8 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
         private bool isOurs, hasAddress, isAddress, isStarting, isStopping;
         private int left;
-        private uint flags;
-        private byte? full, held;
+        private uint flags, called;
+        private byte? full, held, waiting;
     }
 
     // The converter. It samples a pin for as long as the program says, and has the

@@ -84,10 +84,11 @@ GDB on the simulated board.
 
 - [x] Two microcontrollers, or a microcontroller and an FPGA, run together and act on each other's pins
 - [x] Serial (UART) between chips, a microcontroller that talks to an FPGA included: the bytes are levels on the wire
-- [x] SPI and I2C between chips, a microcontroller that talks to an FPGA included. A microcontroller that is itself the device is still open
+- [x] SPI and I2C between chips, a microcontroller that talks to an FPGA included. A microcontroller can itself be the device: each of those that we run
 - [x] The Live view and the console clearly apart by chip, with start, stop and reset for each
 - [x] Tests of the talk between chips, such as the bytes on a bus (with the `bus` checks of R16)
 - [ ] Each chip on a processor core of its own, if two busy chips prove too slow
+  - Measured: a second of a program that never sleeps takes 1.1 s on an RP2040 and 1.9 s on an RP2350, and twice that for two of them; one that sleeps takes some milliseconds. Chips that are wired have to agree every 1 to 10 µs, so that threads would gain little there. For later
 - [x] An example with a microcontroller and an FPGA, with both sources and a test of both (`examples/wave`)
 
 ## R27: languages in the editor
