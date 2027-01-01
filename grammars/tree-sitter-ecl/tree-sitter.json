@@ -1,0 +1,18 @@
+{
+  "grammars": [
+    {
+      "name": "ecl",
+      "camelcase": "Ecl",
+      "scope": "source.ecl",
+      "path": ".",
+      "file-types": ["ecl"],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "GPL-3.0-or-later",
+    "description": "The circuit language of Circuitwright",
+    "links": { "repository": "https://github.com/Mandarancio/circuitwright" }
+  }
+}

@@ -23,6 +23,19 @@ that compare with KiCad pass without checking anything.
 
 [CLAUDE.md](../CLAUDE.md) describes the architecture in detail.
 
+## Colours of code
+
+`grammars/tree-sitter-ecl` is the Tree-sitter grammar of `.ecl`, for the application and for other editors. After a change
+of `grammar.js` write its parser anew and test it, with the command `tree-sitter`:
+
+```sh
+cd grammars/tree-sitter-ecl
+tree-sitter generate && tree-sitter test
+```
+
+`src/parser.c` is kept in the repository, so that building needs no more than a C compiler. A test in `crates/cw-code`
+reads all examples and the guide to the language with it.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs clippy and all tests on each push to `main` and

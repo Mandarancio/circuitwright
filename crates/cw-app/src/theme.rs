@@ -26,6 +26,24 @@ pub const BAD: Color32 = Color32::from_rgb(240, 98, 98);
 /// The part picked, in every view.
 pub const PICKED: Color32 = Color32::from_rgb(255, 186, 60);
 
+/// The colour of a piece of code.
+pub fn code(piece: cw_code::Colour) -> Color32 {
+    use cw_code::Colour;
+    match piece {
+        Colour::Comment => Color32::from_rgb(112, 120, 131),
+        Colour::Keyword => Color32::from_rgb(198, 146, 233),
+        Colour::Word => Color32::from_rgb(122, 176, 223),
+        Colour::Directive => Color32::from_rgb(215, 142, 168),
+        Colour::Text => Color32::from_rgb(158, 203, 133),
+        Colour::Number => Color32::from_rgb(222, 164, 110),
+        Colour::Type => Color32::from_rgb(229, 200, 133),
+        Colour::Function => Color32::from_rgb(110, 178, 246),
+        Colour::Constant => Color32::from_rgb(111, 199, 206),
+        Colour::Member => Color32::from_rgb(163, 186, 212),
+        Colour::Sign => Color32::from_rgb(160, 167, 178),
+    }
+}
+
 /// The tint of a part at `celsius`, over its drawing: none for one that is
 /// not warm, and the stronger the nearer it is to what a part endures.
 pub fn heat(celsius: f64, ambient: f64) -> Option<Color32> {

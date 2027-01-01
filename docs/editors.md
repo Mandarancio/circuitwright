@@ -22,6 +22,8 @@ renames and `Ctrl+Shift+I` formats. `Ctrl+E` opens a file of the project by some
 letters of its name, and `Ctrl+Shift+E` lists the files that were open, the last
 one first: `Enter` goes back to it.
 
+C, C++, Rust, Verilog, VHDL, CMake and TOML have their colours too.
+
 With `Settings` → `General` → `Editing` it has the modes and the keys of Vim or
 of Helix. The line below the code shows the mode and what is typed of a command.
 
@@ -73,12 +75,26 @@ vim.lsp.config("circuitwright", {
 vim.lsp.enable("circuitwright")
 ```
 
+For colours there is a grammar for Tree-sitter, in `grammars/tree-sitter-ecl` of this repository. Build it once, and
+Neovim finds it in its own folders:
+
+```sh
+cd circuitwright/grammars/tree-sitter-ecl
+mkdir -p ~/.config/nvim/parser ~/.config/nvim/queries/ecl
+tree-sitter build -o ~/.config/nvim/parser/ecl.so
+cp queries/highlights.scm ~/.config/nvim/queries/ecl/
+```
+
+```lua
+vim.api.nvim_create_autocmd("FileType", { pattern = "ecl", callback = function() vim.treesitter.start() end })
+```
+
 ## Helix
 
 In `languages.toml`:
 
 ```toml
-[language-server.elec]
+[language-server.circuitwright]
 command = "circuitwright-cli"
 args = ["lsp"]
 
@@ -90,7 +106,14 @@ comment-token = "#"
 indent = { tab-width = 4, unit = "    " }
 roots = ["main.ecl"]
 language-servers = ["circuitwright"]
+
+[[grammar]]
+name = "ecl"
+source = { path = "…/circuitwright/grammars/tree-sitter-ecl" }
 ```
+
+Then `hx --grammar build` builds the grammar for the colours, whose rules go in
+`~/.config/helix/runtime/queries/ecl/highlights.scm`: copy `queries/highlights.scm` of the grammar there.
 
 ## Formatting in scripts
 

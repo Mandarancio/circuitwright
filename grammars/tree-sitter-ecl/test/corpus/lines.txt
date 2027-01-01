@@ -1,0 +1,108 @@
+==================
+Parts and connections
+==================
+
+R1, R2 = 10k pkg=0603  # two alike
+U1 = "Timer:NE555P"
+VCC -- (R1, R2 -- D1) -- U1.3
+
+---
+
+(source_file
+  (assignment
+    name: (identifier)
+    name: (identifier)
+    (number)
+    (property name: (identifier) (number)))
+  (comment)
+  (assignment
+    name: (identifier)
+    (string))
+  (connection
+    (identifier)
+    (group (identifier) (identifier) (identifier))
+    (pin part: (identifier) pin: (number))))
+
+==================
+Blocks
+==================
+
+board "b" {
+    place R1 at 10, -5 rotated 90
+    rules { clearance 0.2mm }
+}
+A1 = lowpass { in = J1.1, out = a }
+
+---
+
+(source_file
+  (command
+    word: (identifier)
+    (string)
+    (block
+      (command
+        word: (identifier)
+        (identifier)
+        (identifier)
+        (number)
+        (number)
+        (identifier)
+        (number))
+      (command
+        word: (identifier)
+        (block
+          (command
+            word: (identifier)
+            (number))))))
+  (assignment
+    name: (identifier)
+    (identifier)
+    (block
+      (assignment
+        name: (identifier)
+        (pin part: (identifier) pin: (number)))
+      (assignment
+        name: (identifier)
+        (identifier)))))
+
+==================
+Checks, and lists over lines
+==================
+
+test "t" {
+    voltage out = 3.3V +- 1%
+    current D1 < 20mA
+}
+part mcu {
+    left 1 A,
+         2 "IN+"
+}
+
+---
+
+(source_file
+  (command
+    word: (identifier)
+    (string)
+    (block
+      (command
+        word: (identifier)
+        (identifier)
+        (operator)
+        (number)
+        (tolerance (number)))
+      (command
+        word: (identifier)
+        (identifier)
+        (operator)
+        (number))))
+  (command
+    word: (identifier)
+    (identifier)
+    (block
+      (command
+        word: (identifier)
+        (number)
+        (identifier)
+        (number)
+        (string)))))

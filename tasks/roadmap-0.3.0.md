@@ -93,8 +93,8 @@ GDB on the simulated board.
 
 ## R27: languages in the editor
 
-- [ ] Tree-sitter colours for C, C++, Rust, Verilog, VHDL, CMake and TOML, in place of today's Rust colours for all
-- [ ] A Tree-sitter grammar for `.ecl`, which other editors can use too
+- [x] Tree-sitter colours for C, C++, Rust, Verilog, VHDL, CMake and TOML, in place of today's Rust colours for all
+- [x] A Tree-sitter grammar for `.ecl`, which other editors can use too
 - [ ] Language servers for completion, live errors, go to definition and rename
   - [ ] The usual ones: clangd for C and C++, rust-analyzer for Rust, and one each for Verilog and VHDL
   - [ ] clangd gets the `compile_commands.json` of the build

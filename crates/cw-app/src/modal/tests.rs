@@ -77,6 +77,22 @@ fn check(style: Style, table: &[(&str, &str, &str)]) {
     }
 }
 
+/// The sign is that of the language.
+#[test]
+fn comments_by_the_language() {
+    for (text, commented) in [("a = 1;\nb", "// a = 1;\nb"), ("  //a\nb", "  a\nb")] {
+        let mut modal = Modal::default();
+        modal.set_style(Style::Vim);
+        modal.note = Some("// ");
+        let mut text = text.to_string();
+        modal.follow(&text, 0, 0);
+        for key in "gcc".chars() {
+            modal.key(Key::Char(key), &mut text);
+        }
+        assert_eq!(text, commented);
+    }
+}
+
 #[test]
 fn vim_moves() {
     check(Style::Vim, &[

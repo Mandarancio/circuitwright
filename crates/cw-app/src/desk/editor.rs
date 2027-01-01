@@ -1,60 +1,74 @@
 //! The code editor: highlighted text with line numbers, the current line
 //! and the problems marked where they are.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use eframe::egui::{self, Color32, Margin, Rect, Shape, Stroke, pos2, vec2};
-use egui::text::{CCursor, CCursorRange};
-use egui_extras::syntax_highlighting::{CodeTheme, SyntectSettings, highlight_with};
+use egui::FontId;
+use egui::text::{CCursor, CCursorRange, LayoutJob, LayoutSection, TextFormat};
 
 use super::command::Command;
 use super::helper::{self, Helper};
 use super::modes::Modes;
 use super::rich;
 use crate::theme;
-use crate::workbench::{Workbench, language_for};
+use crate::workbench::Workbench;
 
-/// The `.ecl` grammar, compiled once from the bundled sublime-syntax file.
-const ECL_SYNTAX: &str = include_str!("../../grammars/ecl.sublime-syntax");
 /// The room left of the text for the line numbers.
 const GUTTER: i8 = 48;
 
-/// The theme and the syntaxes.
+/// Gives code its colours, in letters of one size.
 pub struct Highlighter {
-    theme: CodeTheme,
-    settings: SyntectSettings,
+    size: f32,
+    /// The latest pieces of code, for each is drawn many times a second.
+    made: RefCell<HashMap<u64, LayoutJob>>,
 }
 
 impl Default for Highlighter {
     fn default() -> Self {
-        let mut settings = SyntectSettings::default();
-        // The default set cannot gain a syntax after the fact, so the
-        // bundled grammar gets a set of its own. A broken bundle degrades
-        // to no highlighting rather than panicking.
-        if let Ok(grammar) =
-            syntect::parsing::SyntaxDefinition::load_from_str(ECL_SYNTAX, true, None)
-        {
-            let mut builder = syntect::parsing::SyntaxSetBuilder::new();
-            builder.add(grammar);
-            settings.ps = builder.build();
-        }
-        Self { theme: CodeTheme::dark(13.5), settings }
+        Self { size: 13.5, made: RefCell::default() }
     }
 }
 
 impl Highlighter {
     /// Sets the size of the letters.
     pub fn resize(&mut self, size: f32) {
-        self.theme = CodeTheme::dark(size);
+        self.size = size;
+        self.made.take();
     }
 
-    /// `code` with its colours.
-    pub fn job(
-        &self,
-        ctx: &egui::Context,
-        style: &egui::Style,
-        code: &str,
-        language: &str,
-    ) -> egui::text::LayoutJob {
-        highlight_with(ctx, style, &self.theme, code, language, &self.settings)
+    /// `code` with its colours. Of a language that is not known it is plain.
+    pub fn job(&self, code: &str, language: &str) -> LayoutJob {
+        /// More than that is seen at once of no window.
+        const KEPT: usize = 48;
+        let mut hasher = DefaultHasher::new();
+        (code, language).hash(&mut hasher);
+        let mut made = self.made.borrow_mut();
+        if made.len() > KEPT {
+            made.clear();
+        }
+        made.entry(hasher.finish()).or_insert_with(|| self.make(code, language)).clone()
+    }
+
+    fn make(&self, code: &str, language: &str) -> LayoutJob {
+        let mut job = LayoutJob { text: code.to_string(), ..Default::default() };
+        let font = FontId::monospace(self.size);
+        let mut add = |range: std::ops::Range<usize>, colour: Color32| {
+            if !range.is_empty() {
+                let format = TextFormat::simple(font.clone(), colour);
+                job.sections.push(LayoutSection { leading_space: 0.0, byte_range: range, format });
+            }
+        };
+        let mut done = 0;
+        for (range, colour) in cw_code::colours(language, code) {
+            add(done..range.start, theme::TEXT);
+            done = range.end;
+            add(range, theme::code(colour));
+        }
+        add(done..code.len(), theme::TEXT);
+        job
     }
 }
 
@@ -100,9 +114,9 @@ pub fn show(
         texts.next_back().filter(|text| text.chars().count() == 1).and_then(|text| text.chars().next())
     });
 
-    let language = workbench.open_file.as_deref().map_or("ecl", language_for);
+    let language = workbench.open_file.as_deref().map_or("ecl", |file| cw_code::language_of(file).map_or("", |language| language.id));
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
-        let mut job = highlighter.job(ui.ctx(), ui.style(), text.as_str(), language);
+        let mut job = highlighter.job(text.as_str(), language);
         job.wrap.max_width = f32::INFINITY;
         ui.fonts(|fonts| fonts.layout_job(job))
     };
@@ -326,26 +340,19 @@ mod tests {
 
     #[test]
     fn a_keyword_has_one_colour_wherever_it_is() {
-        let highlighter = Highlighter::default();
-        let ctx = egui::Context::default();
         let code = "board \"b\" {\n    place R1 at (1, 2)\n    place R2 at (3, 4)\n}\ntest \"t\" { node a = 1 }\ntest \"u\" { node b = 2 }\n";
-        let mut colours = Vec::new();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            let style = ctx.style();
-            let (theme, settings) = (&highlighter.theme, &highlighter.settings);
-            let job = highlight_with(ctx, &style, theme, code, "ecl", settings);
-            colours = ["place", "test", "board"]
-                .iter()
-                .flat_map(|word| code.match_indices(word))
-                .map(|(at, _)| {
-                    let section = job.sections.iter().find(|s| s.byte_range.contains(&at));
-                    section.expect("every byte is laid out").format.color
-                })
-                .collect();
-        });
+        let job = Highlighter::default().job(code, "ecl");
+        // Every byte is laid out, once and in order.
+        assert_eq!(job.sections.iter().map(|section| section.byte_range.len()).sum::<usize>(), code.len());
+        let colour = |at: usize| job.sections.iter().find(|section| section.byte_range.contains(&at)).unwrap().format.color;
+        let colours: Vec<Color32> =
+            ["place", "test", "board"].iter().flat_map(|word| code.match_indices(word)).map(|(at, _)| colour(at)).collect();
         assert_eq!(colours.len(), 5);
         assert!(colours.windows(2).all(|pair| pair[0] == pair[1]), "{colours:?}");
         assert_ne!(colours[0], theme::TEXT);
+        // What is in no language that we know is plain.
+        let plain = Highlighter::default().job("fn main() {}", "");
+        assert!(plain.sections.iter().all(|section| section.format.color == theme::TEXT));
     }
 
     #[test]

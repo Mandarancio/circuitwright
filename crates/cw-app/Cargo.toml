@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 cw-ai = { path = "../cw-ai" }
 cw-build = { path = "../cw-build" }
+cw-code = { path = "../cw-code" }
 cw-core = { path = "../cw-core" }
 cw-lang = { path = "../cw-lang" }
 cw-lsp = { path = "../cw-lsp" }
@@ -15,8 +16,6 @@ cw-netlist = { path = "../cw-netlist" }
 cw-sim = { path = "../cw-sim" }
 cw-thermal = { path = "../cw-thermal" }
 ab_glyph = "0.2"
-egui_extras = { version = "0.32", features = ["syntect"] }
-syntect = "5.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 cw-kicad = { path = "../cw-kicad" }
 cw-parts = { path = "../cw-parts" }

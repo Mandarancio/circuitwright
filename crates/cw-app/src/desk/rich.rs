@@ -384,8 +384,9 @@ pub fn code(ui: &mut Ui, text: &str, language: &str, highlighter: &Highlighter) 
     frame.inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::ScrollArea::horizontal().show(ui, |ui| {
-            let language = if language.is_empty() { "ecl" } else { language };
-            let mut job = highlighter.job(ui.ctx(), ui.style(), text.trim_end(), language);
+            let named = cw_code::Language::named(language).map_or("", |language| language.id);
+            let language = if language.is_empty() { "ecl" } else { named };
+            let mut job = highlighter.job(text.trim_end(), language);
             job.wrap.max_width = f32::INFINITY;
             ui.add(Label::new(job).selectable(true).extend());
         });

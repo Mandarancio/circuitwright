@@ -14,6 +14,7 @@ members = [
     "crates/cw-lsp",
     "crates/cw-build",
     "crates/cw-cli",
+    "crates/cw-code",
     "crates/cw-thermal",
     "crates/cw-view3d",
     "crates/cw-app",

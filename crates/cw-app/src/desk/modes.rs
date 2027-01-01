@@ -73,6 +73,7 @@ impl Modes {
             self.at = Some((editor, workbench.open_file.clone()));
             self.given = None;
         }
+        self.modal.note = workbench.open_file.as_deref().and_then(cw_code::language_of).map(|language| language.comment);
         let mut state = egui::TextEdit::load_state(ui.ctx(), editor).unwrap_or_default();
         let range = state.cursor.char_range().unwrap_or_default();
         let has = (range.primary.index, range.secondary.index);

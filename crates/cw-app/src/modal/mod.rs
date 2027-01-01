@@ -149,6 +149,8 @@ pub struct Modal {
     goal: Option<usize>,
     /// The command as far as it has come.
     keys: Vec<Key>,
+    /// What begins a comment in the language of the text, `# ` if none is said.
+    pub note: Option<&'static str>,
     /// The line below: `:`, `/` or `?`, and what is written there.
     line: Option<(char, String)>,
     register: String,
@@ -647,7 +649,10 @@ impl Modal {
             starts.push(next);
         }
         starts.retain(|start| text.get(*start).is_some_and(|c| *c != '\n'));
-        let noted = |start: &usize| text.get(line_text(text, *start)) == Some(&'#');
+        // What begins a comment, and the same without the space after it.
+        let note: Vec<char> = self.note.unwrap_or("# ").chars().collect();
+        let sign = note.iter().filter(|c| **c != ' ').count();
+        let noted = |start: &usize| text[line_text(text, *start)..].starts_with(&note[..sign]);
         let uncomment = starts.iter().all(noted);
         let column = starts.iter().map(|start| line_text(text, *start) - start).min().unwrap_or(0);
         for start in starts.into_iter().rev() {
@@ -659,10 +664,10 @@ impl Modal {
                     (start, if tab { 1 } else { spaces }, String::new())
                 }
                 _ if uncomment => {
-                    let sign = line_text(text, start);
-                    (sign, 1 + usize::from(text.get(sign + 1) == Some(&' ')), String::new())
+                    let at = line_text(text, start);
+                    (at, sign + usize::from(text.get(at + sign) == Some(&' ')), String::new())
                 }
-                _ => (start + column, 0, "# ".to_string()),
+                _ => (start + column, 0, note.iter().collect()),
             };
             let count = new.chars().count();
             text.splice(place..place + out, new.chars());
