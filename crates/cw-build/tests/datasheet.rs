@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use common::{Server, ollama};
 use cw_ai::Provider;
-use cw_build::{Design, datasheet, reference, rules};
+use cw_build::{Design, behaviours, datasheet, draft, reference, rules};
 
 const CODE: &str = "part AP2112K { left 1 VIN, 3 EN\n right 5 VOUT\n bottom 2 GND }\nVCC = 5V\nU7 = AP2112K\n\
     VCC -- (U7.VIN, U7.EN)\nU7.GND -- GND\nR1 = 1k\nU7.VOUT -- R1 -- GND\n";
@@ -217,4 +217,65 @@ fn a_data_sheet_is_fetched_into_the_project_even_from_a_page_about_it() {
     assert_eq!(other, folder.join("datasheets/AP2112-2.pdf"));
     let error = datasheet::fetch(&entry, &address, Some("../../x"), Reach::Anywhere).unwrap_err();
     assert!(error.contains("page of the web"), "{error}");
+}
+
+/// A sensor whose registers a language model lists, some of them made up.
+#[test]
+fn a_model_is_drafted_with_what_to_compare() {
+    if !poppler() {
+        return;
+    }
+    let (entry, file) = project();
+    std::fs::write(&entry, "part TMP102 { left 1 SDA, 2 SCL, 3 ADD0\n right 4 VDD, 5 GND }\nU2 = TMP102\nU2.GND -- GND\n").unwrap();
+    let pages = [
+        "TMP102 digital temperature sensor",
+        "I2C address. With ADD0 at ground the slave address is 1001000. Register map: 0x00 Temperature Register, read only, \
+         0x01 Configuration Register, read/write, reset value 60A0h",
+        "Package dimensions and ordering information",
+    ];
+    std::fs::write(&file, pdf(&pages)).unwrap();
+    let answer = r#"{"about": "Temperature sensor", "bus": "I2C", "address": "0x48", "pins": {"sda": "SDA", "scl": "scl"},
+        "inputs": [{"name": "temperature", "unit": "°C", "min": -40, "max": 125, "start": 25}, {"name": "Bad name", "min": 0, "max": 1}],
+        "registers": [
+        {"number": "0x00", "about": "Temperature", "bits": 16, "start": null, "read": "floor(temperature / 0.0625) * 16", "page": 1,
+         "quote": "0x00 Temperature Register, read only"},
+        {"number": 1, "about": "Configuration", "bits": 16, "start": "0x60A0", "write": true, "page": 2, "quote": "0x01 Configuration Register, read/write"},
+        {"number": "0x10", "bits": 16, "read": "open(\"/etc/passwd\")", "page": 2, "quote": "0x01 Configuration Register"},
+        {"number": "0x03", "bits": 16, "start": "0x4B00", "page": 2, "quote": "0x01 Configuration Register"},
+        {"number": "0x0F", "start": "0x33", "page": 2, "quote": "WHO_AM_I register with a fixed value"},
+        {"number": "0x05", "bits": 12, "page": 2, "quote": "0x01 Configuration Register"}]}"#;
+    let server = Server::new(vec![ollama(&["I see."]), ollama(&[answer])]);
+    let done = draft::extract(&entry, &model(&server), &file, None, None, &AtomicBool::new(false)).unwrap();
+    let text = &done.draft.text;
+    assert_eq!((done.draft.name.as_str(), &done.pages), ("tmp102", &vec![2]));
+    assert!(!server.asked().join("").contains("Package dimensions"), "only the page that matters goes out");
+    let left_out = done.left_out.join("\n");
+    for why in ["“WHO_AM_I register with a fixed value” is not in", "12 bits are not", "`Bad name`", "register 0x10"] {
+        assert!(left_out.contains(why), "{why}: {left_out}");
+    }
+    assert!(text.contains("page 2: “0x00 Temperature Register, read only”") && text.contains("read = "), "{text}");
+    assert!(!text.contains("read = \"open"), "{text}");
+    let checks = done.draft.checks().join("\n");
+    for check in ["the address by how its pins", "start of register 0x03: page 2 does not show 0x4B00", "in bits there, it is 0x02", "register 0x10 is missing", "the formula of register 0x00, with"] {
+        assert!(checks.contains(check), "{check}: {checks}");
+    }
+    assert!(!checks.contains("0x48") && !checks.contains("0x60A0"), "what the page shows needs no look: {checks}");
+
+    // It waits, and nothing uses it until the user says so.
+    assert!(entry.with_file_name("models").join("proposed/tmp102.toml").exists());
+    let lowered = Design::open_unrouted(&entry).lowered.unwrap();
+    assert_eq!(behaviours::lines(&lowered, "tmp102"), ["behaviour U2 \"models/tmp102.toml\""]);
+    assert!(behaviours::approve(&entry, "tmp102", Some("another")).is_err());
+    behaviours::approve(&entry, "tmp102", Some(text)).unwrap();
+    let code = std::fs::read_to_string(&entry).unwrap() + "behaviour U2 \"models/tmp102.toml\"\n";
+    std::fs::write(&entry, code).unwrap();
+    let design = Design::open_unrouted(&entry);
+    assert!(design.problems.iter().all(|problem| !problem.message.contains("toml")), "{:?}", design.problems);
+    assert!(behaviours::lines(design.lowered.as_ref().unwrap(), "tmp102").is_empty());
+
+    // Nothing that the text bears out is no model.
+    let server = Server::new(vec![ollama(&[r#"{"bus": "i2c", "address": "0x48", "registers": []}"#])]);
+    let failed = draft::extract(&entry, &model(&server), &file, None, None, &AtomicBool::new(false));
+    assert!(failed.unwrap_err().contains("no registers"));
+    std::fs::remove_dir_all(entry.parent().unwrap()).unwrap();
 }

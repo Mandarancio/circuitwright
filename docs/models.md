@@ -59,6 +59,20 @@ A formula has the inputs by their names, `register(0x01)` for what is in another
 the usual `floor`, `round`, `sqrt`, `exp`, `ln`, `if … { … } else { … }`, `&`, `|` and `<<`. Write numbers that you divide by with a point: `4.0`.
 A negative number becomes its two's complement in the width of the register. A formula reads no files and runs only for a moment.
 
+## From a data sheet
+
+A language model can write the first draft:
+
+- In the window: pick the chip, then **Parts**, **Model of a chip from its data sheet…**. It uses the model of the
+  [Assistant](assistants.md), which gets the text of the pages with the registers.
+- On the command line: `circuitwright-cli model extract tmp102.pdf --part U2`.
+- The Assistant does it when you ask, and so can an assistant over [MCP](assistants.md).
+
+The draft waits in `models/proposed` and does nothing. Of what the language model says, only registers are taken whose quote
+is in the data sheet, and the quote is above each one. What the pages do not show plainly has a line `# Check: …`; every formula
+has one, for a program cannot tell whether it is right. Compare these, then **Approve** the draft in **Problems**: that puts it in
+`models` and adds the line `behaviour` to the code. Only you can approve it; an assistant cannot.
+
 ## SPI
 
 ```toml

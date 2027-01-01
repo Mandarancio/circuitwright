@@ -28,7 +28,7 @@
 - **Firmware:** the program of an RP2040 or RP2350 runs on the circuit, [live](simulation.md#firmware) with
   glowing LEDs, buttons to press and its console, and in tests.
 - **Models of sensors:** a chip on I2C or SPI answers by [a small file](models.md) with its registers. What it measures
-  has a slider, and tests set it.
+  has a slider, and tests set it. A language model can draft it from the data sheet, for you to compare and approve.
 - **Electronics only, or both:** a project can begin as either and become the other. A chip that takes
   a program is found, and gets one to start from that knows the pins of your board.
 - **FPGAs:** ports by net, and the file of pins for Lattice's iCE40 and ECP5. A design in Verilog [runs on the circuit](simulation.md#fpgas),

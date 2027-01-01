@@ -36,6 +36,7 @@ not find the program, give its whole path, from `which circuitwright-cli`:
 | `tools` | the other programs, such as ngspice and Verilator: which are there, and how to install the rest |
 | `programs`, `add_program`, `remove_program` | [firmware and FPGA designs](simulation.md#firmware): which chips take one, and making the project mixed or electronics only |
 | `rules`, `rule_guide`, `propose_rule` | the linter's rules, and new ones to suggest |
+| `models`, `model_guide`, `propose_model` | [models of chips](models.md) on I2C and SPI, and new ones to suggest |
 | `read_datasheet`, `learn_rules` | what to suggest, from a PDF or a reference design |
 | `build` | the files for KiCad and for the board maker |
 | `import_kicad`, `export_kicad` | a project from KiCad, and one to go on with there |
@@ -45,6 +46,7 @@ not find the program, give its whole path, from `which circuitwright-cli`:
 Each answers with the JSON of the [command](cli.md) that does the same.
 
 - `write_code` writes only `.ecl` files, and only within the project's folder.
+- `propose_model` suggests the [model of a chip](models.md), which only you can approve, too.
 - `propose_rule` and `learn_rules` suggest [rules of the linter](rules.md) for the
   project. Each waits in `rules/proposed` and does nothing until you
   approve it: in the application's list of problems, which shows what it would

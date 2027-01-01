@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cw_ai::Provider;
-use cw_build::{Design, datasheet, reference};
+use cw_build::{Design, datasheet, draft, reference};
 use cw_parts::online::{self, Offer};
 use cw_parts::web::Reach;
 
@@ -71,10 +71,7 @@ pub fn rules_from(
     tell: &dyn Fn(String),
 ) -> String {
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let picked = picked.and_then(|picked| {
-        let lowered = Design::open_unrouted(entry).lowered?;
-        cw_doc::learn::chips(&lowered).into_iter().find(|chip| chip.reference == picked)
-    });
+    let picked = picked.and_then(|picked| chip(entry, &picked));
     let pdf = file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
     if !pdf {
         // The design calls it otherwise, but has the same symbol.
@@ -118,6 +115,42 @@ fn read_sheet(
                 count => format!("; {count} left out that the text does not bear out"),
             };
             format!("{name}, for {}: {}{left_out}", done.chip.symbol, rules(done.proposed.len()))
+        }
+    }
+}
+
+/// The chip of the project that is picked, if it is one.
+fn chip(entry: &Path, picked: &str) -> Option<cw_doc::learn::Chip> {
+    let lowered = Design::open_unrouted(entry).lowered?;
+    cw_doc::learn::chips(&lowered).into_iter().find(|chip| chip.reference == picked)
+}
+
+/// Has the model of a chip on a bus drafted from its data sheet, and says in
+/// a word what came of it.
+pub fn model_from(
+    entry: &Path,
+    file: &Path,
+    picked: Option<String>,
+    provider: &Provider,
+    stop: &AtomicBool,
+    tell: &dyn Fn(String),
+) -> String {
+    if provider.model.is_empty() {
+        return NO_MODEL.into();
+    }
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let at = if provider.is_local() { "on this computer".into() } else { format!("at {}", provider.host()) };
+    tell(format!("{} {at} is reading {name}…", provider.model));
+    let picked = picked.and_then(|picked| chip(entry, &picked));
+    let part = picked.as_ref().map(|chip| chip.reference.as_str());
+    match draft::extract(entry, provider, file, part, None, stop) {
+        Err(error) => format!("{name}: {error}"),
+        Ok(done) => {
+            let left_out = match done.left_out.len() {
+                0 => String::new(),
+                count => format!("; {count} left out that the text does not bear out"),
+            };
+            format!("{name}: a model of {} to compare and approve in Problems{left_out}", done.chip.symbol)
         }
     }
 }

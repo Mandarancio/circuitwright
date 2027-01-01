@@ -12,6 +12,7 @@ mod mcp;
 mod netlist;
 mod part;
 mod project;
+mod behaviour;
 mod rule;
 mod symbol;
 
@@ -25,6 +26,7 @@ use apply::ChangeSetSource;
 use cw_build::export::Extras;
 use part::PartCommand;
 use project::BoardCommand;
+use behaviour::ModelCommand;
 use rule::RuleCommand;
 use symbol::SymbolCommand;
 
@@ -90,6 +92,16 @@ circuit code:
   datasheet <file.pdf|https://…> [--part <name>] [--pages 3-5,9]
                                    the pages that say what goes around a chip
   rule approve|reject <name>       put a suggested rule in force, or delete it
+  model list                       the models of chips on I2C and SPI that the code
+                                   uses, and those that wait for approval
+  model guide                      how a model is written, in Markdown
+  model propose <name> <file>|-    suggest a model; nothing uses it until it is
+                                   approved
+  model extract <file.pdf|https://…> [--part <name>] [--pages 3-5,9]
+                                   draft the model of a chip from its data sheet,
+                                   whose pages go to the language model as with
+                                   rule extract
+  model approve|reject <name>      put it in models/, or delete it
   mcp                              serve an AI assistant on stdin and stdout, by
                                    the Model Context Protocol
   lsp                              serve an editor on stdin and stdout by the
@@ -157,7 +169,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    // Only `apply -` and `rule propose … -` read standard input; nothing else waits on a terminal.
+    // Only `apply -`, `rule propose … -` and `model propose … -` read standard input; nothing else waits on a terminal.
     let mut stdin = String::new();
     if reads_stdin(&args)
         && let Err(error) = std::io::stdin().lock().read_to_string(&mut stdin)
@@ -182,7 +194,7 @@ fn main() -> ExitCode {
     ExitCode::from(output.code)
 }
 
-/// Whether the command line asks to read a change set or a rule from stdin.
+/// Whether the command line asks to read a change set, a rule or a model from stdin.
 fn reads_stdin(args: &[String]) -> bool {
     matches!(
         parse(args),
@@ -190,7 +202,7 @@ fn reads_stdin(args: &[String]) -> bool {
             command: Command::Apply {
                 source: ChangeSetSource::Stdin,
                 ..
-            } | Command::Rule(RuleCommand::Propose { file: None, .. }),
+            } | Command::Rule(RuleCommand::Propose { file: None, .. }) | Command::Model(ModelCommand::Propose { file: None, .. }),
             ..
         })
     )
@@ -280,6 +292,8 @@ enum Command {
     Part(PartCommand),
     /// The linter's rules.
     Rule(RuleCommand),
+    /// Models of chips on a bus.
+    Model(ModelCommand),
     /// Pages of a data sheet.
     Datasheet {
         from: PathBuf,
@@ -323,6 +337,7 @@ impl Command {
             Self::Components => "components",
             Self::Part(command) => command.name(),
             Self::Rule(command) => command.name(),
+            Self::Model(command) => command.name(),
             Self::Datasheet { .. } => "datasheet",
             Self::Format { .. } => "fmt",
         }
@@ -395,6 +410,7 @@ fn run(args: &[String], cwd: &Path, stdin: &str) -> Output {
         Command::Components => netlist::components(cwd, line.project.as_deref()),
         Command::Part(command) => part::run(cwd, project, command),
         Command::Rule(command) => rule::run(cwd, project, command, stdin),
+        Command::Model(command) => behaviour::run(cwd, project, command, stdin),
         Command::Datasheet { from, part, pages } => {
             rule::datasheet(cwd, project, from, part.as_deref(), pages.as_deref())
         }
@@ -536,6 +552,7 @@ fn parse(args: &[String]) -> Result<CommandLine, String> {
             Ok(Command::Datasheet { from: PathBuf::from(from), part, pages })
         }
         ["datasheet", ..] => Err("datasheet needs a PDF".to_string()),
+        ["model", words @ ..] => ModelCommand::parse(words).map(Command::Model),
         ["rule", words @ ..] => RuleCommand::parse(words).map(Command::Rule),
         ["part", words @ ..] => PartCommand::parse(words).map(Command::Part),
         ["fmt", options @ ..] => {

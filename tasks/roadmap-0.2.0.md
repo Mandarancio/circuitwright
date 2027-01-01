@@ -107,7 +107,7 @@ Done when an example with a light and a button runs from the window, and passes 
 - [x] `bus` checks, and a trace of the bytes
 - [x] Formulas in Rhai for what is in a register, with limits on work and memory
 - [ ] Scripts for what registers cannot say, such as commands or a measurement that takes time
-- [ ] Drafts from a data sheet, in `models/proposed`, for the user alone to approve, as with rules
+- [x] Drafts from a data sheet, in `models/proposed`, for the user alone to approve, as with rules
 - [x] The test programs I2C read and SPI read
 
 Done when firmware reads a modelled sensor while the user moves its slider.

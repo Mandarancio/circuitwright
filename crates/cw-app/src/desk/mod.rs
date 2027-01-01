@@ -570,6 +570,7 @@ impl Desk {
                 self.shelf.making = Some(Making::fresh());
             }
             Command::SuggestRules => self.suggest_rules(),
+            Command::DraftModel => self.draft_model(),
             Command::ImportParts => self.shelf.import = Some(Import::default()),
             Command::Fit => {
                 if let Some((id, view)) = area.and_then(|id| Some((id, self.layout.view(id)?))) {
@@ -774,6 +775,25 @@ impl Desk {
         });
     }
 
+    /// Asks for the data sheet of a chip and has its model drafted from it.
+    /// While something is read, stops that.
+    fn draft_model(&mut self) {
+        if let Some((_, stop)) = &self.reading {
+            stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let Some(entry) = self.workbench.first_file().map(Path::to_path_buf) else {
+            self.workbench.message = Some("Models are for a project of code: open one first".into());
+            return;
+        };
+        let picked = self.workbench.selected.clone();
+        let dialog = rfd::FileDialog::new().set_title("The data sheet of a chip on I2C or SPI").add_filter("Data sheets", &["pdf"]);
+        self.read_for_rules(move |provider, stop, tell| {
+            let file = dialog.pick_file()?;
+            Some(suggest::model_from(&entry, &file, picked, provider, stop, tell))
+        });
+    }
+
     /// Does what the catalogue asks for: has rules made of the data sheet of
     /// a part, or stops that.
     fn learn_from_catalogue(&mut self) {
@@ -909,7 +929,7 @@ impl Desk {
             ui.separator();
             items(ui, &self.keys, &[NewPart, ImportParts], commands);
             ui.separator();
-            items(ui, &self.keys, &[SuggestRules], commands);
+            items(ui, &self.keys, &[SuggestRules, DraftModel], commands);
         });
         ui.menu_button("View", |ui| {
             let views: Vec<Command> = self.views().map(Show).collect();
@@ -1036,12 +1056,15 @@ impl Desk {
                         commands.push(Command::Show(View::Live));
                     }
                 }
-                let suggested = self.workbench.suggested.len();
-                if suggested > 0 {
+                let (rules, models) = (self.workbench.suggested.len(), self.workbench.models.len());
+                if rules + models > 0 {
                     ui.separator();
-                    let text = match suggested {
-                        1 => "1 suggested rule".to_string(),
-                        _ => format!("{suggested} suggested rules"),
+                    let text = match (rules, models) {
+                        (1, 0) => "1 suggested rule".to_string(),
+                        (0, 1) => "1 suggested model".to_string(),
+                        (_, 0) => format!("{rules} suggested rules"),
+                        (0, _) => format!("{models} suggested models"),
+                        _ => format!("{} suggestions", rules + models),
                     };
                     let label = egui::Label::new(text).sense(Sense::click());
                     if ui.add(label).on_hover_text("For you to approve or reject").clicked() {

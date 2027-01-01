@@ -95,7 +95,7 @@ fn proposed(entry: &Path, names: &[String]) -> Vec<Value> {
 
 /// The PDF meant by `from`: a file, or an address, whose PDF then is in the
 /// project.
-fn sheet(cwd: &Path, from: &Path, entry: impl Fn() -> Result<PathBuf, CliError>) -> Result<PathBuf, CliError> {
+pub fn sheet(cwd: &Path, from: &Path, entry: impl Fn() -> Result<PathBuf, CliError>) -> Result<PathBuf, CliError> {
     let address = from.to_string_lossy();
     if !datasheet::is_address(&address) {
         return Ok(cwd.join(from));

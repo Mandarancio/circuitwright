@@ -26,6 +26,7 @@ answer with the same JSON.
 | see the linter's rules | `rules` | `… rule list` |
 | suggest a rule | `rule_guide`, `propose_rule` | `circuitwright-cli rule guide`, `… rule propose <name> <file>` |
 | read a data sheet | `read_datasheet` | `… datasheet <file.pdf> [--part U3]` |
+| suggest how a chip answers on its bus | `model_guide`, `read_datasheet`, `propose_model` | `circuitwright-cli model guide`, `… model propose <name> <file>` |
 | rules from a reference design | `learn_rules` | `… rule learn <design> [--part U3]` |
 | find a part or footprint | `search_parts` | `circuitwright-cli part search <words> [--footprints]` |
 | see its pins and footprints | `show_part` | `circuitwright-cli part show <Lib:Name>` |

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use cw_build::behaviours;
 use cw_build::rules;
 use cw_core::schematic::{Item, Schematic, SymbolInstance};
 use cw_lang::{self as lang, diagnostic::Diagnostic};
@@ -150,6 +151,8 @@ pub struct Workbench {
     /// The rules of the linter that wait for the user's approval, each with
     /// what it would warn of.
     pub suggested: Vec<(rules::Suggestion, Vec<Diagnostic>)>,
+    /// The models of chips that wait for it.
+    pub models: Vec<behaviours::Draft>,
     /// The schematic of the last sound parse.
     pub schematic: Option<Schematic>,
     /// `schematic`, drawn.
@@ -258,6 +261,7 @@ impl Workbench {
             visited: Vec::new(),
             diagnostics: Vec::new(),
             suggested: Vec::new(),
+            models: Vec::new(),
             chips: Vec::new(),
             kind: Default::default(),
             wants_program: None,
@@ -450,6 +454,7 @@ impl Workbench {
         };
         let entry = self.sources.first().map(|source| source.path.clone());
         let rules = entry.as_deref().map_or_else(|| cw_doc::Rules::built_in().clone(), rules::of);
+        self.models = entry.as_deref().map(behaviours::drafts).unwrap_or_default();
         let suggested = entry.map(|entry| rules::suggestions(&entry, &rules)).unwrap_or_default();
         self.suggested = suggested.into_iter().map(|suggestion| (suggestion, Vec::new())).collect();
         if diagnostics.is_empty() {
@@ -1306,6 +1311,7 @@ impl Workbench {
     fn watch(&mut self, mut files: Vec<PathBuf>) {
         if let Some(entry) = self.sources.first() {
             files.extend(rules::watched(&entry.path));
+            files.extend(behaviours::watched(&entry.path));
             files.push(entry.path.with_file_name(lang::ast::KICAD_RULES));
             files.extend(lang::stackups::watched(entry.path.parent().unwrap_or(&self.root)));
         }
@@ -1335,6 +1341,28 @@ impl Workbench {
         };
         self.message = done.err();
         self.refresh();
+    }
+
+    /// Takes a suggested model of a chip into use, as the user was shown it,
+    /// with a line in the code for each such chip, or deletes it.
+    pub fn decide_model(&mut self, name: &str, approve: bool) {
+        let Some(entry) = self.sources.first().map(|source| source.path.clone()) else { return };
+        let Some(draft) = self.models.iter().find(|draft| draft.name == name) else { return };
+        let done = match approve {
+            true => behaviours::approve(&entry, name, Some(&draft.text)),
+            false => behaviours::reject(&entry, name),
+        };
+        let approved = approve && done.is_ok();
+        self.message = done.err();
+        self.refresh();
+        if !approved {
+            return;
+        }
+        let lowered = self.document.as_ref().and_then(|document| cw_doc::lower_unrouted(document).ok());
+        let lines = lowered.map(|lowered| behaviours::lines(&lowered, name)).unwrap_or_default();
+        if !lines.is_empty() {
+            self.edit_code(|editor| lines.into_iter().for_each(|line| editor.append(line)));
+        }
     }
 
     /// Takes in what other programs have changed on disk. An open file with
@@ -1368,6 +1396,7 @@ impl Workbench {
             self.load_board(&board);
         }
         let mut folders = self.sources.first().map(|entry| rules::watched(&entry.path)).unwrap_or_default();
+        folders.extend(self.sources.first().map(|entry| behaviours::watched(&entry.path)).unwrap_or_default());
         folders.extend(lang::stackups::watched(&self.root));
         let of_rules = |path: &PathBuf| has_extension(path, "toml") || folders.contains(path);
         if changed.iter().any(|path| has_extension(path, "ecl") || of_rules(path)) {
@@ -2154,6 +2183,34 @@ board "demo" {
         workbench.decide("other", false);
         assert!(workbench.suggested.is_empty() && workbench.message.is_none());
         assert_eq!(workbench.diagnostics[0].rule.as_deref(), Some("bead"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_suggested_model_is_used_once_it_is_approved() {
+        let dir = std::env::temp_dir().join(format!("cw-models-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let entry = dir.join("main.ecl");
+        std::fs::write(&entry, "part TMP102 { left 1 SDA, 2 SCL\n right 3 VDD, 4 GND }\nU2 = TMP102\nU2.GND -- GND\n").unwrap();
+        let mut workbench = Workbench::empty(dir.clone());
+        workbench.open_path(entry.clone());
+        let model = "[i2c]\n# Check: the address\naddress = 0x48\n[register.0]\nstart = 1\n";
+        behaviours::propose(&entry, "tmp102", model).unwrap();
+        behaviours::propose(&entry, "other", model).unwrap();
+        assert!(workbench.check_disk() && workbench.models.len() == 2);
+        assert_eq!(workbench.models[1].checks(), ["the address"]);
+        workbench.decide_model("other", false);
+        workbench.decide_model("tmp102", true);
+        assert!(workbench.models.is_empty() && workbench.message.is_none(), "{:?}", workbench.message);
+        assert!(workbench.buffer.contains("behaviour U2 \"models/tmp102.toml\""), "{}", workbench.buffer);
+        assert!(dir.join("models/tmp102.toml").exists() && !dir.join("models/other.toml").exists());
+        assert!(workbench.diagnostics.iter().all(|problem| !problem.message.contains("toml")), "{:?}", workbench.diagnostics);
+        // One that has changed since is not taken.
+        behaviours::propose(&entry, "tmp102", model).unwrap();
+        workbench.check_disk();
+        behaviours::propose(&entry, "tmp102", &model.replace("0x48", "0x49")).unwrap();
+        workbench.decide_model("tmp102", true);
+        assert!(workbench.message.as_ref().unwrap().contains("has changed"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -13,13 +13,13 @@ use cw_parts::web::{self, Reach};
 use serde::Deserialize;
 
 /// The most times that the model is asked about one data sheet.
-const ROUNDS: usize = 4;
+pub(crate) const ROUNDS: usize = 4;
 /// The most pages of which it gets a picture.
 const PICTURES: usize = 3;
 /// About how many tokens a picture takes.
 const PICTURE: usize = 1500;
 /// Letters and digits that a quote needs to say anything.
-const QUOTE: usize = 12;
+pub(crate) const QUOTE: usize = 12;
 
 // ----- the file ------------------------------------------------------------
 
@@ -202,7 +202,7 @@ pub fn best_pages(pages: &[String], pins: &[String]) -> Vec<usize> {
 
 /// Letters and digits only, small, for texts are broken and hyphenated in
 /// many ways.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let small = text.to_lowercase();
     small.chars().map(|c| if c == 'µ' || c == 'μ' { 'u' } else { c }).filter(|c| c.is_alphanumeric()).collect()
 }
@@ -291,10 +291,15 @@ struct Said {
 /// The JSON object with rules in an answer, which may have thoughts and
 /// marks around it.
 fn read_answer(answer: &str) -> Option<Answer> {
+    find_json(answer, |_| true)
+}
+
+/// The first JSON object in an answer that is a `T`, and right.
+pub(crate) fn find_json<T: serde::de::DeserializeOwned>(answer: &str, is_right: impl Fn(&T) -> bool) -> Option<T> {
     let answer = answer.rsplit("</think>").next().unwrap_or(answer);
     let starts = answer.char_indices().filter(|(_, c)| *c == '{').map(|(at, _)| at);
     starts.into_iter().find_map(|at| {
-        serde_json::Deserializer::from_str(&answer[at..]).into_iter::<Answer>().next()?.ok()
+        serde_json::Deserializer::from_str(&answer[at..]).into_iter::<T>().next()?.ok().filter(&is_right)
     })
 }
 
@@ -334,6 +339,15 @@ fn states(page: &str, value: &str) -> bool {
     false
 }
 
+/// The pin of a chip that a data sheet calls so.
+pub(crate) fn known_pin(chip: &Chip, pin: &str) -> Option<String> {
+    let same = |known: &&String| known.eq_ignore_ascii_case(pin.trim());
+    // An overline is written in many ways, but a sign tells two apart.
+    let signs = |text: &str| text.chars().filter(|c| "+-".contains(*c)).collect::<String>();
+    let like = |known: &&String| plain(known) == plain(pin) && signs(known) == signs(pin);
+    chip.pins.iter().find(same).or_else(|| chip.pins.iter().find(like)).cloned()
+}
+
 /// What the model says as a finding, or why it cannot be one.
 fn believe(
     said: serde_json::Value,
@@ -345,14 +359,9 @@ fn believe(
     let said: Said = serde_json::from_value(said).map_err(|error| format!("not as asked: {error}"))?;
     let mut pins = Vec::new();
     for pin in &said.pins {
-        let same = |known: &&String| known.eq_ignore_ascii_case(pin.trim());
-        // An overline is written in many ways, but a sign tells two apart.
-        let signs = |text: &str| text.chars().filter(|c| "+-".contains(*c)).collect::<String>();
-        let like = |known: &&String| plain(known) == plain(pin) && signs(known) == signs(pin);
-        let known = chip.pins.iter().find(same).or_else(|| chip.pins.iter().find(like));
-        let known = known.ok_or_else(|| format!("{} has no pin `{pin}`", chip.symbol))?;
-        if !pins.contains(known) {
-            pins.push(known.clone());
+        let known = known_pin(chip, pin).ok_or_else(|| format!("{} has no pin `{pin}`", chip.symbol))?;
+        if !pins.contains(&known) {
+            pins.push(known);
         }
     }
     if pins.is_empty() {
@@ -554,7 +563,7 @@ pub fn extract(
     Ok(Extracted { chip, read, proposed })
 }
 
-fn ask(provider: &Provider, messages: &[Message], stop: &AtomicBool) -> Result<String, String> {
+pub(crate) fn ask(provider: &Provider, messages: &[Message], stop: &AtomicBool) -> Result<String, String> {
     let mut answer = String::new();
     match cw_ai::chat(provider, messages, stop, &mut |heard| {
         if let Heard::Text(text) = heard {

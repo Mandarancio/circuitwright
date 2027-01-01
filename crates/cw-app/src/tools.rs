@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use cw_ai::Provider;
 use cw_ai::answer::Call;
-use cw_build::{Settings, datasheet, rules};
+use cw_build::{behaviours, Settings, datasheet, rules};
 use cw_lang::project::ProjectFiles;
 use cw_parts::web::{self, Reach};
 use cw_parts::{Catalogue, Filter, online};
@@ -85,6 +85,12 @@ impl Bench {
                 tell(format!("Reading {short} for rules, which takes minutes"));
                 (format!("Looked for rules in {short}"), self.learn(&first, second.as_deref(), stop))
             }
+            "learn_model" => {
+                tell(format!("Reading {short} for a model, which takes minutes"));
+                (format!("Drafted a model from {short}"), self.draft(&first, second.as_deref(), stop))
+            }
+            "model_guide" => ("Read how models are written".into(), Ok(behaviours::GUIDE.to_string())),
+            "propose_model" => (format!("Suggested the model {}", call.name), self.propose_model(&call.name, &call.text)),
             "guide" => {
                 let words = format!("{} {}", call.name, call.text);
                 let heading = words.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -261,6 +267,22 @@ impl Bench {
             told += &format!("Left out: {why}\n");
         }
         Ok(told)
+    }
+
+    fn draft(&self, from: &str, part: Option<&str>, stop: &AtomicBool) -> Result<String, String> {
+        let entry = self.entry()?;
+        let file = self.sheet(from)?;
+        let done = cw_build::draft::extract(entry, &self.provider, &file, part, None, stop)?;
+        let mut told = format!("The model {} waits for the user in Problems, who compares and approves it:\n{}\n", done.draft.name, done.draft.text);
+        for why in &done.left_out {
+            told += &format!("Left out: {why}\n");
+        }
+        Ok(told)
+    }
+
+    fn propose_model(&self, name: &str, text: &str) -> Result<String, String> {
+        behaviours::propose(self.entry()?, name, text)?;
+        Ok(format!("The model {name} waits for the user in Problems, who approves or rejects it."))
     }
 
     fn offers(&self, part: &str) -> Result<String, String> {

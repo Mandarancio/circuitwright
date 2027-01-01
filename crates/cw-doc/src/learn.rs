@@ -44,7 +44,7 @@ fn quoted(text: &str) -> String {
 }
 
 /// `text` as a part of a rule's name.
-fn slug(text: &str) -> String {
+pub fn slug(text: &str) -> String {
     let mut slug = String::new();
     for c in text.chars() {
         match c {

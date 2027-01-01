@@ -4,11 +4,13 @@
 //! The application and the command line both do it by this crate, so that
 //! they cannot come to different answers. Nothing here draws or prints.
 
+pub mod behaviours;
 pub mod bench;
 pub mod firmware;
 pub mod carried;
 pub mod checks;
 pub mod datasheet;
+pub mod draft;
 pub mod edit;
 pub mod reuse;
 pub mod export;

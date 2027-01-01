@@ -45,6 +45,7 @@ pub enum Command {
     ImportParts,
     /// Has the linter's rules made out of a data sheet or a good design.
     SuggestRules,
+    DraftModel,
     Show(View),
     Fit,
     SplitRight,
@@ -70,7 +71,7 @@ impl Command {
         let mut all = vec![Simulate, RunLive, BuildFirmware, BuildAndRun, Build, Projects, ImportKicad, OpenFile, SwitchFile, Save, SaveAll, NewFile];
         all.extend([ExportKicad, ExportGerbers, ExportGlb, CheckKicad, CheckSettings]);
         all.extend([GoToDefinition, FindUses, Rename, Format, Complete]);
-        all.extend([NewPart, ImportParts, SuggestRules]);
+        all.extend([NewPart, ImportParts, SuggestRules, DraftModel]);
         all.extend(View::ALL.map(Show));
         all.extend([
             Fit,
@@ -145,6 +146,7 @@ impl Command {
             Command::Format => "Format the code".into(),
             Command::NewPart => "New part…".into(),
             Command::ImportParts => "Import parts…".into(),
+            Command::DraftModel => "Model of a chip from its data sheet…".into(),
             Command::SuggestRules => "Rules from a data sheet or reference design…".into(),
             Command::Show(view) => format!("Show {}", view.name()),
             Command::Fit => "Fit view".into(),

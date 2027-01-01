@@ -167,6 +167,21 @@ would say about the project now. `rule extract` sends pages to the language mode
 of the assistant's settings, and tells where in `sent_to`; `left_out` has what the
 model said that the text does not bear out. [Rules of the linter](rules.md) has the rest.
 
+
+## Models of chips
+
+```sh
+circuitwright-cli --project thermostat model list               # those in use, and those suggested
+circuitwright-cli --project thermostat model guide              # how one is written
+circuitwright-cli --project thermostat model propose tmp102 tmp102.toml
+circuitwright-cli --project thermostat model extract tmp102.pdf --part U2   # from a data sheet, or https://…
+circuitwright-cli --project thermostat model approve tmp102     # or reject
+```
+
+[A model](models.md) lets a sensor on I2C or SPI answer the firmware. A suggested one does nothing until you approve it; `check`
+lists what to compare with the data sheet first, and `model approve` says which line to add to the code. `model extract` sends
+pages to the language model of the Assistant's settings, as `rule extract` does.
+
 ## Parts
 
 ```sh

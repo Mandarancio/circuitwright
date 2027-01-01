@@ -1056,8 +1056,8 @@ fn results(ui: &mut Ui, rect: Rect, view: View, context: &mut Context) {
     }
 }
 
-/// The rules that someone suggests for the project, for the user to decide
-/// on.
+/// The rules, and the models of chips, that someone suggests for the
+/// project, for the user to decide on.
 fn suggested(ui: &mut Ui, workbench: &mut Workbench) {
     let mut decided = None;
     let mut goal = None;
@@ -1099,7 +1099,40 @@ fn suggested(ui: &mut Ui, workbench: &mut Workbench) {
             });
         }
     }
-    if !workbench.suggested.is_empty() {
+    let mut model = None;
+    for draft in &workbench.models {
+        ui.horizontal_wrapped(|ui| {
+            icons::dot(ui, theme::FAINT);
+            ui.weak("Suggested model");
+            ui.strong(&draft.name);
+            match &draft.model {
+                Ok(known) => ui.label(&known.about),
+                Err(error) => ui.label(format!("cannot be read: {error}")),
+            };
+            if draft.replaces {
+                ui.colored_label(theme::WARN, "replaces the model there is");
+            }
+            let hint = "Puts it in the project's folder models, and a line `behaviour` in the code for each such chip";
+            if draft.model.is_ok() && ui.small_button("Approve").on_hover_text(hint).clicked() {
+                model = Some((draft.name.clone(), true));
+            }
+            if ui.small_button("Reject").on_hover_text("Deletes the suggestion").clicked() {
+                model = Some((draft.name.clone(), false));
+            }
+        });
+        ui.indent(("model", &draft.name), |ui| {
+            for check in draft.checks() {
+                ui.colored_label(theme::WARN, format!("Check {check}"));
+            }
+            ui.collapsing("The model, with its sources", |ui| {
+                ui.add(egui::Label::new(RichText::new(&draft.text).monospace()).selectable(true));
+            });
+        });
+    }
+    if let Some((name, approve)) = model {
+        workbench.decide_model(&name, approve);
+    }
+    if !workbench.suggested.is_empty() || !workbench.models.is_empty() {
         ui.separator();
     }
     if let Some((name, approve)) = decided {
