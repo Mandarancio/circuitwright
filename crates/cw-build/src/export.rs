@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 use cw_core::geometry::Degrees;
 use cw_core::schematic::{Item, LabelKind, Property, SymbolInstance, SymbolInstanceRef, is_ground};
 use cw_doc::Lowered;
-use cw_kicad::sch::{
-    KICAD10_VERSION, LibSymbol, SchematicFile, write_schematic,
-};
+use cw_kicad::sch::{KICAD10_VERSION, LibSymbol, PinType, SchematicFile, write_schematic};
 use cw_netlist::Netlist;
 use cw_pcb::Board;
 
@@ -85,27 +83,47 @@ fn supply_symbol(id: &str, ground: bool, library: &[LibSymbol]) -> LibSymbol {
     LibSymbol { lib_id: id.into(), ..like.expect("a symbol the program brings along").clone() }
 }
 
+/// The nets that an output of a part feeds, by name.
+fn driven(lowered: &Lowered) -> BTreeSet<String> {
+    let netlist = cw_netlist::resolve(&lowered.schematic, &lowered.library);
+    let part = |id| {
+        let mut items = lowered.schematic.items.iter();
+        items.find_map(|item| match item {
+            Item::Symbol(symbol) if symbol.uuid == id => Some(symbol),
+            _ => None,
+        })
+    };
+    let feeds = |pin: &cw_netlist::PinRef| {
+        let Some(part) = part(pin.symbol).filter(|part| !part.lib_id.starts_with(SUPPLY)) else { return false };
+        let lib = lowered.library.iter().find(|lib| lib.lib_id == part.lib_id);
+        let pin = lib.and_then(|lib| lib.pins.iter().find(|other| other.number == pin.number));
+        pin.is_some_and(|pin| pin.pin_type == PinType::PowerOut)
+    };
+    netlist.nets.iter().filter(|net| net.pins.iter().any(feeds)).map(|net| net.name.clone()).collect()
+}
+
 /// The schematic of a design as the root sheet of the KiCad project `name`.
 ///
 /// A supply is two things there: the label that names its net, which is
 /// written as a power symbol, and the symbol that holds its voltage. The
 /// second becomes a power flag, which tells KiCad's rules that the net is fed.
+/// Where a part feeds the net, as a regulator does, KiCad would take the flag
+/// for a second output: there it is one more power symbol.
 pub fn sheet(lowered: &Lowered, name: &str) -> SchematicFile {
     let mut document = lowered.schematic.clone();
     document.version = KICAD10_VERSION;
     let path = format!("/{}", document.uuid);
     let mut lib_symbols = lowered.library.clone();
+    let driven = driven(lowered);
     let mut flags = 0;
     let mut used = BTreeSet::new();
     for item in &mut document.items {
         let Item::Symbol(symbol) = item else { continue };
         if symbol.lib_id.starts_with(SUPPLY) {
-            let net = property(symbol, "Value").unwrap_or_default();
-            let net_name = net.to_string();
+            let net = property(symbol, "Value").unwrap_or_default().to_string();
             let id = format!("power:{net}");
-            if !used.contains(&id) {
-                lib_symbols.push(supply_symbol(&id, is_ground(net), &lowered.library));
-                used.insert(id);
+            if used.insert(id.clone()) {
+                lib_symbols.push(supply_symbol(&id, is_ground(&net), &lowered.library));
             }
             flags += 1;
             let hidden = |name: &str, value: String| Property {
@@ -113,12 +131,16 @@ pub fn sheet(lowered: &Lowered, name: &str) -> SchematicFile {
                 value,
                 hidden: true,
             };
+            let (mark, value, lib_id) = match driven.contains(&net) {
+                true => ("#SUP", net.as_str(), id.as_str()),
+                false => ("#FLG", "PWR_FLAG", FLAG),
+            };
+            let named = [hidden("Reference", format!("{mark}{flags:02}")), hidden("Value", value.into())];
+            symbol.lib_id = lib_id.into();
             symbol.properties.retain(|property| property.name == "Voltage");
-            symbol.properties.insert(0, hidden("Reference", format!("#FLG{flags:02}")));
-            symbol.properties.insert(1, hidden("Value", "PWR_FLAG".into()));
+            symbol.properties.splice(0..0, named);
             // For who reads it again: whose voltage it is.
-            symbol.properties.push(hidden(SUPPLIES, net_name));
-            symbol.lib_id = FLAG.into();
+            symbol.properties.push(hidden(SUPPLIES, net));
             // Beside the supply's own symbol, not over it.
             symbol.at.rotation = Degrees(90.0);
         }

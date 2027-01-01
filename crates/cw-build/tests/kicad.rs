@@ -87,12 +87,11 @@ fn kicad_reads_the_examples() {
     }
 }
 
-/// The supplies are driven: no error of KiCad's rules is about power.
-#[test]
-fn supplies_have_power_flags() {
-    let dir = scratch("flags");
+/// The errors that KiCad's rules find in the schematic of `code`.
+fn errors(name: &str, code: &str) -> Option<String> {
+    let dir = scratch(name);
     let entry = dir.join("main.ecl");
-    std::fs::write(&entry, "VCC = 5V\nR1 = 1k\nVCC -- R1 -- GND\n").unwrap();
+    std::fs::write(&entry, code).unwrap();
     let design = Design::open_unrouted(&entry);
     export::build(design.lowered.as_ref().unwrap(), &dir, "p", Extras::default()).unwrap();
     let report = dir.join("erc.json");
@@ -101,8 +100,30 @@ fn supplies_have_power_flags() {
         .arg(&report)
         .arg(dir.join("p.kicad_sch"))
         .output();
-    let Ok(run) = run else { return eprintln!("skipped: no kicad-cli") };
+    let Ok(run) = run else {
+        eprintln!("skipped: no kicad-cli");
+        return None;
+    };
     let told = String::from_utf8_lossy(&run.stderr).to_string();
-    let report = std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("no report: {told}"));
+    Some(std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("no report: {told}")))
+}
+
+/// The supplies are driven: no error of KiCad's rules is about power.
+#[test]
+fn supplies_have_power_flags() {
+    let Some(report) = errors("flags", "VCC = 5V\nR1 = 1k\nVCC -- R1 -- GND\n") else { return };
     assert!(!report.contains("power_pin_not_driven"), "{report}");
+}
+
+/// A supply that a regulator feeds has one output on it, not two.
+#[test]
+fn a_regulator_drives_its_supply_alone() {
+    if !cw_pcb::library::installed() {
+        return eprintln!("skipped: no KiCad");
+    }
+    let code = "V5 = 5V\nV3 = 3.3V\nU1 = \"Regulator_Linear:AP2112K-3.3\"\nR1 = 1k\nV5 -- (U1.VIN, U1.EN)\nU1.GND -- GND\nU1.VOUT -- V3 -- R1 -- GND\n";
+    let Some(report) = errors("regulator", code) else { return };
+    for wrong in ["pin_to_pin", "power_pin_not_driven", "duplicate"] {
+        assert!(!report.contains(wrong), "{wrong}: {report}");
+    }
 }

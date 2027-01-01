@@ -49,12 +49,12 @@ impl Symbols {
             };
             let power = symbols.entries.get(entry).is_some_and(|entry| lists(entry, "power").next().is_some());
             if power {
-                if id.ends_with(":PWR_FLAG") {
-                    let volts = cw_lang::units::parse_value(property("Voltage"), cw_lang::Span::new(0, 0));
-                    if let Some(volts) = volts {
-                        symbols.volts.insert(property(crate::export::SUPPLIES).to_string(), volts.scaled());
-                    }
-                } else {
+                // The symbol of ours that has a supply's voltage.
+                let volts = cw_lang::units::parse_value(property("Voltage"), cw_lang::Span::new(0, 0));
+                if let Some(volts) = volts {
+                    symbols.volts.insert(property(crate::export::SUPPLIES).to_string(), volts.scaled());
+                }
+                if !id.ends_with(":PWR_FLAG") {
                     symbols.supplies.insert(property("Value").to_string());
                 }
                 continue;
