@@ -106,6 +106,101 @@ range = [0, 3.3]
 start = 1.0
 ```
 
+## Scripts
+
+Some chips have no registers, but take commands. Others need time for a measurement, or have a memory. For these a model has a
+`script`: functions in [Rhai](https://rhai.rs/book), which the bus calls. This one is a sensor that is asked with the command
+24 00, measures for 15 ms, and answers with a sum behind each value:
+
+```toml
+about = "Temperature sensor with commands, I2C"
+source = "Sensirion, SHT3x-DIS data sheet"
+script = '''
+const TAKES = 15.0;
+
+fn start() { this.due = -1.0; }
+fn write(bytes) {
+    if bytes == [0x24, 0x00] { this.due = now() + TAKES; }
+}
+fn ready(reading) { !reading || this.due >= 0.0 && now() >= this.due }
+fn read() {
+    let steps = ((temperature + 45.0) / 175.0 * 65535.0).to_int();
+    let bytes = [steps >> 8, steps & 0xFF];
+    bytes + [crc8(bytes, 0x31, 0xFF)]
+}
+'''
+
+[i2c]
+address = 0x44
+
+[input.temperature]
+unit = "°C"
+range = [-40, 125]
+start = 25
+```
+
+Write `script` before the first `[…]`. Only the functions that the chip needs have to be there:
+
+| Function | On | Called |
+|---|---|---|
+| `start()` | both | once, before all others |
+| `write(bytes)` | I2C | with all that the microcontroller has sent, at the end of the transfer |
+| `read()` | I2C | when it begins to read: gives the list of bytes. What is read beyond its end is FF |
+| `ready(reading)` | I2C | at the chip's address: `false` if the chip does not answer now |
+| `select()`, `deselect()` | SPI | when the select line goes low, and high |
+| `bit(value)`, `byte(value)` | SPI | after each bit, and each byte, that the chip has heard |
+| `written(number, value)` | both | for a chip with registers: after the firmware has written one of them |
+
+In them, and in the formulas of registers, you can use:
+
+| | |
+|---|---|
+| `this.name` | what the chip remembers, under a name of your own |
+| `now()` | the time in milliseconds, with fractions |
+| the inputs by name, `volts("AIN0")` | what it measures |
+| `register(0x01)`, `register(0x01, value)` | what is in a register; puts something there |
+| `send(value, bits)` | on SPI: these bits go out next, the highest first. The first one at the next edge |
+| `crc8(bytes, polynomial, start)` | the sum that many sensors send with their bytes |
+
+A converter on SPI hears which input it is to measure, and answers within the same transfer:
+
+```toml
+about = "Two of the eight inputs of a 12-bit converter, SPI"
+source = "Microchip, MCP3208 data sheet"
+script = '''
+fn select() { this.bits = -1; this.channel = 0; }
+fn bit(value) {
+    if this.bits < 0 {
+        // It waits for the start bit.
+        if value == 1 { this.bits = 0; }
+        return;
+    }
+    this.bits += 1;
+    this.channel = this.channel << 1 | value;
+    if this.bits == 4 {
+        let input = switch this.channel & 7 { 0 => volts("CH0"), 1 => volts("CH1"), _ => 0.0 };
+        // Two bits pass before the value.
+        send((clamp(input / 3.3, 0.0, 1.0) * 4095.0).to_int(), 14);
+    }
+}
+'''
+
+[spi]
+select = "CS"
+clock = "CLK"
+in = "DIN"
+out = "DOUT"
+```
+
+Good to know:
+
+- A function of your own that uses `this` is called as `this.busy()`.
+- `==` binds tighter than `&`: write `(value & 3) == 1`.
+- Outside of the functions there can only be a `const`.
+- A chip has either registers, perhaps with `written`, or a script that hears all that goes over the bus.
+- A script reads no files and knows no `while`; one that takes too long is stopped. What goes wrong in it is told once, with the
+  line of the script, in the **Live** view and as a warning of the test.
+
 ## What went over the bus
 
 A test can look at the bytes, and in the **Live** view each chip on a bus has a tab beside the console, **U2 bus**, with a line for each
@@ -133,7 +228,7 @@ for. An FPGA has none: name the chip at the other end.
 
 ## What a model does not do
 
-- It answers at once. It does not take the time that a measurement takes, and never holds the clock.
+- It never holds the clock line of I2C. A measurement takes its time only with a [script](#scripts).
 - A voltage in the circuit it knows by `volts("AIN0")` alone, with the name of the pin. It is right for a net with a capacitor only
   when the net is [`analog`](firmware.md#nets-that-are-analog).
 - The microcontroller is the one that asks. An RP2040 or RP2350 that itself is the device on the bus is not simulated.

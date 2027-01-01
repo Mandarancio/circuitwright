@@ -72,6 +72,8 @@ pub enum TroubleKind {
     Floating,
     /// A program has crashed.
     Stopped,
+    /// The script of a model has gone wrong.
+    Model,
 }
 
 /// Something wrong between the program and the board.
@@ -391,6 +393,13 @@ impl Cosim {
             let running = &self.chips[chip];
             if running.engine.reacts() && !running.held && running.engine.pins() != running.shown {
                 self.pins_changed(chip, at);
+            }
+            let running = &self.chips[chip];
+            if let Some(Condition::Stopped(why)) = (running.engine.reacts() && !running.stopped).then(|| running.engine.condition()) {
+                self.chips[chip].stopped = true;
+                let reference = self.circuit.chips[chip].reference.clone();
+                let text = format!("the model of {reference} has a mistake: {why}");
+                self.troubles.push(Trouble { at, kind: TroubleKind::Model, reference, net: None, text });
             }
         }
     }

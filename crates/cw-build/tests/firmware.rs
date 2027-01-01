@@ -373,7 +373,7 @@ fn a_sensor_is_set_while_it_runs() {
 fn the_models_in_the_guide_are_read() {
     let guide = include_str!("../../../docs/models.md");
     let models: Vec<&str> = guide.split("```toml\n").skip(1).map(|rest| rest.split("```").next().unwrap()).collect();
-    assert_eq!(models.len(), 3);
+    assert_eq!(models.len(), 5);
     for model in models {
         cw_cosim::Model::parse(model).unwrap_or_else(|why| panic!("{why}\n{model}"));
     }

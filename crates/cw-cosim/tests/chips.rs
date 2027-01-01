@@ -329,3 +329,28 @@ fn a_program_that_prints_over_usb_is_heard() {
         assert_eq!(cosim.troubles(), [], "{chip} {program}");
     }
 }
+
+/// It answers to commands, and takes its time.
+#[test]
+fn firmware_waits_for_a_sensor_with_a_script() {
+    let wires = "U1.GPIO4 -- sda -- U2.SDA\nU1.GPIO5 -- scl -- U2.SCL\nR1, R2 = 4.7k\nV3 -- R1 -- sda\nV3 -- R2 -- scl\n";
+    let model = "script = \"\"\"\nfn start() { this.due = -1.0; }\nfn write(bytes) { if bytes == [0x24, 0] { this.due = now() + 15.0; } }\n\
+        fn ready(reading) { !reading || this.due >= 0.0 && now() >= this.due }\n\
+        fn read() { let all = [0x66, 0x66]; all + [crc8(all, 0x31, 0xFF), 0, 0, crc8([0, 0], 0x31, 0xFF)] }\n\"\"\"\n\
+        [i2c]\naddress = 0x44\n";
+    for chip in CHIPS {
+        let mut cosim = with_model(chip, "command", model, wires);
+        cosim.run(100 * MS).unwrap();
+        let said = text(&mut cosim);
+        assert!(["15", "16"].iter().any(|ms| said.trim() == format!("sent 2, after {ms} ms: 6666 93")), "{chip}: {said}");
+        let passed = cosim.passed().remove(1).1;
+        assert!(passed.starts_with("write 44: 24 00\nread 44: no answer\n"), "{chip}: {passed}");
+        assert!(passed.ends_with("read 44: 66 66 93 00 00 81\n"), "{chip}: {passed}");
+        assert_eq!(cosim.troubles(), [], "{chip}");
+        // What goes wrong in a script is told, once.
+        let mut cosim = with_model(chip, "command", &model.replace("bytes ==", "bytes[2] =="), wires);
+        cosim.run(30 * MS).unwrap();
+        let troubles = cosim.troubles();
+        assert!(troubles.len() == 1 && troubles[0].text.contains("the model of U2 has a mistake: `write`"), "{chip}: {troubles:?}");
+    }
+}

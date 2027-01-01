@@ -13,6 +13,7 @@ mod engine;
 mod image;
 pub mod model;
 mod rp;
+mod script;
 mod serial;
 mod talk;
 mod usb;
