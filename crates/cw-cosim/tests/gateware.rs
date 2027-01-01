@@ -203,7 +203,7 @@ fn a_design_and_firmware_talk() {
 fn asked(chip: &str, program: &str, module: &str, ports: &[(&str, &str)], wires: &str) -> Option<String> {
     let code = format!(
         "part fpga {{\n left 1 CLK, 2 A, 3 B, 4 C, 5 D\n right 8 VCCIO_0, 9 GND\n}}\n\
-        part mcu {{\n left 1 GPIO4, 2 GPIO5, 3 GPIO16, 4 GPIO17, 5 GPIO18, 6 GPIO19\n right 8 IOVDD, 9 GND\n}}\n\
+        part mcu {{\n left 1 GPIO4, 2 GPIO5, 3 GPIO16, 4 GPIO17, 5 GPIO18, 6 GPIO19, 7 GPIO14\n right 8 IOVDD, 9 GND\n}}\n\
         V3 = 3.3V\nU1 = fpga\nU2 = mcu\nV3 -- U1.VCCIO_0\nV3 -- U2.IOVDD\nU1.GND -- GND\nU2.GND -- GND\nU1.CLK -- clock\n{wires}"
     );
     let port = |(name, pin): &(&str, &str)| Port { name: (*name).into(), pin: (*pin).into(), ..Port::default() };
@@ -253,5 +253,19 @@ fn a_design_answers_over_i2c() {
     for chip in ["rp2040", "rp2350"] {
         let Some(said) = asked(chip, "scan", "i2c", &ports, wires) else { return };
         assert!(said.contains("found 48") && said.contains("1234"), "{chip}: {said}");
+    }
+}
+
+/// A pulse of 0.3 µs, after a long time in which nothing came: the processor
+/// is let run ahead then, and still has to see both of its edges.
+#[test]
+fn a_short_pulse_wakes_the_firmware() {
+    if !is_there() {
+        return;
+    }
+    for chip in ["rp2040", "rp2350"] {
+        let said = asked(chip, "button", "pulse", &[("out_n", "2")], "U1.A -- pulse -- U2.GPIO14\n").unwrap();
+        // The one before comes within its first 20 ms, which it takes for bouncing.
+        assert!(said.ends_with("press 1\r\n"), "{chip}: {said:?}");
     }
 }

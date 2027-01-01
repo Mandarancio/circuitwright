@@ -15,6 +15,11 @@ use crate::model::Model;
 
 /// How far chips that have nets in common run ahead of each other.
 const WINDOW: Time = 1_000_000;
+/// How far a processor may once nothing has been said between them for a while:
+/// to wait for a design at each microsecond takes longer than the design.
+/// The first edge after such a time may come that much late.
+const QUIET_WINDOW: Time = 10_000_000;
+const QUIET: Time = 100_000_000;
 /// How often at least the analog nets are looked at, for the levels that they
 /// are to the inputs on them: 50 µs.
 const GLANCE: Time = 50_000_000;
@@ -111,8 +116,11 @@ pub struct Cosim {
     pub circuit: Circuit,
     chips: Vec<Running>,
     now: Time,
-    /// Whether chips have nets in common.
+    /// Whether chips have nets in common, which, and when one of them changed
+    /// last.
     linked: bool,
+    common: Vec<bool>,
+    stirred: Time,
     /// The voltages of each net, in seconds, when they are kept.
     traces: Option<Vec<Trace>>,
     /// What each pin of a chip has done, in seconds: its volts and ohms.
@@ -177,6 +185,8 @@ impl Cosim {
         let all: Vec<Vec<usize>> = clocked.map(|(chip, _)| groups(chip)).collect();
         let shared = |(index, mine): (usize, &Vec<usize>)| all[index + 1..].iter().any(|other| other.iter().any(|group| mine.contains(group)));
         let linked = all.iter().enumerate().any(shared);
+        let on = |net: usize| all.iter().filter(|groups| groups.contains(&circuit.group_of(net))).count();
+        let common = (0..circuit.nets().count()).map(|net| circuit.is_supply(net).is_none() && on(net) > 1).collect();
         let pins = circuit.chips.iter().map(|chip| vec![Vec::new(); chip.pins.len()]).collect();
         let light = vec![0.0; circuit.lamps().count() + circuit.chips.len()];
         let nets = circuit.nets().count();
@@ -184,6 +194,8 @@ impl Cosim {
             chips,
             now: 0,
             linked,
+            common,
+            stirred: 0,
             traces: trace.then(|| (0..nets).map(|net| vec![(0.0, circuit.volts(net))]).collect()),
             pins,
             said: Vec::new(),
@@ -281,7 +293,8 @@ impl Cosim {
                 return Ok(());
             }
             let others = nows.filter(|(_, _, other)| *other != chip);
-            let ahead = others.map(|(now, too, _)| if watches && !too { now } else { now + WINDOW }).min().unwrap_or(until);
+            let window = if !watches && least > self.stirred + QUIET { QUIET_WINDOW } else { WINDOW };
+            let ahead = others.map(|(now, too, _)| if watches && !too { now } else { now + window }).min().unwrap_or(until);
             let ahead = due.map_or(ahead, |(at, _)| ahead.min(at));
             if self.advance(chip, ahead.min(until))? {
                 self.chips[chip].changed = Some(self.chips[chip].engine.since());
@@ -370,6 +383,9 @@ impl Cosim {
 
     /// Tells of nets that have another voltage.
     fn tell(&mut self, changed: &[usize], at: Time) {
+        if changed.iter().any(|net| self.common[*net]) {
+            self.stirred = at;
+        }
         if let Some(traces) = &mut self.traces {
             for net in changed {
                 if traces[*net].len() < CHANGES {

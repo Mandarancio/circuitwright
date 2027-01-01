@@ -14,6 +14,9 @@ use crate::wires::{I2c, Spi};
 
 /// The clocks between two looks at the pins while a core is awake.
 const QUANTUM: u32 = 64;
+/// How far it may be ahead of an edge and still go on by a step to see it: so
+/// one that comes at many a microsecond does not drive it away from the others.
+const TO_SEE: Time = 20_000_000;
 const FLASH: u32 = 0x1000_0000;
 /// After as long without a word on SPI a transfer is over: 100 µs.
 const PAUSE: Time = 100_000_000;
@@ -53,6 +56,10 @@ pub struct Rp {
     rest: u64,
     pins: Pins,
     inputs: (u64, u64),
+    /// Whether these are newer than its last step.
+    unseen: bool,
+    /// Whether it is held in reset.
+    held: bool,
     /// The pins with something on them.
     wired: u64,
     ports: [(Sender, Hearer); 2],
@@ -114,6 +121,8 @@ impl Rp {
             rest: 0,
             pins: Pins::default(),
             inputs: (0, 0),
+            unseen: false,
+            held: false,
             wired: 0,
             ports: Default::default(),
             i2c: Default::default(),
@@ -318,6 +327,23 @@ impl Rp {
         }
     }
 
+    /// Lets the emulator go on to a time, or by its smallest step.
+    fn step(&mut self, until: Time) -> Result<(), String> {
+        self.unseen = false;
+        let (before, rate) = both!(&self.chip, e => (e.cycles(), u64::from(e.sys_clk_hz().max(1))));
+        let clocks = (u128::from(until - self.now) * u128::from(rate)).div_ceil(u128::from(SECOND)) as u64;
+        let after = match &mut self.chip {
+            Chip::A(e) => e.step_to(before + clocks).map_err(|error| error.to_string())?,
+            Chip::B(e) => e.step_to(before + clocks).map_err(|error| error.to_string())?,
+        };
+        // A watchdog that bites sets the clock back.
+        let passed = after.checked_sub(before).unwrap_or(QUANTUM.into()).max(1);
+        let time = u128::from(passed) * u128::from(SECOND) + u128::from(self.rest);
+        self.now += (time / u128::from(rate)) as u64;
+        self.rest = (time % u128::from(rate)) as u64;
+        Ok(())
+    }
+
     fn has_changed(&mut self, at: Time) -> bool {
         let pins = self.look();
         let changed = pins != self.pins;
@@ -383,10 +409,12 @@ impl Engine for Rp {
     }
 
     fn skip(&mut self, until: Time) {
+        (self.held, self.unseen) = (true, false);
         self.now = self.now.max(until);
     }
 
     fn run(&mut self, until: Time) -> Result<(), String> {
+        self.held = false;
         loop {
             if self.talk(until) {
                 return Ok(());
@@ -394,18 +422,7 @@ impl Engine for Rp {
             if self.now >= until {
                 return Ok(());
             }
-            let until = self.next().map_or(until, |(at, _, _)| at.min(until));
-            let (before, rate) = both!(&self.chip, e => (e.cycles(), u64::from(e.sys_clk_hz().max(1))));
-            let clocks = (u128::from(until - self.now) * u128::from(rate)).div_ceil(u128::from(SECOND)) as u64;
-            let after = match &mut self.chip {
-                Chip::A(e) => e.step_to(before + clocks).map_err(|error| error.to_string())?,
-                Chip::B(e) => e.step_to(before + clocks).map_err(|error| error.to_string())?,
-            };
-            // A watchdog that bites sets the clock back.
-            let passed = after.checked_sub(before).unwrap_or(QUANTUM.into()).max(1);
-            let time = u128::from(passed) * u128::from(SECOND) + u128::from(self.rest);
-            self.now += (time / u128::from(rate)) as u64;
-            self.rest = (time % u128::from(rate)) as u64;
+            self.step(self.next().map_or(until, |(at, _, _)| at.min(until)))?;
         }
     }
 
@@ -429,6 +446,13 @@ impl Engine for Rp {
     }
 
     fn set_inputs(&mut self, at: Time, mask: u64, level: u64) {
+        // Of a pulse whose edges come one right after the other it is to see
+        // both. An error shows again when it goes on.
+        let theirs = ((mask ^ self.inputs.0) | (level ^ self.inputs.1)) & !self.pins.driven;
+        if theirs != 0 && !self.held && std::mem::replace(&mut self.unseen, true) && self.now < at + TO_SEE {
+            let _ = self.step(self.now + 1);
+            self.unseen = true;
+        }
         self.inputs = (mask, level);
         both!(&mut self.chip, e => e.gpio_wire(mask, level));
         for port in 0..2 {

@@ -60,12 +60,14 @@ int main() {
     int same = 0;
     bool pressed = false;
     while (true) {
-        int got = getchar_timeout_us(1000);
-        if (got == '\n' || got == '\r') {
-            line[length] = 0;
-            length = 0;
-            command(line);
-        } else if (got >= 0 && length < sizeof line - 1) line[length++] = got;
+        int got;
+        while ((got = getchar_timeout_us(0)) >= 0) {
+            if (got == '\n' || got == '\r') {
+                line[length] = 0;
+                length = 0;
+                command(line);
+            } else if (length < sizeof line - 1) line[length++] = got;
+        }
         // The button counts after 5 ms without a change.
         same = gpio_get(KEY) == pressed ? same + 1 : 0;
         if (same >= 5) {
@@ -76,5 +78,6 @@ int main() {
                 send();
             }
         }
+        sleep_ms(1);
     }
 }

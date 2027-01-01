@@ -104,6 +104,7 @@ too old for `inout` ports on the board; all else runs with it.
   net, the clock is what that chip does.
 - What `$display` prints is on the console, and in tests for `console U5 contains …`. `running U5` fails after `$finish`.
 - `level`, `when` and all other steps work as with firmware.
+- A microcontroller hears the first change on a wire from an FPGA up to 10 µs late after a quiet time, and the next ones within 1 µs.
 - Outputs change with the clock, without the delays of the chip. Whether the design is fast enough only the tools of the maker say.
 - The primitives of a maker, such as `SB_PLL40_CORE`, are not known: put them behind `` `ifndef VERILATOR ``.
 - A design runs as a program on your computer. One that calls `$system`, `$c`, DPI, or writes files is refused.
