@@ -4,7 +4,7 @@
 use cw_cosim::analog::{MEANT, worker_arguments};
 use cw_cosim::{Circuit, Cosim, Image, Marked, Model, Program, Runs, SECOND, Site, design::Port};
 use cw_sim::outside::Loose;
-use cw_sim::stimulus::{PinSource, Stimulus};
+use cw_sim::stimulus::{EDGE, PinSource, Stimulus};
 
 const MS: u64 = SECOND / 1000;
 
@@ -86,7 +86,10 @@ fn the_converter_reads_the_filter_and_holds_it() {
         assert_eq!(numbers(&said, "inside")[0], 876.0, "{chip}");
         assert_eq!(cosim.troubles(), [], "{chip}");
 
-        assert!(from_plain(&lowered, &cosim, chip, 1e-5) < 1e-3, "{chip}");
+        let off = from_exact(&cosim, 1e4, 1e-7);
+        assert!(off < 1e-3, "{chip}: {off} V");
+        // ngspice 42 by itself is 16 mV off.
+        assert!(from_plain(&lowered, &cosim, chip, 1e-5) < 0.033, "{chip}");
     }
 }
 
@@ -99,8 +102,35 @@ fn a_fast_filter_is_as_ngspice_has_it() {
         let seen: Vec<f64> = cosim.trace("filtered").unwrap().iter().filter_map(|(_, volts)| *volts).collect();
         assert!(seen.iter().any(|volts| *volts > 3.2) && seen.len() > 100, "{}", seen.len());
         // 1 % of its 3.3 V. The steps are short, for the curve is a line between them.
+        let off = from_exact(&cosim, 100.0, 1e-8);
+        assert!(off < 0.033, "{off} V");
         assert!(from_plain(&lowered, &cosim, "fast", 1e-7) < 0.033);
     }
+}
+
+/// How far the filter's voltage is at most from the solution of its equation,
+/// with what the pin did, whose edges are ramps.
+fn from_exact(cosim: &Cosim, ohms: f64, farads: f64) -> f64 {
+    let (_, volts, own) = cosim.sources().into_iter().find(|source| source.0 == "pwm").unwrap();
+    let own = |at: f64| own.iter().rev().find(|step| step.0 <= at).unwrap().1;
+    // From each time on: the voltage before, the one to go to, and the time constant.
+    let steps: Vec<_> = volts.iter().enumerate().map(|(index, (at, to))| {
+        (*at, if index == 0 { *to } else { volts[index - 1].1 }, *to, (ohms + own(*at)) * farads)
+    }).collect();
+    let (mut worst, mut next, mut start) = (0.0f64, 0, 0.0);
+    let after = |start: f64, (_, from, to, tau): (f64, f64, f64, f64), passed: f64| {
+        let slope = (to - from) / EDGE;
+        let ramp = |t: f64| from + slope * (t - tau) + (start - from + slope * tau) * (-t / tau).exp();
+        if passed < EDGE { ramp(passed) } else { to + (ramp(EDGE) - to) * (-(passed - EDGE) / tau).exp() }
+    };
+    for (at, volts) in cosim.trace("filtered").unwrap().iter().skip(1) {
+        while next + 1 < steps.len() && steps[next + 1].0 <= *at {
+            start = after(start, steps[next], steps[next + 1].0 - steps[next].0);
+            next += 1;
+        }
+        worst = worst.max((volts.unwrap() - after(start, steps[next], at - steps[next].0)).abs());
+    }
+    worst
 }
 
 /// How far the filter's curve is at most from that of a plain run of ngspice

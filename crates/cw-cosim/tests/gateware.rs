@@ -212,7 +212,7 @@ fn asked(chip: &str, program: &str, module: &str, ports: &[(&str, &str)], wires:
     let source = source().with_file_name(format!("{module}.v"));
     let design = match Design::build(&[source], Some(module), ports.clone(), &cache()) {
         // Verilator 5.020 cannot have such a port on the board.
-        Err(why) if why.contains("inout") => return None,
+        Err(why) if why.contains("goes both ways") => return None,
         design => design.unwrap(),
     };
     let lowered = cw_doc::lower(&cw_lang::parse(&code).0).unwrap();
