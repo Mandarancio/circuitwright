@@ -15,6 +15,7 @@ pub mod model;
 mod rp;
 mod serial;
 mod talk;
+mod usb;
 mod wires;
 pub mod worker;
 

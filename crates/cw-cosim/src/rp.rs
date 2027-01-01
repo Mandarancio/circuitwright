@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use rp2350_emu::{I2cOrder, I2cReply, PinState, SpiPins};
+use rp2350_emu::{I2cOrder, I2cReply, PinState, SpiPins, UsbPlug};
 
 use crate::analog::Probe;
 use crate::engine::{Condition, Engine, Pins, SECOND, Time};
 use crate::image::Image;
 use crate::serial::{Hearer, Sender};
 use crate::talk::Talk;
+use crate::usb::{Cable, Echo};
 use crate::wires::{I2c, Spi};
 
 /// The clocks between two looks at the pins while a core is awake.
@@ -40,6 +41,11 @@ macro_rules! both {
     };
 }
 
+/// The number of the USB port, after those of the UARTs.
+const USB: u8 = 2;
+/// So much later than over USB a UART may say the same: 5 ms.
+const UART_LATE: Time = SECOND / 200;
+
 pub struct Rp {
     chip: Chip,
     now: Time,
@@ -69,6 +75,9 @@ pub struct Rp {
     full: f64,
     /// The channel that is measured, since when.
     measures: Option<(Time, u32)>,
+    /// The USB port, where a computer listens.
+    cable: Cable,
+    echo: Echo,
 }
 
 impl Rp {
@@ -119,6 +128,8 @@ impl Rp {
             probes: BTreeMap::new(),
             full: 3.3,
             measures: None,
+            cable: Cable::default(),
+            echo: Echo::default(),
         };
         new.reset();
         new
@@ -359,6 +370,10 @@ impl Engine for Rp {
         }
         let (mask, level) = self.inputs;
         both!(&mut self.chip, e => e.gpio_wire(mask, level));
+        *self.cable.port() = Default::default();
+        self.echo = Echo::default();
+        let computer = Box::new(self.cable.computer());
+        both!(&mut self.chip, e => e.plug_usb(Some(UsbPlug::Host(computer))));
         (self.ports, self.i2c, self.spi) = Default::default();
         self.waited = false;
         self.measures = None;
@@ -438,13 +453,25 @@ impl Engine for Rp {
     }
 
     fn said(&mut self) -> Vec<(u8, Vec<u8>)> {
-        let heard = (0..2).map(|port| (port as u8, both!(&mut self.chip, e => e.uart_take_heard(port))));
-        heard.filter(|(_, bytes)| !bytes.is_empty()).collect()
+        let mut heard: Vec<(u8, Vec<u8>)> =
+            (0..2).map(|port| (port as u8, both!(&mut self.chip, e => e.uart_take_heard(port)))).collect();
+        heard.iter().for_each(|(_, bytes)| self.echo.uart(bytes));
+        let usb = std::mem::take(&mut self.cable.port().heard);
+        heard.push((USB, self.echo.usb(&usb, self.now, UART_LATE)));
+        heard.retain(|(_, bytes)| !bytes.is_empty());
+        heard
     }
 
     fn send(&mut self, bytes: &[u8]) {
+        let bauds = both!(&mut self.chip, e => [e.uart_baud(0), e.uart_baud(1)]);
+        let mut usb = self.cable.port();
+        if usb.is_open || bauds == [0, 0] {
+            usb.sends.extend(bytes);
+            return;
+        }
+        drop(usb);
         // The second port only when it is the one in use.
-        let port = usize::from(both!(&mut self.chip, e => e.uart_baud(0) == 0 && e.uart_baud(1) != 0));
+        let port = usize::from(bauds[0] == 0);
         both!(&mut self.chip, e => e.uart_arrive(port, bytes));
     }
 

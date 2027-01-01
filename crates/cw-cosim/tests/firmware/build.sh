@@ -9,9 +9,9 @@ for chip in rp2040 rp2350; do
     cmake -S . -B "$work/$chip" -DPICO_BOARD=$board -DCMAKE_BUILD_TYPE=Release -DPICO_NO_PICOTOOL=1
     cmake --build "$work/$chip" -j 8
     mkdir -p $chip
-    for source in *.c; do
-        name=$(basename "$source" .c)
-        arm-none-eabi-strip -o "$chip/$name.elf" "$work/$chip/$name.elf"
+    for program in "$work/$chip"/*.elf; do
+        name=$(basename "$program" .elf)
+        arm-none-eabi-strip -o "$chip/$name.elf" "$program"
     done
 done
 echo "built in $work"

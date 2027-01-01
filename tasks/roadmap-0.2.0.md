@@ -89,7 +89,7 @@ checks read the curves. No library yet.
 - [x] The file built anew is loaded anew
 - [x] Checks and steps `console`, `send`, `running`, and `when`
 - [x] The test programs blink, button, UART echo and PWM, for both chips, with their source, run in CI
-- [ ] The RP2350's USB serial for the console, for projects that print only there
+- [x] USB serial for the console, for projects that print only there: RP2350 and RP2040
 
 Done when an example with a light and a button runs from the window, and passes a test with a bouncing button there and in
 `circuitwright-cli test`.
@@ -147,7 +147,8 @@ Done when an iCE40 example's file is accepted by nextpnr.
 
 - **Two engines on a fast bus**, such as an RP2350 and an FPGA: at 8 cycles a step the RP2350 runs at a quarter of its speed. Not in 0.2.0.
 - **picoem's timing** is its own claim, apart from the one period measured here. Tests should allow for some microseconds.
-- **USB serial**: many projects print over USB, not over a UART. picoem has a model of the RP2350's USB; the console has to try it in R15.
+- **USB serial**: many projects print over USB, not over a UART. Done: the fork of picoem has USB on both chips, and `cw-cosim/src/usb.rs`
+  is the computer at the other end.
 - **The boot ROMs** go into our program. The RP2350's is under BSD 3; of the RP2040's some files are excepted from that, by the `NOTICE` of picoem: settle this before a release with it.
 - **CI is slower than a laptop**: tests of firmware should need less than a second of the chip's time.
 

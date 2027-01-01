@@ -308,3 +308,24 @@ fn firmware_reads_and_writes_registers_over_spi() {
         }
     }
 }
+
+/// Over USB alone, or the same over a UART, which is then told once.
+#[test]
+fn a_program_that_prints_over_usb_is_heard() {
+    for (chip, program) in CHIPS.into_iter().flat_map(|chip| [(chip, "usb"), (chip, "both")]) {
+        let mut cosim = board(chip, program, BUTTON);
+        cosim.run(200 * MS).unwrap();
+        let said = text(&mut cosim);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 4, "{chip} {program}: {said:?}");
+        assert!(lines[0] == "ready" && lines[3].starts_with("line 2 of") && lines[3].ends_with("some words"), "{said:?}");
+        cosim.send("U1", b"hello\n");
+        cosim.run(250 * MS).unwrap();
+        assert_eq!(text(&mut cosim).lines().collect::<Vec<_>>(), ["HELLO", "heard"], "{chip} {program}");
+        // After a reset it is found again.
+        cosim.reset();
+        cosim.run(450 * MS).unwrap();
+        assert!(text(&mut cosim).starts_with("ready"), "{chip} {program}");
+        assert_eq!(cosim.troubles(), [], "{chip} {program}");
+    }
+}

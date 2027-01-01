@@ -35,7 +35,7 @@ A new project can begin with both, too. On the command line this is [`program`](
 
 - Lights glow in the schematic. A press on a button there, or on its name in the view, closes it for as long as you hold the
   mouse; a switch stays, and so does a button pressed with `Shift`.
-- The console shows what the chip prints on its serial port, and sends it a line. What a program prints only over USB is not shown.
+- The console shows what the chip prints on its serial port, and sends it a line. What a program prints over USB (`pico_enable_stdio_usb`) is there too, as if a computer had the port open; what it prints on a UART as well is shown once.
 - Chips can talk over serial wires, two microcontrollers as well as a microcontroller and an FPGA. The bytes are real levels on the
   net, at the speed that the program sets, so that a wrong speed or a broken wire shows as on the bench. The same goes for I2C
   and SPI, where the microcontroller asks and an FPGA answers.
@@ -113,7 +113,7 @@ The first run takes some seconds to compile. The result is kept in `~/.cache/cir
 ## What is not there yet
 
 - Other microcontrollers than the RP2040 and the RP2350.
-- A program that prints only over USB is not heard: have it print over a UART as well, `pico_enable_stdio_uart(app 1)`.
+- Of USB there is only the serial port: a keyboard, a drive or a device of your own finds no computer that knows it.
 - An RP2040 or RP2350 that is the device on an I2C or SPI bus, and not the one that asks.
 - The second core, PIO and DMA are those of the emulator, [picoem](https://github.com/Mandarancio/picoem), and not part of our tests. Its
   timing is good to some microseconds.

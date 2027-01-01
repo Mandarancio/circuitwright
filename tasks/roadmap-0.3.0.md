@@ -15,7 +15,7 @@ come first in a release.
 
 - Models of sensors and chips over I2C and SPI: R16
 - ADC inputs, with ngspice and firmware running together: R17
-- The rule `fpga-bank`: R18; the USB console of the RP2350: R15
+- The rule `fpga-bank`: R18
 
 ## R19: FPGA designs run
 
