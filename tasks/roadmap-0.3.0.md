@@ -117,9 +117,11 @@ GDB on the simulated board.
 
 Each family is offered only when it passes the same fixed programs as the others, built with ST's drivers.
 
-- [ ] L4 and G4: close to the G0 in their parts, with another converter and other DMA
-- [ ] L0
-- [ ] H7, its main core alone: its clocks, memories, SPI and DMA are of their own kind
+- [x] L4 and G4: close to the G0 in their parts, with another converter and other DMA
+- [x] L0
+- [x] H7 with one core, H723 to H753: its clocks, memories, SPI and DMA are of their own kind
+- [x] Programs that keep something in their flash, on each family
+- [ ] Later: the H7 with two cores, H7A3, L010, L4+; injected conversions, ADC3 of an L4, a G4 and an H723, SPI4 on, I2C4, TIM20; what the caches of an H7 do to DMA
 
 ## R30: more AVRs
 
@@ -149,3 +151,13 @@ What the trial showed, to be kept in mind:
 - [ ] The fixed programs, built with ESP-IDF or Arduino; then the ESP32, S3 and C6, and the others that pass
 - [ ] The tool with its guide, a program to start from, building it, and the merged image that the emulator takes
 - [ ] GDB for the user
+
+## R32: FPGAs of AMD Xilinx, Cologne Chip and Gowin
+
+By the open tools: openXC7 and Project X-Ray for the 7 series, Project Peppercorn for the GateMate, Project Apicula for Gowin. Each with Yosys and nextpnr.
+
+- [ ] The files of pins: XDC, CCF and CST, with pulls, drive and clocks as far as each has words for them
+- [ ] Which pins are free, which take a clock, and which supply feeds the bank of each
+- [ ] The timing check
+- [ ] Models of the makers' cells, such as PLLs, that designs name
+- [ ] The tools in the settings, with their guide; the docs, an example of each for the tests

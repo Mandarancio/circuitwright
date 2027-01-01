@@ -371,6 +371,12 @@ mod tests {
     }
 
     #[test]
+    fn both_sides_tell_of_as_many_buses() {
+        let told = format!("Told uart[{}], spi[{1}], twi[{1}];", remote::UARTS, remote::PARTS);
+        assert!(HARNESS.contains(&told), "avr.c has no `{told}`");
+    }
+
+    #[test]
     fn a_pin_is_known_by_its_names() {
         let chip = Chip::of("ATmega328P").unwrap();
         let bit = |chip: &Chip, name: &str| chip.pin(name).map(|(bit, _)| bit);

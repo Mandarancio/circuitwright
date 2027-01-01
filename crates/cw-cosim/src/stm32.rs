@@ -45,7 +45,7 @@ const fn kind(name: &'static str, family: &'static str, pins: &'static str, ram:
 }
 
 /// Only those whose family passes the programs of `tests/stm32.rs`.
-const KINDS: [Kind; 28] = [
+const KINDS: [Kind; 77] = [
     kind("STM32F030", "f0", "f0", &[(16, 4), (64, 8), (256, 32)]),
     kind("STM32F031", "f0", "f031", &[(16, 4)]),
     kind("STM32F042", "f0", "f042", &[(16, 6)]),
@@ -74,20 +74,72 @@ const KINDS: [Kind; 28] = [
     kind("STM32G0B0", "g0", "g0", &[(512, 144)]),
     kind("STM32G0B1", "g0", "g0", &[(128, 144)]),
     kind("STM32G0C1", "g0", "g0", &[(256, 144)]),
+    kind("STM32L011", "l0", "l021", &[(8, 2)]),
+    kind("STM32L021", "l0", "l021", &[(8, 2)]),
+    kind("STM32L031", "l0", "l031", &[(16, 8)]),
+    kind("STM32L041", "l0", "l031", &[(16, 8)]),
+    kind("STM32L051", "l0", "l0", &[(32, 8)]),
+    kind("STM32L052", "l0", "l0", &[(32, 8)]),
+    kind("STM32L053", "l0", "l0", &[(32, 8)]),
+    kind("STM32L062", "l0", "l0", &[(32, 8)]),
+    kind("STM32L063", "l0", "l0", &[(32, 8)]),
+    kind("STM32L071", "l0", "l0", &[(64, 20)]),
+    kind("STM32L072", "l0", "l0", &[(64, 20)]),
+    kind("STM32L073", "l0", "l0", &[(64, 20)]),
+    kind("STM32L081", "l0", "l0", &[(64, 20)]),
+    kind("STM32L082", "l0", "l0", &[(64, 20)]),
+    kind("STM32L083", "l0", "l0", &[(64, 20)]),
+    kind("STM32L412", "l4", "l4", &[(64, 40)]),
+    kind("STM32L422", "l4", "l4", &[(64, 40)]),
+    kind("STM32L431", "l4", "l4", &[(128, 64)]),
+    kind("STM32L432", "l4", "l4", &[(128, 64)]),
+    kind("STM32L433", "l4", "l4", &[(128, 64)]),
+    kind("STM32L442", "l4", "l4", &[(128, 64)]),
+    kind("STM32L443", "l4", "l4", &[(128, 64)]),
+    kind("STM32L451", "l4", "l4", &[(256, 160)]),
+    kind("STM32L452", "l4", "l4", &[(256, 160)]),
+    kind("STM32L462", "l4", "l4", &[(256, 160)]),
+    kind("STM32L471", "l4", "l4", &[(256, 96)]),
+    kind("STM32L475", "l4", "l4", &[(256, 96)]),
+    kind("STM32L476", "l4", "l4", &[(256, 96)]),
+    kind("STM32L486", "l4", "l4", &[(256, 96)]),
+    kind("STM32L496", "l4", "l4", &[(512, 320)]),
+    kind("STM32L4A6", "l4", "l4", &[(512, 320)]),
+    kind("STM32G431", "g4", "g4", &[(32, 32)]),
+    kind("STM32G441", "g4", "g4", &[(128, 32)]),
+    kind("STM32G471", "g4", "g4", &[(256, 128)]),
+    kind("STM32G473", "g4", "g4", &[(128, 128)]),
+    kind("STM32G474", "g4", "g4", &[(128, 128)]),
+    kind("STM32G483", "g4", "g4", &[(512, 128)]),
+    kind("STM32G484", "g4", "g4", &[(512, 128)]),
+    kind("STM32G491", "g4", "g4", &[(256, 112)]),
+    kind("STM32G4A1", "g4", "g4", &[(512, 112)]),
+    kind("STM32H723", "h7", "h72", &[(128, 128)]),
+    kind("STM32H725", "h7", "h72", &[(128, 128)]),
+    kind("STM32H730", "h7", "h72", &[(128, 128)]),
+    kind("STM32H733", "h7", "h72", &[(128, 128)]),
+    kind("STM32H735", "h7", "h72", &[(128, 128)]),
+    kind("STM32H742", "h7", "h7", &[(128, 128)]),
+    kind("STM32H743", "h7", "h7", &[(128, 128)]),
+    kind("STM32H750", "h7", "h7", &[(128, 128)]),
+    kind("STM32H753", "h7", "h7", &[(128, 128)]),
 ];
 
 /// The flash by the letter for it, in KB.
 fn size_of(letter: u8) -> Option<u32> {
     Some(match letter {
+        b'3' => 8,
         b'4' => 16,
         b'6' => 32,
         b'8' => 64,
         b'B' => 128,
+        b'Z' => 192,
         b'C' => 256,
         b'D' => 384,
         b'E' => 512,
         b'F' => 768,
         b'G' => 1024,
+        b'I' => 2048,
         _ => return None,
     })
 }
@@ -159,7 +211,7 @@ impl Chip {
     pub fn crystal(&self) -> u8 {
         match self.kind.family {
             "f1" => 3 * 16,
-            "f4" => 7 * 16,
+            "f4" | "l0" | "l4" | "h7" => 7 * 16,
             _ => 5 * 16,
         }
     }
@@ -271,7 +323,7 @@ pub(crate) fn run(board: &Board, full: f64) -> Result<Remote, String> {
         }
     };
     let (kind, (flash, ram)) = (board.chip.kind, board.chip.sizes());
-    let mut facts = format!("{} {} {:.0} {full} {}", kind.family, ram * 1024, board.crystal, flash * 1024);
+    let mut facts = format!("{} {} {:.0} {full} {} {}", kind.family, ram * 1024, board.crystal, flash * 1024, kind.name);
     for line in PINS.lines().filter_map(|line| line.strip_prefix(kind.pins)?.strip_prefix(' ')) {
         facts += "\n";
         facts += line;
@@ -281,7 +333,7 @@ pub(crate) fn run(board: &Board, full: f64) -> Result<Remote, String> {
         orders.write_all(&(bytes.len() as u32).to_le_bytes()).and_then(|()| orders.write_all(bytes)).map_err(io)?;
     }
     let answers = Box::new(BufReader::new(stream));
-    let arch = crate::debug::Arch::CortexM { floats: board.chip.family() == "f4" };
+    let arch = crate::debug::Arch::CortexM { floats: ["f4", "l4", "g4", "h7"].contains(&board.chip.family()) };
     Remote::new(Link { name: "Renode", _process: process, orders: Box::new(orders), answers, fixed: None, analog: Vec::new(), arch })
         .map_err(|error| wrong.recv_timeout(Duration::from_secs(1)).map_or_else(|_| io(error), |why| format!("Renode did not start: {why}")))
 }
@@ -304,7 +356,7 @@ mod tests {
         ] {
             assert_eq!(sizes(text), Some((name, (flash, ram))), "{text}");
         }
-        for text in ["STM32H743ZI", "STM32F103", "ATmega328P", "STM32"] {
+        for text in ["STM32H747XI", "STM32F103", "ATmega328P", "STM32"] {
             assert_eq!(sizes(text), None, "{text}");
         }
         let chip = Chip::of("STM32F103C8T6").unwrap();

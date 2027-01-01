@@ -133,6 +133,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             Crystal = ulong.Parse(facts[2]);
             Volts = double.Parse(facts[3], System.Globalization.CultureInfo.InvariantCulture);
             var size = long.Parse(facts[4]);
+            Name = facts[5];
             foreach(var row in line.Split('\n').Skip(1).Where(row => row != ""))
             {
                 ReadSignal(row.Split(' '));
@@ -141,10 +142,13 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
             Machine = new Machine();
             emulation.AddMachine(Machine, "chip");
-            var isSmall = Family == "f0" || Family == "g0";
-            nvic = new NVIC(Machine, 8000000, (byte)(isSmall ? 0xC0 : 0xF0));
+            IsSmall = Family == "f0" || Family == "g0" || Family == "l0";
+            IsWide = Family == "l4" || Family == "g4";
+            IsLarge = Family == "h7";
+            HasFloats = Family == "f4" || IsWide || IsLarge;
+            nvic = new NVIC(Machine, 8000000, (byte)(IsSmall ? 0xC0 : 0xF0));
             Bus = Machine.SystemBus;
-            Cpu = new CortexM(Family == "f0" ? "cortex-m0" : Family == "g0" ? "cortex-m0+" : Family == "f1" ? "cortex-m3" : "cortex-m4f", Machine, nvic);
+            Cpu = new CortexM(Family == "f0" ? "cortex-m0" : Family == "g0" || Family == "l0" ? "cortex-m0+" : Family == "f1" ? "cortex-m3" : IsLarge ? "cortex-m7" : "cortex-m4f", Machine, nvic);
             Bus.Register(nvic, new BusPointRegistration(0xE000E000));
             Bus.Register((ICPU)Cpu, new CPURegistrationPoint());
             Machine.SetLocalName(Cpu, "cpu");
@@ -152,28 +156,94 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             Cpu.InitVectorTableOffset = 0x08000000;
 
             Flash = new MappedMemory(Machine, size);
-            var full = Enumerable.Repeat((byte)0xff, (int)size).ToArray();
+            var full = Enumerable.Repeat(Family == "l0" ? (byte)0 : (byte)0xff, (int)size).ToArray();
             program.CopyTo(full, 0);
             Flash.WriteBytes(0, full, 0, full.Length);
             Bus.Register(Flash, new BusPointRegistration(0x08000000));
-            Bus.Register(Flash, new BusPointRegistration(0));
-            Bus.Register(new MappedMemory(Machine, ram), new BusPointRegistration(0x20000000));
-            if(Family == "f4")
+            if(!IsLarge)
             {
-                Bus.Register(new MappedMemory(Machine, 0x10000), new BusPointRegistration(0x10000000));
+                Bus.Register(Flash, new BusPointRegistration(0));
+            }
+            end = 0x20000000 + (ulong)ram;
+            // The last piece of it is at a second place too, where the processor
+            // has a way of its own to it: of some it is there alone.
+            var (piece, isApart) = (Family, ram / 1024) switch
+            {
+                ("f4", _) => (64, true),
+                ("l4", 40) => (8, false),
+                ("l4", 64) => (16, false),
+                ("l4", 96) => (32, true),
+                ("l4", 320) => (64, false),
+                ("g4", 32) => (10, false),
+                ("g4", 112) => (16, false),
+                ("l4" or "g4", _) => (32, false),
+                _ => (0, true),
+            };
+            var main = ram - (isApart ? 0 : piece * 1024);
+            Bus.Register(new MappedMemory(Machine, main), new BusPointRegistration(0x20000000));
+            if(piece > 0)
+            {
+                var second = new MappedMemory(Machine, piece * 1024);
+                Bus.Register(second, new BusPointRegistration(0x10000000));
+                if(!isApart)
+                {
+                    Bus.Register(second, new BusPointRegistration(0x20000000 + (ulong)main));
+                }
             }
             // Renode only takes note of it when a program goes where nothing is.
             void Nothing(ulong from, ulong to) => Bus.Register(new Nowhere(this, from), new BusRangeRegistration(from, to - from));
-            Nothing((ulong)size, 0x08000000);
-            Nothing(0x08000000 + (ulong)size, 0x10000000);
-            Nothing(0x20000000 + (ulong)ram, 0x22000000);
+            if(IsLarge)
+            {
+                // The one memory that its DMA reaches, the processor's own for
+                // code, and those next to the parts, which are at two places.
+                void Some(long length, params ulong[] places)
+                {
+                    var memory = new MappedMemory(Machine, length * 1024);
+                    foreach(var place in places)
+                    {
+                        Bus.Register(memory, new BusPointRegistration(place));
+                    }
+                }
+                var isNew = Name.StartsWith("STM32H72") || Name.StartsWith("STM32H73");
+                var (wide, near, last) = isNew ? (320, 32, 16) : Name == "STM32H742" ? (384, 48, 64) : (512, 288, 64);
+                Some(64, 0);
+                Some(wide, 0x24000000);
+                Some(near, 0x30000000, 0x10000000);
+                Some(last, 0x38000000);
+                Some(4, 0x38800000);
+                Nothing(0x10000, 0x08000000);
+                Nothing(0x10000000 + (ulong)near * 1024, 0x18000000);
+                Nothing(0x24000000 + (ulong)wide * 1024, 0x30000000);
+                Nothing(0x30000000 + (ulong)near * 1024, 0x38000000);
+                var about = new MappedMemory(Machine, 0x1000);
+                Bus.Register(about, new BusPointRegistration(0x5C001000));
+                // Of the later ones, which HAL asks for: V, and Z of an H723.
+                about.WriteDoubleWord(0, isNew ? 0x10016483u : 0x20036450u);
+            }
+            else
+            {
+                Nothing((ulong)size, 0x08000000);
+            }
+            var above = 0x08000000 + (ulong)size;
+            if(Family == "l0")
+            {
+                // What it keeps without a battery.
+                Nothing(above, 0x08080000);
+                above = 0x08080000 + 0x1800;
+                Bus.Register(new MappedMemory(Machine, 0x1800), new BusPointRegistration(0x08080000));
+            }
+            Nothing(above, 0x10000000);
+            Nothing(end, 0x22000000);
             Nothing(0x60000000, 0xE0000000);
             Nothing(0xF0000000, 0x100000000);
             SystemMemory();
-            if(!isSmall)
+            if(!IsSmall)
             {
-                Bus.Register(new BitBanding(Machine, 0x40000000), new BusRangeRegistration(0x42000000, 0x2000000));
-                Bus.Register(new BitBanding(Machine, 0x20000000), new BusRangeRegistration(0x22000000, 0x2000000));
+                if(!IsLarge)
+                {
+                    Bus.Register(new BitBanding(Machine, 0x40000000), new BusRangeRegistration(0x42000000, 0x2000000));
+                    Bus.Register(new BitBanding(Machine, 0x20000000), new BusRangeRegistration(0x22000000, 0x2000000));
+                }
                 dwt = new DWT(Machine, 8000000);
                 Bus.Register(dwt, new BusPointRegistration(0xE0001000));
             }
@@ -182,7 +252,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             Dma = new Dmas(this);
             Exti = new Lines(this);
             Ports = new Port[8];
-            var ports = Family == "f1" ? 0x40010800ul : Family == "f4" ? 0x40020000ul : Family == "f0" ? 0x48000000ul : 0x50000000ul;
+            var ports = IsLarge ? 0x58020000ul : Family == "f1" ? 0x40010800ul : Family == "f4" ? 0x40020000ul : Family == "f0" || IsWide ? 0x48000000ul : 0x50000000ul;
             for(var n = 0; n < 8; n++)
             {
                 // An F1 has no port H: its converter is where that would be.
@@ -260,7 +330,25 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 bytes[0x1FFFF7CC] = new[] { size | 0xffff0000 };
                 bytes[0x1FFFF800] = new[] { 0x55AA55AAu };
                 break;
+            case "h7":
+                // 30 and 130 degrees at 3.3 V, of 16 bits.
+                from = 0x1FF1E000;
+                bytes[0x1FF1E800] = id;
+                bytes[0x1FF1E820] = new[] { 12313u };
+                bytes[0x1FF1E840] = new[] { 16284u };
+                bytes[0x1FF1E860] = new[] { 24149u };
+                bytes[0x1FF1E880] = new[] { size };
+                break;
+            case "l0":
+                // 30 and 130 degrees, both at 3 V, as is that of those below.
+                from = 0x1FF80000;
+                bytes[0x1FF80050] = id.Take(2).ToArray();
+                bytes[0x1FF80064] = id.Skip(2).ToArray();
+                bytes[0x1FF80078] = new[] { 1671u | 695u << 16, size | 915u << 16 };
+                break;
             case "g0":
+            case "g4":
+            case "l4":
                 from = 0x1FFF7000;
                 bytes[0x1FFF7590] = id;
                 bytes[0x1FFF75E0] = new[] { size | 0xffff0000 };
@@ -285,30 +373,125 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             }
         }
 
+        // Of the H7, whose parts are at places of their own.
+        private void LargeParts()
+        {
+            const int apb1 = 0xE8, apb2 = 0xF0;
+            void Uart(int unit, ulong at, int enable, int bit, bool fast, int irq) => Uarts[unit - 1] = new Uart(this, unit, at, enable, bit, fast, irq, true);
+            void Timer(int unit, ulong at, int enable, int bit, bool fast, int irq, int channels, int compares = -1, bool is32 = false) =>
+                Timers[unit] = new Timer(this, unit, at, enable, bit, fast, irq, compares < 0 ? irq : compares, channels, is32);
+            Uart(1, 0x40011000, apb2, 4, true, 37);
+            Uart(2, 0x40004400, apb1, 17, false, 38);
+            Uart(3, 0x40004800, apb1, 18, false, 39);
+            Uart(4, 0x40004C00, apb1, 19, false, 52);
+            Uart(5, 0x40005000, apb1, 20, false, 53);
+            Uart(6, 0x40011400, apb2, 5, true, 71);
+            Uart(7, 0x40007800, apb1, 30, false, 82);
+            Uart(8, 0x40007C00, apb1, 31, false, 83);
+            Uart(9, 0x58000C00, 0xF4, 3, false, 142);
+            Spis[0] = new LargeSpi(this, 1, 0x40013000, apb2, 12, 35);
+            Spis[1] = new LargeSpi(this, 2, 0x40003800, apb1, 14, 36);
+            Spis[2] = new LargeSpi(this, 3, 0x40003C00, apb1, 15, 51);
+            I2cs[0] = new NewI2c(this, 1, 0x40005400, apb1, 21, 31, 32);
+            I2cs[1] = new NewI2c(this, 2, 0x40005800, apb1, 22, 33, 34);
+            I2cs[2] = new NewI2c(this, 3, 0x40005C00, apb1, 23, 72, 73);
+            Timer(1, 0x40010000, apb2, 0, true, 25, 4, 27);
+            Timer(8, 0x40010400, apb2, 1, true, 44, 4, 46);
+            Timer(2, 0x40000000, apb1, 0, false, 28, 4, -1, true);
+            Timer(3, 0x40000400, apb1, 1, false, 29, 4);
+            Timer(4, 0x40000800, apb1, 2, false, 30, 4);
+            Timer(5, 0x40000C00, apb1, 3, false, 50, 4, -1, true);
+            Timer(6, 0x40001000, apb1, 4, false, 54, 0);
+            Timer(7, 0x40001400, apb1, 5, false, 55, 0);
+            Timer(12, 0x40001800, apb1, 6, false, 43, 2);
+            Timer(13, 0x40001C00, apb1, 7, false, 44, 1);
+            Timer(14, 0x40002000, apb1, 8, false, 45, 1);
+            Timer(15, 0x40014000, apb2, 16, true, 116, 2);
+            Timer(16, 0x40014400, apb2, 17, true, 117, 1);
+            Timer(17, 0x40014800, apb2, 18, true, 118, 1);
+            var common = new AdcCommon(this, 0x40022300, 0xD8, 5);
+            new WideAdc(this, 1, 0x40022000, 0xD8, 5, 18, common);
+            new WideAdc(this, 2, 0x40022100, 0xD8, 5, 18, common);
+            if(!Name.StartsWith("STM32H72") && !Name.StartsWith("STM32H73"))
+            {
+                // That of the others is of another kind.
+                new WideAdc(this, 3, 0x58026000, 0xE0, 24, 127, new AdcCommon(this, 0x58026300, 0xE0, 24));
+            }
+            new FlashControl(this, 0x52002000);
+            new Power(this, 0x58024800);
+            new Watchdog(this, 0x58004800);
+            new Checksum(this, 0x58024C00);
+        }
+
         private void Parts()
         {
-            var isNew = Family == "f0" || Family == "g0";
+            if(IsLarge)
+            {
+                LargeParts();
+                return;
+            }
+            var isNew = Family != "f1" && Family != "f4";
             var f4 = Family == "f4";
             var g0 = Family == "g0";
+            var l0 = Family == "l0";
             void Uart(int unit, ulong at, int enable, int bit, bool fast, int irq) => Uarts[unit - 1] = new Uart(this, unit, at, enable, bit, fast, irq, isNew);
             void Spi(int unit, ulong at, int enable, int bit, bool fast, int irq) => Spis[unit - 1] = new Spi(this, unit, at, enable, bit, fast, irq);
             void I2c(int unit, ulong at, int bit, int irq, int errors) =>
-                I2cs[unit - 1] = isNew ? new NewI2c(this, unit, at, g0 ? 0x3C : 0x1C, bit, irq, errors) : new OldI2c(this, unit, at, f4 ? 0x40 : 0x1C, bit, irq, errors);
+                I2cs[unit - 1] = isNew ? new NewI2c(this, unit, at, l0 ? 0x38 : IsWide ? 0x58 : g0 ? 0x3C : 0x1C, bit, irq, errors) : new OldI2c(this, unit, at, f4 ? 0x40 : 0x1C, bit, irq, errors);
             void Timer(int unit, ulong at, int enable, int bit, bool fast, int irq, int channels, int compares = -1, bool is32 = false) =>
                 Timers[unit] = new Timer(this, unit, at, enable, bit, fast, irq, compares < 0 ? irq : compares, channels, is32);
             // The enable registers.
-            var (apb1, apb2) = f4 ? (0x40, 0x44) : g0 ? (0x3C, 0x40) : (0x1C, 0x18);
-            Timer(1, f4 ? 0x40010000ul : 0x40012C00ul, apb2, f4 ? 0 : 11, true, f4 || Family == "f1" ? 25 : 13, 4, f4 || Family == "f1" ? 27 : 14);
-            Timer(3, 0x40000400, apb1, 1, false, isNew ? 16 : 29, 4);
-            Timer(2, 0x40000000, apb1, 0, false, isNew ? 15 : 28, 4, -1, Family != "f1");
-            I2c(1, 0x40005400, 21, isNew ? 23 : 31, isNew ? 23 : 32);
-            I2c(2, 0x40005800, 22, isNew ? 24 : 33, isNew ? 24 : 34);
-            Spi(1, 0x40013000, apb2, 12, true, isNew ? 25 : 35);
-            Spi(2, 0x40003800, apb1, 14, false, isNew ? 26 : 36);
-            Uart(1, f4 ? 0x40011000ul : 0x40013800ul, apb2, f4 ? 4 : 14, true, isNew ? 27 : 37);
-            Uart(2, 0x40004400, apb1, 17, false, isNew ? 28 : 38);
-            Uart(3, 0x40004800, apb1, 18, false, isNew ? 29 : 39);
-            if(isNew)
+            var (apb1, apb2) = f4 ? (0x40, 0x44) : l0 ? (0x38, 0x34) : IsWide ? (0x58, 0x60) : g0 ? (0x3C, 0x40) : (0x1C, 0x18);
+            if(!l0)
+            {
+                Timer(1, f4 ? 0x40010000ul : 0x40012C00ul, apb2, f4 ? 0 : 11, true, IsSmall ? 13 : 25, 4, IsSmall ? 14 : 27);
+            }
+            Timer(3, 0x40000400, apb1, 1, false, IsSmall ? 16 : 29, 4);
+            Timer(2, 0x40000000, apb1, 0, false, IsSmall ? 15 : 28, 4, -1, Family != "f1" && !l0);
+            I2c(1, 0x40005400, 21, IsSmall ? 23 : 31, IsSmall ? 23 : 32);
+            I2c(2, 0x40005800, 22, IsSmall ? 24 : 33, IsSmall ? 24 : 34);
+            Spi(1, 0x40013000, apb2, 12, true, IsSmall ? 25 : 35);
+            Spi(2, 0x40003800, apb1, 14, false, IsSmall ? 26 : 36);
+            Uart(1, f4 ? 0x40011000ul : 0x40013800ul, apb2, f4 ? 4 : 14, true, IsSmall ? 27 : 37);
+            Uart(2, 0x40004400, apb1, 17, false, IsSmall ? 28 : 38);
+            if(!l0)
+            {
+                Uart(3, 0x40004800, apb1, 18, false, IsSmall ? 29 : 39);
+            }
+            if(l0)
+            {
+                Uart(4, 0x40004C00, apb1, 19, false, 14);
+                Uart(5, 0x40005000, apb1, 20, false, 14);
+                Uart(9, 0x40004800, apb1, 18, false, 29);
+                I2c(3, 0x40007800, 30, 21, 21);
+                Timer(6, 0x40001000, apb1, 4, false, 17, 0);
+                Timer(7, 0x40001400, apb1, 5, false, 18, 0);
+                Timer(21, 0x40010800, apb2, 2, true, 20, 2);
+                Timer(22, 0x40011400, apb2, 5, true, 22, 2);
+                new NewAdc(this, 0x40012400, apb2, 9);
+            }
+            else if(IsWide)
+            {
+                var g4 = Family == "g4";
+                Spi(3, 0x40003C00, apb1, 15, false, 51);
+                Uart(4, 0x40004C00, apb1, 19, false, 52);
+                Uart(5, 0x40005000, apb1, 20, false, 53);
+                Uart(9, 0x40008000, apb1 + 4, 0, false, g4 ? 91 : 70);
+                I2c(3, g4 ? 0x40007800ul : 0x40005C00ul, g4 ? 30 : 23, g4 ? 92 : 72, g4 ? 93 : 73);
+                Timer(4, 0x40000800, apb1, 2, false, 30, 4);
+                Timer(5, 0x40000C00, apb1, 3, false, 50, 4, -1, true);
+                Timer(6, 0x40001000, apb1, 4, false, 54, 0);
+                Timer(7, 0x40001400, apb1, 5, false, 55, 0);
+                Timer(8, 0x40013400, apb2, 13, true, 44, 4, 46);
+                Timer(15, 0x40014000, apb2, 16, true, 24, 2);
+                Timer(16, 0x40014400, apb2, 17, true, 25, 1);
+                Timer(17, 0x40014800, apb2, 18, true, 26, 1);
+                var at = g4 ? 0x50000000ul : 0x50040000ul;
+                var common = new AdcCommon(this, at + 0x300, 0x4C, 13);
+                new WideAdc(this, 1, at, 0x4C, 13, 18, common);
+                new WideAdc(this, 2, at + 0x100, 0x4C, 13, 18, common);
+            }
+            else if(isNew)
             {
                 Uart(4, 0x40004C00, apb1, 19, false, 29);
                 Uart(5, 0x40005000, apb1, g0 ? 8 : 20, false, 29);
@@ -583,7 +766,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             var at = (ulong)(uint)number;
             var length = (int)(number >> 32);
             // R0 to R14; PC, xPSR, MSP and PSP come apart, and then the floats.
-            var floats = Family == "f4" ? 16 : 0;
+            var floats = HasFloats ? 16 : 0;
             var answer = new MemoryStream();
             var told = new BinaryWriter(answer);
             switch(what)
@@ -713,9 +896,43 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 // The second is for converters that take a difference.
                 if(word.unit == 0)
                 {
-                    Converter?.Hear((int)word.more / 1e6);
+                    var of = asking.Count > 0 ? asking.Dequeue().of : null;
+                    of?.Hear((int)word.more / 1e6);
+                    AskNext();
                 }
                 break;
+            }
+        }
+
+        // Asks for the voltage of a pin. One is asked for at a time, and one that
+        // nobody waits for any more is asked for all the same.
+        public void Measure(AdcBase of, int pin)
+        {
+            asking.Enqueue((of, pin));
+            if(asking.Count == 1)
+            {
+                Say('A', 0, (ushort)pin);
+            }
+        }
+
+        public void Forget(AdcBase of)
+        {
+            for(var n = asking.Count; n > 0; n--)
+            {
+                var (whose, pin) = asking.Dequeue();
+                asking.Enqueue((whose == of ? null : whose, pin));
+            }
+        }
+
+        private void AskNext()
+        {
+            while(asking.Count > 0 && asking.Peek().of == null)
+            {
+                asking.Dequeue();
+            }
+            if(asking.Count > 0)
+            {
+                Say('A', 0, (ushort)asking.Peek().pin);
             }
         }
 
@@ -781,7 +998,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 to.Write(state.bit == 0 ? (byte)0 : bus.Second ?? PinsOf(true, $"S{n + 1}N")[0]);
                 to.Write(new byte[2]);
             }
-            for(var n = 0; n < 8; n++)
+            for(var n = 0; n < Uarts.Length; n++)
             {
                 Of(n, Uarts[n], $"U{n + 1}T", $"U{n + 1}R");
             }
@@ -843,7 +1060,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 return 7;
             }
             var exception = Cpu.XProgramStatusRegister & 0x1ff;
-            uint Half(uint at) => at >= 0x08000000 && at < 0x08000000 + Flash.Size || at >= 0x20000000 && at < 0x20040000 ? Bus.ReadWord(at) : 0u;
+            uint Half(uint at) => at >= 0x08000000 && at < 0x08000000 + Flash.Size || at >= 0x20000000 && at < end || IsLarge && (at < 0x10000 || at >= 0x24000000 && at < 0x24050000) ? Bus.ReadWord(at) : 0u;
             if(exception == 3)
             {
                 why = $"a hard fault, at 0x{faultedAt:x8}";
@@ -877,6 +1094,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             }
             agenda.Clear();
             words.Clear();
+            asking.Clear();
             deadline = null;
             waking = settling = false;
             interrupts.Clear();
@@ -897,6 +1115,12 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         }
 
         public readonly string Family;
+        // Its interrupts are those of a small core, or its parts are where they
+        // are on the L4 and G4.
+        public readonly bool IsSmall, IsWide, HasFloats;
+        // An H7.
+        public readonly bool IsLarge;
+        public readonly string Name;
         public readonly ulong Crystal;
         public readonly double Volts;
         public readonly IMachine Machine;
@@ -907,12 +1131,11 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         public readonly Dmas Dma;
         public readonly Lines Exti;
         public readonly Port[] Ports;
-        public readonly Uart[] Uarts = new Uart[8];
-        public readonly Spi[] Spis = new Spi[3];
+        public readonly Uart[] Uarts = new Uart[9];
+        public readonly SpiBase[] Spis = new SpiBase[3];
         public readonly I2cBase[] I2cs = new I2cBase[3];
         public readonly Dictionary<int, Timer> Timers = new Dictionary<int, Timer>();
         public readonly List<(int pin, int function, Signal signal)> Signals = new List<(int, int, Signal)>();
-        public AdcBase Converter;
         public UInt128 Level;
 
         public void Speed(ulong hertz)
@@ -935,6 +1158,9 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         private readonly Dictionary<int, HashSet<object>> interrupts = new Dictionary<int, HashSet<object>>();
         private readonly List<Alarm> agenda = new List<Alarm>();
         private readonly List<(char what, int unit, ushort value, uint more)> words = new List<(char, int, ushort, uint)>();
+        private readonly Queue<(AdcBase of, int pin)> asking = new Queue<(AdcBase, int)>();
+        private readonly ulong end;
+        public long Memory => (long)(end - 0x20000000);
         private (UInt128, UInt128, UInt128, UInt128) pins;
         private Alarm deadline;
         private bool isDue;
@@ -1051,7 +1277,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
     // The clocks (RCC).
     public class Clocks : Part
     {
-        public Clocks(Chip chip) : base(chip, chip.Family == "f4" ? 0x40023800ul : 0x40021000ul)
+        public Clocks(Chip chip) : base(chip, chip.Family == "f4" ? 0x40023800ul : chip.IsLarge ? 0x58024400ul : 0x40021000ul, size: chip.IsLarge ? 0x200 : 0x400)
         {
             family = chip.Family;
             Reset();
@@ -1066,8 +1292,8 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         public override void Reset()
         {
             base.Reset();
-            R[0] = family == "g0" ? 0x500u : 0x83u;
-            var status = family == "f4" ? 0x74 : family == "g0" ? 0x60 : 0x24;
+            R[0] = family switch { "g0" or "g4" => 0x500, "l4" => 0x63, "l0" => 0x300, "h7" => 0xC025, _ => 0x83 };
+            var status = StatusAt;
             R[status / 4] = (family == "g0" ? 1u << 26 : 0) | (WasSoftware ? 1u << 28 : family == "g0" ? 1u << 27 : 3u << 26);
             if(family == "f4")
             {
@@ -1077,9 +1303,31 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             {
                 R[3] = 0x1000;
             }
+            if(Chip.IsWide)
+            {
+                R[2] = family == "g4" ? 5u : 0;
+                R[3] = 0x1000;
+                R[0x48 / 4] = 0x100;
+                R[status / 4] |= family == "l4" ? 0x600u : 0;
+            }
+            if(family == "l0")
+            {
+                R[1] = 0xB000;
+                R[0x30 / 4] = 0x100;
+            }
             if(family == "f0" || family == "f1")
             {
                 R[0x14 / 4] = 0x14;
+            }
+            if(Chip.IsLarge)
+            {
+                R[0x24 / 4] = 0;
+                R[status / 4] = 0;
+                // Why it began is at a place of its own.
+                R[0xD0 / 4] = WasSoftware ? 0x015A0000u : 0x00FA0000u;
+                R[0x28 / 4] = 0x02020200;
+                R[0x2C / 4] = 0x01FF0000;
+                R[0x30 / 4] = R[0x38 / 4] = R[0x40 / 4] = 0x01010280;
             }
             if(Chip.Clock == this)
             {
@@ -1088,11 +1336,15 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             }
         }
 
+        // Where it says why it began, and where its slow clocks are.
+        private int StatusAt => family switch { "f4" => 0x74, "g0" => 0x60, "l0" => 0x50, "l4" or "g4" => 0x94, "h7" => 0x74, _ => 0x24 };
+        private int SlowAt => family switch { "f4" => 0x70, "g0" => 0x5C, "l0" => -1, "l4" or "g4" => 0x90, "h7" => 0x70, _ => 0x20 };
+
         protected override void Write(int at, uint value, int width)
         {
             var before = R[at / 4];
             R[at / 4] = value;
-            var g0 = family == "g0";
+            var g0 = family == "g0" || Chip.IsWide;
             // An oscillator is ready at once.
             void Ready(int on, int ready)
             {
@@ -1100,23 +1352,53 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             }
             if(at == 0)
             {
-                Ready(g0 ? 8 : 0, g0 ? 10 : 1);
+                if(family == "h7")
+                {
+                    R[0] |= 0xC020;
+                    Ready(7, 8);
+                    Ready(12, 13);
+                }
+                if(family == "l0" || family == "h7")
+                {
+                    Ready(0, 2);
+                }
+                if(family == "l0")
+                {
+                    Ready(3, 4);
+                    Ready(8, 9);
+                }
+                else if(family != "h7")
+                {
+                    Ready(g0 ? 8 : 0, g0 ? 10 : 1);
+                }
+                if(family == "l4")
+                {
+                    Ready(0, 1);
+                }
                 Ready(16, 17);
                 Ready(24, 25);
                 if((value >> 16 & 1) != 0 && Chip.Crystal == 0)
                 {
                     Chip.Stop("the program starts its external clock, and nothing says how fast that is: put a crystal with its frequency on the pins OSC_IN and OSC_OUT, or say so, as `clock 8MHz` after the file");
                 }
-                if(family == "f4")
+                if(family == "f4" || family == "l4" || family == "h7")
                 {
                     Ready(26, 27);
                     Ready(28, 29);
                 }
             }
-            else if(at == (family == "f4" ? 0x70 : g0 ? 0x5C : 0x20) || at == (family == "f4" ? 0x74 : g0 ? 0x60 : 0x24))
+            else if(at == 0xD0 && family == "h7")
+            {
+                R[at / 4] = (value >> 16 & 1) != 0 ? 0 : before;
+            }
+            else if(at == SlowAt || at == StatusAt)
             {
                 Ready(0, 1);
-                if((value >> (family == "g0" ? 23 : 24) & 1) != 0 && at != 0x70 && at != 0x5C && at != 0x20)
+                if(family == "l0")
+                {
+                    Ready(8, 9);
+                }
+                if((value >> (g0 || family == "l0" ? 23 : 24) & 1) != 0 && at == StatusAt && family != "h7")
                 {
                     R[at / 4] &= 0x00ffffff;
                 }
@@ -1126,11 +1408,15 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 Ready(0, 1);
                 Ready(16, 17);
             }
+            else if(at == (family == "l0" ? 8 : Chip.IsWide ? 0x98 : -1))
+            {
+                Ready(0, 1);
+            }
             else
             {
                 // A part is held in its reset by the register that goes with that
                 // which switches it on.
-                var (away, first, last) = family == "f4" ? (0x20, 0x10, 0x24) : g0 ? (0x10, 0x24, 0x30) : (at == 0x28 ? -0x14 : 0xC, 0xC, 0x28);
+                var (away, first, last) = family == "f4" ? (0x20, 0x10, 0x24) : family == "l0" ? (0x10, 0x1C, 0x28) : family == "h7" ? (0x58, 0x7C, 0x9C) : Chip.IsWide ? (0x20, 0x28, 0x40) : g0 ? (0x10, 0x24, 0x30) : (at == 0x28 ? -0x14 : 0xC, 0xC, 0x28);
                 if(at >= first && at <= last && !(family == "f1" && at == 0x28))
                 {
                     var gone = value & ~before;
@@ -1178,6 +1464,46 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                     bus1 = bus2 = Field(4, 8, 3);
                     break;
                 }
+            case "h7":
+                {
+                    Inner = 64000000ul >> (int)Field(0, 3, 2);
+                    var chosen = Field(0x10, 0, 3);
+                    system = chosen == 0 ? Inner : chosen == 1 ? 4000000 : chosen == 2 ? crystal : Turned(1, 'P');
+                    R[4] = R[4] & ~0x38u | chosen << 3;
+                    Core = Divided(system, Field(0x18, 8, 4));
+                    (bus1, bus2) = (Field(0x1C, 4, 3), Field(0x1C, 8, 3));
+                    break;
+                }
+            case "l0":
+                {
+                    Inner = 16000000;
+                    var turns = new ulong[] { 3, 4, 6, 8, 12, 16, 24, 32, 48 }[Math.Min(Field(0xC, 18, 4), 8)];
+                    var half = Field(0, 3, 1) == 0 ? Inner : Inner / 4;
+                    var chosen = Field(0xC, 0, 2);
+                    system = chosen == 0 ? 65536ul << (int)Math.Min(Field(4, 13, 3), 6) : chosen == 1 ? half : chosen == 2 ? crystal
+                        : (Field(0xC, 16, 1) == 0 ? half : crystal) * turns / (Field(0xC, 22, 2) + 1);
+                    R[3] = R[3] & ~0xCu | chosen << 2;
+                    Core = Divided(system, Field(0xC, 4, 4));
+                    (bus1, bus2) = (Field(0xC, 8, 3), Field(0xC, 11, 3));
+                    break;
+                }
+            case "l4":
+            case "g4":
+                {
+                    Inner = 16000000;
+                    var speeds = new ulong[] { 100, 200, 400, 800, 1000, 2000, 4000, 8000, 16000, 24000, 32000, 48000 };
+                    var slow = family == "g4" ? 0 : 1000 * speeds[Math.Min(Field(0, 3, 1) != 0 ? Field(0, 4, 4) : Field(0x94, 8, 4), 11)];
+                    var from = Field(0xC, 0, 2);
+                    var turned = (from == 3 ? crystal : from == 2 ? Inner : slow) / (Field(0xC, 4, family == "g4" ? 4 : 3) + 1) * Field(0xC, 8, 7);
+                    var by = Field(0xC, 27, 5);
+                    Measures = turned / (by != 0 ? by : Field(0xC, 17, 1) != 0 ? 17ul : 7);
+                    var chosen = Field(8, 0, 2);
+                    system = chosen == 0 ? slow : chosen == 1 ? Inner : chosen == 2 ? crystal : turned / (2 * (Field(0xC, 25, 2) + 1));
+                    R[2] = R[2] & ~0xCu | chosen << 2;
+                    Core = Divided(system, Field(8, 4, 4));
+                    (bus1, bus2) = (Field(8, 8, 3), Field(8, 11, 3));
+                    break;
+                }
             case "g0":
                 {
                     Inner = 16000000;
@@ -1205,9 +1531,11 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             System = system;
             // A program that sets its PLL before its crystal is there.
             Core = Math.Max(Core, 1000);
-            (Bus1, Bus2) = (Slower(Core, bus1), Slower(Core, bus2));
+            // The buses of an H7 may be slower than its processor.
+            Wide = family == "h7" ? Math.Max(1000, Divided(Core, Field(0x18, 0, 4))) : Core;
+            (Bus1, Bus2) = (Slower(Wide, bus1), Slower(Wide, bus2));
             (Timers1, Timers2) = (bus1 < 4 ? Bus1 : 2 * Bus1, bus2 < 4 ? Bus2 : 2 * Bus2);
-            if((Core, Bus1, Bus2) != old)
+            if((Core, Bus1, Bus2) != old || family == "h7")
             {
                 Chip.Speed(Core);
                 foreach(var user in Users)
@@ -1217,7 +1545,53 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             }
         }
 
+        // What a part with a clock of its choice has chosen, at a place of CCIPR.
+        public uint Choice(int shift) => R[(family == "l0" ? 0x4C : Chip.IsWide ? 0x88 : 0x54) / 4] >> shift & 3;
+
+        // What comes out of a PLL of an H7.
+        private ulong Turned(int which, char end)
+        {
+            uint Field(int at, int shift, int bits) => R[at / 4] >> shift & (1u << bits) - 1;
+            var from = Field(0x28, 0, 2) switch { 0 => Inner, 1 => 4000000ul, 2 => Chip.Crystal, _ => 0ul };
+            var ahead = Field(0x28, 8 * which - 4, 6);
+            var at = 0x30 + 8 * (which - 1);
+            if(ahead == 0 || (R[0] >> 22 + 2 * which & 1) == 0)
+            {
+                return 0;
+            }
+            var part = Field(0x2C, 4 * (which - 1), 1) != 0 ? Field(at + 4, 3, 13) : 0;
+            var turned = from * ((Field(at, 0, 9) + 1ul) * 8192 + part) / 8192 / ahead;
+            return turned / (Field(at, end == 'P' ? 9 : end == 'Q' ? 16 : 24, 7) + 1);
+        }
+
+        // The clock that a part of an H7 has chosen for its bus.
+        public ulong Chosen(char kind, int unit)
+        {
+            uint Code(int at, int shift, int bits) => R[at / 4] >> shift & (1u << bits) - 1;
+            var any = Code(0x4C, 28, 2) switch { 0 => Inner, 1 => 4000000ul, _ => Chip.Crystal };
+            switch(kind)
+            {
+            case 'U':
+                var own = unit == 1 || unit == 6 ? Bus2 : unit == 9 ? Slower3 : Bus1;
+                return (unit == 9 ? Code(0x58, 0, 3) : Code(0x54, unit == 1 || unit == 6 ? 3 : 0, 3))
+                    switch { 0 => own, 1 => Turned(2, 'Q'), 2 => Turned(3, 'Q'), 3 => Inner, 4 => 4000000, _ => 32768 };
+            case 'I':
+                return Code(0x54, 12, 2) switch { 0 => Bus1, 1 => Turned(3, 'R'), 2 => Inner, _ => 4000000 };
+            case 'S':
+                return Code(0x50, 12, 3) switch { 0 => Turned(1, 'Q'), 1 => Turned(2, 'P'), 2 => Turned(3, 'P'), 4 => any, _ => 0 };
+            default:
+                return Code(0x58, 16, 2) switch { 0 => Turned(2, 'P'), 1 => Turned(3, 'R'), _ => any };
+            }
+        }
+
+        // Of the domain that LPUART1 is in.
+        private ulong Slower3 => (R[0x20 / 4] >> 4 & 7) < 4 ? Wide : Wide >> (int)(R[0x20 / 4] >> 4 & 7) - 3;
+
+        // That of the wide buses, of which the others are made.
+        public ulong Wide { get; private set; }
         public ulong Inner { get; private set; }
+        // The PLL's way out for the converters.
+        public ulong Measures { get; private set; }
         public ulong System { get; private set; }
         public ulong Core { get; private set; }
         public ulong Bus1 { get; private set; }
@@ -1231,7 +1605,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
     // A port of sixteen pins (GPIO).
     public class Port : Part
     {
-        public Port(Chip chip, int number, ulong at) : base(chip, at, chip.Family == "f1" ? 0x18 : chip.Family == "f4" ? 0x30 : chip.Family == "f0" ? 0x14 : 0x34,
+        public Port(Chip chip, int number, ulong at) : base(chip, at, chip.Family == "f1" ? 0x18 : chip.Family == "f4" ? 0x30 : chip.Family == "f0" ? 0x14 : chip.Family == "l0" ? 0x2C : chip.IsWide ? 0x4C : chip.IsLarge ? 0xE0 : 0x34,
             chip.Family == "f1" ? number + 2 : chip.Family == "f0" ? number + 17 : number)
         {
             Number = number;
@@ -1252,7 +1626,13 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             else
             {
                 // The pins of the debugger, which are its own at first.
-                var analog = Chip.Family == "g0";
+                var analog = Chip.Family == "g0" || Chip.Family == "l0";
+                if(Chip.IsWide || Chip.IsLarge)
+                {
+                    R[0] = Number == 0 ? 0xABFFFFFF : Number == 1 ? 0xFFFFFEBF : 0xFFFFFFFF;
+                    R[3] = Number == 0 ? 0x64000000u : Number == 1 ? 0x100u : 0;
+                    return;
+                }
                 R[0] = Number == 0 ? analog ? 0xEBFFFFFF : Chip.Family == "f4" ? 0xA8000000 : 0x28000000 : analog ? 0xFFFFFFFF : Chip.Family == "f4" && Number == 1 ? 0x280u : 0;
                 R[3] = Number == 0 ? Chip.Family == "f4" ? 0x64000000u : 0x24000000u : Chip.Family == "f4" && Number == 1 ? 0x100u : 0;
             }
@@ -1426,12 +1806,12 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
     // The interrupts of pins (EXTI), and which port each is of (AFIO, SYSCFG).
     public class Lines : Part
     {
-        public Lines(Chip chip) : base(chip, chip.Family == "f4" ? 0x40013C00ul : chip.Family == "g0" ? 0x40021800ul : 0x40010400ul)
+        public Lines(Chip chip) : base(chip, chip.Family == "f4" ? 0x40013C00ul : chip.Family == "g0" ? 0x40021800ul : chip.IsLarge ? 0x58000000ul : 0x40010400ul)
         {
             isNew = chip.Family == "g0";
             // As the chip comes out of its reset only the program's own clock
             // for this is missing, and programs forget it on the chip too.
-            select = new Choice(chip, chip.Family == "f4" ? 0x40013800ul : 0x40010000ul, chip.Family == "f4" ? 0x44 : isNew ? 0x40 : 0x18, chip.Family == "f4" ? 14 : 0);
+            select = new Choice(chip, chip.Family == "f4" ? 0x40013800ul : chip.IsLarge ? 0x58000400ul : 0x40010000ul, chip.Family == "f4" ? 0x44 : isNew ? 0x40 : chip.Family == "l0" ? 0x34 : chip.IsWide ? 0x60 : chip.IsLarge ? 0xF4 : 0x18, chip.Family == "f4" ? 14 : chip.IsLarge ? 1 : 0);
         }
 
         // SYSCFG_CFGR1
@@ -1440,14 +1820,15 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         // AFIO_MAPR
         public uint Map => select.R[1];
 
-        private (int mask, int rising, int falling, int by) Places => isNew ? (0x20, 0, 1, 2) : (0, 2, 3, 4);
+        private (int mask, int rising, int falling, int by, int pending) Places => isNew ? (0x20, 0, 1, 2, -1) : Chip.IsLarge ? (0x20, 0, 1, 2, 0x22) : (0, 2, 3, 4, 5);
 
         public void Edge(int pin, bool rises)
         {
             var line = pin % 16;
             var port = isNew ? R[(0x60 + line / 4 * 4) / 4] >> 8 * (line % 4) & 0xff : select.R[2 + line / 4] >> 4 * (line % 4) & 15;
             var bit = 1u << line;
-            if(port != pin / 16 || ((rises ? R[Places.rising] : R[Places.falling]) & bit) == 0)
+            // An L0 has its port H where its sixth would be.
+            if(port != (Chip.Family == "l0" && pin / 16 == 7 ? 5 : pin / 16) || ((rises ? R[Places.rising] : R[Places.falling]) & bit) == 0)
             {
                 return;
             }
@@ -1462,16 +1843,16 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             }
             else
             {
-                R[5] |= bits & (R[0] | R[1]);
+                R[Places.pending] |= bits & (R[Places.mask] | R[Places.mask + 1]);
             }
             Update();
         }
 
         private void Update()
         {
-            var active = (isNew ? R[3] | R[4] : R[5]) & R[Places.mask];
+            var active = (isNew ? R[3] | R[4] : R[Places.pending]) & R[Places.mask];
             void Set(int number, uint lines) => Chip.Interrupt(this, number, (active & lines) != 0);
-            if(Chip.Family == "f0" || isNew)
+            if(Chip.IsSmall)
             {
                 Set(5, 3);
                 Set(6, 0xC);
@@ -1488,7 +1869,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
         protected override void Write(int at, uint value, int width)
         {
-            var cleared = isNew ? at == 0xC || at == 0x10 : at == 0x14;
+            var cleared = isNew ? at == 0xC || at == 0x10 : at == 4 * Places.pending;
             if(cleared)
             {
                 R[at / 4] &= ~value;
@@ -1570,12 +1951,24 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             get
             {
                 var from = isFast ? Chip.Clock.Bus2 : Chip.Clock.Bus1;
-                if(isNew && Unit <= 3)
+                if(Chip.IsLarge)
+                {
+                    from = Chip.Clock.Chosen('U', Unit);
+                }
+                else if(isNew && (Unit <= 3 || Chip.Family != "f0" && Chip.Family != "g0"))
                 {
                     // Some can go by another clock: CCIPR, or CFGR3 of an F0.
                     var f0 = Chip.Family == "f0";
-                    var code = f0 ? Chip.Clock.R[0xC] >> (Unit == 1 ? 0 : 14 + 2 * (Unit - 1)) & 3 : Chip.Clock.R[0x15] >> 2 * (Unit - 1) & 3;
+                    var code = f0 ? Chip.Clock.R[0xC] >> (Unit == 1 ? 0 : 14 + 2 * (Unit - 1)) & 3 : Chip.Clock.Choice(Unit == LowPower ? 10 : 2 * (Unit - 1));
                     from = code == 1 ? Chip.Clock.System : code == (f0 ? 3 : 2) ? Chip.Clock.Inner : code == 0 ? from : 32768;
+                }
+                if(isNew && Chip.Family != "f0" && Chip.Family[0] != 'l')
+                {
+                    from /= new ulong[] { 1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256, 1, 1, 1, 1 }[R[0xB] & 15];
+                }
+                if(Unit == LowPower && (Chip.IsSmall || Chip.IsWide || Chip.IsLarge))
+                {
+                    return 256 * from / Math.Max(1, R[brr] & 0xfffff);
                 }
                 var eight = (R[cr1] & 1u << 15) != 0;
                 var by = R[brr] & 0xffff;
@@ -1614,7 +2007,9 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             var status = Status;
             // Their bits are at the same places in both registers.
             var active = (status & control & (Idle | Complete | Empty)) != 0 || (control & Full) != 0 && (status & (Full | Overrun)) != 0
-                || (R[cr3] & 1) != 0 && (status & Overrun) != 0;
+                || (R[cr3] & 1) != 0 && (status & Overrun) != 0
+                // By the filling of its FIFO, which here has one byte.
+                || isNew && ((R[cr3] & 1u << 28) != 0 && isFull || (R[cr3] & 1u << 23) != 0 && (status & Empty) != 0);
             Chip.Interrupt(this, irq, active && IsEnabled);
         }
 
@@ -1736,6 +2131,8 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             Chip.Interrupt(this, irq, false);
         }
 
+        // The number that we have for LPUART1.
+        private const int LowPower = 9;
         private readonly int cr1, cr2, cr3, brr;
         private readonly bool isFast, isNew;
         private readonly int irq;
@@ -1745,14 +2142,266 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         private Alarm moving, quiet;
     }
 
+    public abstract class SpiBase : Bus
+    {
+        protected SpiBase(Chip chip, int unit, ulong at, int enable, int bit) : base(chip, unit, at, enable, bit)
+        {
+        }
+
+        public abstract bool Drives(char role);
+        // As a device: 0 when the word that it had is on its way, 2 when there
+        // was none, and 1 when the controller has given up.
+        public abstract void Begins(int what);
+        // The word is through.
+        public abstract void Hear(ushort value);
+    }
+
+    // SPI of the H7: it counts the words of a transfer, and has room for sixteen
+    // bytes each way.
+    public class LargeSpi : SpiBase
+    {
+        public LargeSpi(Chip chip, int unit, ulong at, int enable, int bit, int irq) : base(chip, unit, at, enable, bit)
+        {
+            this.irq = irq;
+            chip.Dma.Wants[$"S{unit}T"] = () => (R[2] & 0x8000) != 0 && IsEnabled && HasRoom;
+            chip.Dma.Wants[$"S{unit}R"] = () => (R[2] & 0x4000) != 0 && (IsFull || (flags & End) != 0 && input.Count > 0);
+            Reset();
+        }
+
+        private const uint End = 8, Loaded = 0x10, Under = 0x20, Lost = 0x40, Held = 0x800, Start = 0x200;
+
+        private bool IsEnabled => (R[0] & 1) != 0;
+        private int Bits => (int)(R[2] & 31) + 1;
+        // Of a word in bytes, and how many there is room for.
+        private int Each => Bits > 16 ? 4 : Bits > 8 ? 2 : 1;
+        private int Room => 16 / Each;
+        private int Least => Math.Min((int)(R[2] >> 5 & 15) + 1, Room);
+        private uint Size => R[1] & 0xffff;
+        private uint Way => R[3] >> 17 & 3;
+        private bool Sends => Way == 0 || Way == 1 || Way == 3 && (R[0] & 0x800) != 0;
+        private bool Hears => Way == 0 || Way == 2 || Way == 3 && (R[0] & 0x800) == 0;
+        private bool HasRoom => Sends && output.Count + Least <= Room && (Size == 0 || loaded < Size);
+        private bool IsFull => input.Count >= Least;
+        public override bool IsDevice => (R[3] & 1u << 22) == 0;
+        public override byte? Second => IsDevice && (R[3] & 1u << 26) == 0 ? null : (byte)255;
+        public override bool Drives(char role) => role != 'N' && (role == 'I' ? IsDevice && IsOn && IsEnabled : !IsDevice);
+
+        public override (uint bit, byte flags, byte bits) State
+        {
+            get
+            {
+                var hertz = Chip.Clock.Chosen('S', Unit);
+                if(!IsOn || !IsEnabled || hertz == 0 && !IsDevice)
+                {
+                    return default;
+                }
+                var flags = 1 | ((R[3] & 1u << 25) != 0 ? 2 : 0) | ((R[3] & 1u << 24) != 0 ? 4 : 0) | ((R[3] & 1u << 23) != 0 ? 8 : 0)
+                    | (IsDevice ? 16 : 0) | (IsDevice && (R[3] & 1u << 26) != 0 && (R[0] & 0x1000) == 0 ? 32 : 0);
+                return (Bit(hertz >> (int)(R[2] >> 28 & 7) + 1), (byte)flags, (byte)Bits);
+            }
+        }
+
+        private uint Status => (IsFull ? 1u : 0) | (HasRoom ? 2u : 0) | (IsFull && HasRoom ? 4u : 0) | flags
+            | ((Size != 0 ? (flags & End) != 0 || !IsEnabled : output.Count == 0 && !isBusy) ? 0x1000u : 0)
+            | (uint)(input.Count % (4 / Each)) << 13 | (input.Count * Each >= 4 ? 0x8000u : 0) | (Size > done ? Size - done : 0) << 16;
+
+        private void Update()
+        {
+            var status = Status;
+            Chip.Interrupt(this, irq, (status & R[4] & 0x7ff) != 0 || (R[4] & End) != 0 && (status & Held) != 0);
+        }
+
+        protected override bool IsNarrow(int at) => at == 0x20 || at == 0x30;
+
+        protected override uint Read(int at, int width)
+        {
+            if(at == 0x14)
+            {
+                return Status;
+            }
+            if(at != 0x30)
+            {
+                return base.Read(at, width);
+            }
+            var value = 0u;
+            for(var n = 0; n < Math.Max(1, width / Each) && input.Count > 0; n++)
+            {
+                value |= (uint)input.Dequeue() << 8 * Each * n;
+            }
+            Next();
+            Update();
+            return value;
+        }
+
+        protected override void Write(int at, uint value, int width)
+        {
+            switch(at)
+            {
+            case 0x20:
+                for(var n = 0; n < Math.Max(1, width / Each) && output.Count < Room; n++)
+                {
+                    output.Enqueue((ushort)(value >> 8 * Each * n & (1u << Math.Min(Bits, 16)) - 1));
+                    loaded++;
+                }
+                flags |= Size != 0 && loaded >= Size ? Loaded : 0;
+                break;
+            case 0x18:
+                flags &= ~value;
+                break;
+            case 0x14:
+                break;
+            case 0:
+                var goes = R[0] & Start;
+                R[0] = value & ~0x600u | goes;
+                if((value & 1) == 0)
+                {
+                    Clear();
+                    break;
+                }
+                if((value & Start) != 0 && !IsDevice)
+                {
+                    R[0] |= Start;
+                }
+                isHeld = (value & 0x400) != 0 && (R[0] & Start) != 0;
+                break;
+            default:
+                base.Write(at, value, width);
+                if(at == 4)
+                {
+                    done = loaded = 0;
+                }
+                if(at == 8 && Bits > 16)
+                {
+                    Chip.Stop($"SPI{Unit} is to send words of {Bits} bits, and the simulation knows those of up to 16");
+                }
+                break;
+            }
+            Next();
+            Update();
+            Kick();
+        }
+
+        private void Kick()
+        {
+            if((R[2] & 0xC000) != 0)
+            {
+                Chip.Dma.Ask($"S{Unit}R");
+                Chip.Dma.Ask($"S{Unit}T");
+            }
+        }
+
+        private void Next()
+        {
+            if(!IsEnabled || isBusy && !IsDevice)
+            {
+                return;
+            }
+            if(IsDevice)
+            {
+                if(!isReady && output.Count > 0)
+                {
+                    // It waits for the controller's clock.
+                    isReady = true;
+                    Chip.Say('Y', Unit - 1, output.Peek(), 1);
+                }
+                return;
+            }
+            if(isHeld)
+            {
+                isHeld = false;
+                R[0] &= ~Start;
+                flags |= Held;
+                return;
+            }
+            if((R[0] & Start) == 0 || Hears && input.Count >= Room)
+            {
+                return;
+            }
+            if(!Sends || output.Count > 0)
+            {
+                isBusy = true;
+                Chip.Say('X', Unit - 1, Sends ? output.Dequeue() : (ushort)0xffff);
+            }
+        }
+
+        public override void Begins(int what)
+        {
+            if(!IsDevice || !IsEnabled)
+            {
+                return;
+            }
+            isBusy = what != 1;
+            flags |= what == 2 ? Under : 0;
+            if(what == 0 && isReady)
+            {
+                isReady = false;
+                output.Dequeue();
+            }
+            Next();
+            Update();
+            Kick();
+        }
+
+        public override void Hear(ushort value)
+        {
+            if(!IsEnabled || !isBusy && !IsDevice)
+            {
+                return;
+            }
+            isBusy = false;
+            if(Hears && input.Count >= Room)
+            {
+                flags |= Lost;
+            }
+            else if(Hears)
+            {
+                input.Enqueue(value);
+            }
+            done++;
+            if(Size != 0 && done == Size)
+            {
+                flags |= End | Loaded;
+                R[0] &= ~Start;
+            }
+            // What it has come in with makes room before the next goes out.
+            Update();
+            Kick();
+            Next();
+            Update();
+        }
+
+        private void Clear()
+        {
+            output.Clear();
+            input.Clear();
+            (isBusy, isReady, isHeld) = (false, false, false);
+            (loaded, done) = (0, 0);
+            R[0] &= ~Start;
+        }
+
+        public override void Reset()
+        {
+            base.Reset();
+            R[2] = 0x00070007;
+            Clear();
+            flags = 0;
+            Chip.Interrupt(this, irq, false);
+        }
+
+        private readonly int irq;
+        private readonly Queue<ushort> output = new Queue<ushort>(), input = new Queue<ushort>();
+        private uint flags, loaded, done;
+        private bool isBusy, isReady, isHeld;
+    }
+
     // SPI. The newer chips have room for four bytes each way,
     // and words of other lengths than 8 and 16 bits.
-    public class Spi : Bus
+    public class Spi : SpiBase
     {
         public Spi(Chip chip, int unit, ulong at, int enable, int bit, bool isFast, int irq) : base(chip, unit, at, enable, bit)
         {
             (this.isFast, this.irq) = (isFast, irq);
-            isNew = chip.Family == "f0" || chip.Family == "g0";
+            isNew = chip.Family == "f0" || chip.Family == "g0" || chip.IsWide;
             chip.Dma.Wants[$"S{unit}T"] = () => (R[1] & 2) != 0 && IsEnabled && HasRoom;
             chip.Dma.Wants[$"S{unit}R"] = () => (R[1] & 1) != 0 && IsFull;
             Reset();
@@ -1781,7 +2430,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         }
 
         public override bool IsDevice => (R[0] & 4) == 0;
-        public bool Drives(char role) => role != 'N' && (role == 'I' ? IsDevice && IsOn && IsEnabled : !IsDevice);
+        public override bool Drives(char role) => role != 'N' && (role == 'I' ? IsDevice && IsOn && IsEnabled : !IsDevice);
         // Without one its program says whether it is selected.
         public override byte? Second => IsDevice && (R[0] & 0x200) == 0 ? null : (byte)255;
 
@@ -1896,9 +2545,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             }
         }
 
-        // As a device: 0 when the word that it had is on its way, 2 when there
-        // was none, and 1 when the controller has given up.
-        public void Begins(int what)
+        public override void Begins(int what)
         {
             if(!IsDevice || !IsEnabled)
             {
@@ -1915,8 +2562,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             Kick();
         }
 
-        // The word is through.
-        public void Hear(ushort value)
+        public override void Hear(ushort value)
         {
             if(!isBusy && !(IsDevice && IsEnabled))
             {
@@ -2315,7 +2961,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         private byte? full, shifted, held;
     }
 
-    // I2C of the F0 and G0.
+    // I2C of all but the F1 and F4.
     public class NewI2c : I2cBase
     {
         public NewI2c(Chip chip, int unit, ulong at, int enable, int bit, int irq, int errors) : base(chip, unit, at, enable, bit, irq, errors)
@@ -2329,16 +2975,20 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         {
             get
             {
-                if(Unit != 1)
-                {
-                    return Chip.Clock.Bus1;
-                }
                 var clock = Chip.Clock;
+                if(Chip.IsLarge)
+                {
+                    return clock.Chosen('I', Unit);
+                }
+                if(Unit != 1 && Chip.Family != "l0" && !Chip.IsWide)
+                {
+                    return clock.Bus1;
+                }
                 if(Chip.Family == "f0")
                 {
                     return (clock.R[0xC] & 0x10) != 0 ? clock.System : clock.Inner;
                 }
-                var code = clock.R[0x15] >> 12 & 3;
+                var code = clock.Choice(12 + 2 * (Unit - 1));
                 return code == 1 ? clock.System : code == 2 ? clock.Inner : clock.Bus1;
             }
         }
@@ -2352,6 +3002,10 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                     return default;
                 }
                 var timing = R[4];
+                if(From == 0)
+                {
+                    return default;
+                }
                 // And some clocks to see that the line has risen.
                 var by = ((timing & 0xff) + (timing >> 8 & 0xff) + 2) * ((timing >> 28) + 1) + 6;
                 return (Bit(From / by), (byte)(IsListening ? 3 : 1), First);
@@ -2605,10 +3259,9 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
     // number somewhat later.
     public abstract class AdcBase : Part
     {
-        protected AdcBase(Chip chip, ulong at, int enable, int bit, int irq) : base(chip, at, enable, bit)
+        protected AdcBase(Chip chip, ulong at, int enable, int bit, int irq, int size = 0x400) : base(chip, at, enable, bit, size)
         {
             this.irq = irq;
-            chip.Converter = this;
         }
 
         public void Hear(double volts)
@@ -2646,7 +3299,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 else if(Pin(channel) is int pin)
                 {
                     isWaiting = true;
-                    Chip.Say('A', 0, (ushort)pin);
+                    Chip.Measure(this, pin);
                 }
                 else
                 {
@@ -2665,6 +3318,10 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         protected void Halt()
         {
             Chip.Cancel(ref working);
+            if(isWaiting)
+            {
+                Chip.Forget(this);
+            }
             (isWaiting, done) = (false, null);
         }
 
@@ -2815,16 +3472,16 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         private bool isNew;
     }
 
-    // Of the F0 and G0: a set of channels in CHSELR.
+    // Of the F0, G0 and L0: a set of channels in CHSELR.
     public class NewAdc : AdcBase
     {
         public NewAdc(Chip chip, ulong at, int enable, int bit) : base(chip, at, enable, bit, 12)
         {
-            g0 = chip.Family == "g0";
+            (g0, l0) = (chip.Family == "g0", chip.Family == "l0");
             chip.Dma.Wants["A1"] = () => (R[3] & 1) != 0 && isNew;
         }
 
-        private readonly bool g0;
+        private readonly bool g0, l0;
 
         protected override ulong Hertz
         {
@@ -2833,15 +3490,19 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 var mode = R[4] >> 30;
                 if(mode != 0)
                 {
-                    return Chip.Clock.Bus1 >> (mode == 3 ? 0 : (int)mode);
+                    return Chip.Clock.Bus2 >> (mode == 3 ? 0 : (int)mode);
                 }
-                var by = g0 ? new ulong[] { 1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256, 1, 1, 1, 1 }[R[0x308 / 4] >> 18 & 15] : 1;
-                return (g0 ? Chip.Clock.System : 14000000) / by;
+                var by = g0 || l0 ? new ulong[] { 1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256, 1, 1, 1, 1 }[R[0x308 / 4] >> 18 & 15] : 1;
+                return (g0 ? Chip.Clock.System : l0 ? Chip.Clock.Inner : 14000000) / by;
             }
         }
 
         protected override double? Own(int channel)
         {
+            if(l0)
+            {
+                return channel == 18 ? 0.501 : channel == 17 ? 1.224 : (double?)null;
+            }
             var temperature = g0 ? 12 : 16;
             return channel == temperature ? g0 ? 0.7475 : 1.4515 : channel == temperature + 1 ? g0 ? 1.212 : 1.23 : channel == temperature + 2 ? Chip.Volts / 3 : (double?)null;
         }
@@ -2850,7 +3511,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         protected override int? Pin(int channel) => !g0 ? base.Pin(channel) : channel < 8 ? channel : channel == 8 ? 16 : channel == 9 ? 17 : channel == 10 ? 18
             : channel == 11 ? 26 : channel >= 15 && channel < 17 ? 16 + channel - 4 : channel == 17 ? 36 : channel == 18 ? 37 : (int?)null;
 
-        private double Cycles => (g0 ? new[] { 1.5, 3.5, 7.5, 12.5, 19.5, 39.5, 79.5, 160.5 } : new[] { 1.5, 7.5, 13.5, 28.5, 41.5, 55.5, 71.5, 239.5 })[R[5] & 7];
+        private double Cycles => (g0 || l0 ? new[] { 1.5, 3.5, 7.5, 12.5, 19.5, 39.5, 79.5, 160.5 } : new[] { 1.5, 7.5, 13.5, 28.5, 41.5, 55.5, 71.5, 239.5 })[R[5] & 7];
 
         private List<int> Channels()
         {
@@ -2979,6 +3640,177 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
         private List<int> rest = new List<int>();
         private bool isNew;
+    }
+
+    // What the two converters of an L4, a G4 or an H7 share.
+    public class AdcCommon : Part
+    {
+        public AdcCommon(Chip chip, ulong at, int enable, int bit) : base(chip, at, enable, bit, 0x10)
+        {
+        }
+
+        public ulong Hertz
+        {
+            get
+            {
+                var mode = R[2] >> 16 & 3;
+                if(mode != 0)
+                {
+                    return Chip.Clock.Wide >> (int)mode - 1 + (Chip.IsLarge ? 1 : 0);
+                }
+                var chosen = Chip.Clock.Choice(28);
+                // The converters of an H7 go at half of what they get.
+                var from = Chip.IsLarge ? Chip.Clock.Chosen('A', 0) / 2 : Chip.Family == "g4" && chosen == 1 ? Chip.Clock.Measures : Chip.Clock.System;
+                return from / new ulong[] { 1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256, 1, 1, 1, 1 }[R[2] >> 18 & 15];
+            }
+        }
+    }
+
+    // Of the L4, G4 and H7: a list of channels in SQR, and a program that waits for
+    // most of what it asks for.
+    public class WideAdc : AdcBase
+    {
+        public WideAdc(Chip chip, int unit, ulong at, int enable, int bit, int irq, AdcCommon common) : base(chip, at, enable, bit, irq, 0x100)
+        {
+            (this.unit, this.common, g4, h7) = (unit, common, chip.Family == "g4", chip.IsLarge);
+            chip.Dma.Wants[$"A{unit}"] = () => (R[3] & (h7 ? 3u : 1)) is 1 or 3 && isNew;
+            Reset();
+        }
+
+        protected override ulong Hertz => Math.Max(1, common.Hertz);
+
+        protected override double? Own(int channel)
+        {
+            if(h7)
+            {
+                return unit != 3 ? null : channel == 19 ? 1.216 : channel == 18 ? 0.61 : channel == 17 ? Chip.Volts / 4 : (double?)null;
+            }
+            if(unit != 1)
+            {
+                return null;
+            }
+            var (reference, temperature, battery) = g4 ? (18, 16, 17) : (0, 17, 18);
+            return channel == reference ? 1.212 : channel == temperature ? 0.7475 : channel == battery ? Chip.Volts / 3 : (double?)null;
+        }
+
+        // By the channel, from 0: port and bit.
+        private static readonly string[] L4 = " C0 C1 C2 C3 A0 A1 A2 A3 A4 A5 A6 A7 C4 C5 B0 B1".Split(' ');
+        private static readonly string[] First = " A0 A1 A2 A3 B14 C0 C1 C2 C3 F0 B12 B1 - B11 B0".Split(' ');
+        private static readonly string[] Second = " A0 A1 A6 A7 C4 C0 C1 C2 C3 F1 C5 B2 A5 B11 B15 - A4".Split(' ');
+
+        private static readonly string[] LargeFirst = "- - F11 A6 C4 B1 F12 A7 C5 B0 C0 C1 C2 C3 A2 A3 A0 A1 A4 A5".Split(' ');
+        private static readonly string[] LargeSecond = "- - F13 A6 C4 B1 F14 A7 C5 B0 C0 C1 C2 C3 A2 A3 - - A4 A5".Split(' ');
+        private static readonly string[] LargeThird = "C2 C3 F9 F7 F5 F3 F10 F8 F6 F4 C0 C1 C2".Split(' ');
+
+        protected override int? Pin(int channel)
+        {
+            var place = (h7 ? unit == 1 ? LargeFirst : unit == 2 ? LargeSecond : LargeThird : g4 ? unit == 1 ? First : Second : L4).ElementAtOrDefault(channel);
+            return string.IsNullOrEmpty(place) || place == "-" ? (int?)null : 16 * (place[0] - 'A') + int.Parse(place.Substring(1));
+        }
+
+        private int Channel(int n) => (int)(R[12 + (n + 1) / 5] >> 6 * ((n + 1) % 5) & 31);
+
+        private double Cycles(int channel) =>
+            (h7 ? new[] { 1.5, 2.5, 8.5, 16.5, 32.5, 64.5, 387.5, 810.5 } : new[] { 2.5, 6.5, 12.5, 24.5, 47.5, 92.5, 247.5, 640.5 })[R[5 + channel / 10] >> 3 * (channel % 10) & 7];
+
+        private void Next()
+        {
+            var channel = Channel(n);
+            var bits = h7 ? new[] { 16, 14, 12, 10, 8, 14, 12, 8 }[R[3] >> 2 & 7] : new[] { 12, 10, 8, 6 }[R[3] >> 3 & 3];
+            Measure(channel, Cycles(channel), h7 ? bits / 2 + 0.5 : bits + 0.5, bits, value =>
+            {
+                R[0] |= isNew ? 0x10u : 0;
+                if(!isNew || (R[3] & 0x1000) != 0)
+                {
+                    R[0x10] = h7 ? value << (int)(R[4] >> 28) : (R[3] & (g4 ? 0x8000u : 0x20u)) != 0 ? value << 16 - bits : value;
+                }
+                isNew = true;
+                var isLast = n++ >= (R[12] & 15);
+                R[0] |= isLast ? 0xEu : 6;
+                n = isLast ? 0 : n;
+                goesOn = !isLast || (R[3] & 0x2000) != 0;
+                R[2] &= goesOn ? ~0u : ~4u;
+                Update();
+                Chip.Dma.Ask($"A{unit}");
+                Waits();
+            });
+        }
+
+        // With AUTDLY the next is measured once this is read.
+        private void Waits()
+        {
+            if(goesOn && working == null && ((R[3] & 0x4000) == 0 || !isNew))
+            {
+                goesOn = false;
+                Next();
+            }
+        }
+
+        private void Update() => Chip.Interrupt(this, irq, (R[0] & R[1] & 0x1f) != 0);
+
+        protected override uint Read(int at, int width)
+        {
+            if(at == 0x40)
+            {
+                isNew = false;
+                R[0] &= ~4u;
+                Update();
+                Waits();
+            }
+            return base.Read(at, width);
+        }
+
+        protected override void Write(int at, uint value, int width)
+        {
+            switch(at)
+            {
+            case 0:
+                R[0] &= ~value;
+                break;
+            case 8:
+                // What it does is set with a 1 and ends by itself; what stays is
+                // its supply, and how it is calibrated.
+                R[2] = R[2] & 5 | value & (h7 ? 0x7FFF0300u : 0x70000000);
+                if((value & 0x10) != 0 || (value & 2) != 0)
+                {
+                    Halt();
+                    goesOn = false;
+                    R[2] &= (value & 2) != 0 ? ~5u : ~4u;
+                    break;
+                }
+                if((value & 1) != 0)
+                {
+                    R[2] |= 1;
+                    R[0] |= 1;
+                }
+                if((value & 4) != 0 && (R[2] & 1) != 0 && (R[3] >> 10 & 3) == 0)
+                {
+                    Halt();
+                    R[2] |= 4;
+                    n = 0;
+                    Next();
+                }
+                break;
+            default:
+                base.Write(at, value, width);
+                break;
+            }
+            Update();
+        }
+
+        public override void Reset()
+        {
+            base.Reset();
+            R[2] = 0x20000000;
+            R[3] = g4 || h7 ? 1u << 31 : 0;
+            (n, isNew, goesOn) = (0, false, false);
+        }
+
+        private readonly int unit;
+        private readonly AdcCommon common;
+        private readonly bool g4, h7;
+        private int n;
+        private bool isNew, goesOn;
     }
 
     // A timer, with its channels.
@@ -3312,20 +4144,21 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         {
             this.chip = chip;
             var f4 = chip.Family == "f4";
-            var enable = f4 ? 0x30 : chip.Family == "g0" ? 0x38 : 0x14;
+            var enable = f4 || chip.Family == "l0" ? 0x30 : chip.Family == "g0" ? 0x38 : chip.IsWide ? 0x48 : chip.IsLarge ? 0xD8 : 0x14;
             units.Add(new Unit(this, 1, f4 ? 0x40026000ul : 0x40020000ul, enable, f4 ? 21 : 0));
-            if(chip.Family == "f1" || f4)
+            if(chip.Family == "f1" || f4 || chip.IsWide || chip.IsLarge)
             {
                 units.Add(new Unit(this, 2, f4 ? 0x40026400ul : 0x40020400ul, enable, f4 ? 22 : 1));
             }
-            if(chip.Family == "g0")
+            if(chip.Family == "g0" || chip.Family == "g4" || chip.IsLarge)
             {
-                mux = new Mux(chip);
+                mux = new Mux(chip, chip.IsLarge ? -1 : enable, chip.Family == "g0" ? 0 : 2);
             }
             // The large F0 have a register with which part each channel serves, the
             // others a bit in SYSCFG for each part that can go elsewhere.
-            hasChoice = chip.Family == "f0" && chip.Flash.Size > 0x20000;
-            if(hasChoice)
+            var isLarge = chip.Family == "f0" && chip.Flash.Size > 0x20000;
+            hasChoice = isLarge || chip.Family == "l0" || chip.Family == "l4";
+            if(isLarge)
             {
                 units.Add(new Unit(this, 2, 0x40020400, enable, 1));
             }
@@ -3335,6 +4168,13 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                     + "U5T 1.7.4 U5R 1.0.4 S1R 2.0.3 2.2.3 S1T 2.3.3 2.5.3 S2R 1.3.0 S2T 1.4.0 S3R 1.0.0 1.2.0 S3T 1.5.0 1.7.0 I1R 1.0.1 1.5.1 I1T 1.6.1 1.7.1 I2R 1.2.7 1.3.7 I2T 1.7.7 "
                     + "I3R 1.2.3 I3T 1.4.3"
                 : chip.Family == "f1" ? "A1 1.1 U1T 1.4 U1R 1.5 U2T 1.7 U2R 1.6 U3T 1.2 U3R 1.3 U4R 2.3 U4T 2.5 S1R 1.2 S1T 1.3 S2R 1.4 S2T 1.5 S3R 2.1 S3T 2.2 I1T 1.6 I1R 1.7 I2T 1.4 I2R 1.5"
+                : chip.Family == "l0" ? "A1 1.1.0 1.2.0 I1T 1.2.6 1.6.6 I1R 1.3.6 1.7.6 I2T 1.4.7 I2R 1.5.7 I3T 1.2.14 1.4.14 I3R 1.3.14 1.5.14 U9T 1.2.5 1.7.5 U9R 1.3.5 1.6.5 S1R 1.2.1 S1T 1.3.1 "
+                    + "S2R 1.4.2 1.6.2 S2T 1.5.2 1.7.2 U1T 1.2.3 1.4.3 U1R 1.3.3 1.5.3 U2T 1.4.4 1.7.4 U2R 1.5.4 1.6.4 U4R 1.2.12 1.6.12 U4T 1.3.12 1.7.12 U5R 1.2.13 1.6.13 U5T 1.3.13 1.7.13"
+                : chip.Family == "l4" ? "A1 1.1.0 2.3.0 A2 1.2.0 2.4.0 I1T 1.6.3 2.7.5 I1R 1.7.3 2.6.5 I2T 1.4.3 I2R 1.5.3 I3T 1.2.3 I3R 1.3.3 U9T 2.6.4 U9R 2.7.4 S1R 1.2.1 2.3.4 S1T 1.3.1 2.4.4 S2R 1.4.1 S2T 1.5.1 "
+                    + "S3R 2.1.3 S3T 2.2.3 U1T 1.4.2 2.6.2 U1R 1.5.2 2.7.2 U2R 1.6.2 U2T 1.7.2 U3T 1.2.2 U3R 1.3.2 U4T 2.3.2 U4R 2.5.2 U5T 2.1.2 U5R 2.2.2"
+                : chip.IsLarge ? "A1 9 A2 10 I1R 33 I1T 34 I2R 35 I2T 36 S1R 37 S1T 38 S2R 39 S2T 40 U1R 41 U1T 42 U2R 43 U2T 44 U3R 45 U3T 46 S3R 61 S3T 62 U4R 63 U4T 64 U5R 65 U5T 66 U6R 71 U6T 72 I3R 73 I3T 74 "
+                    + "U7R 79 U7T 80 U8R 81 U8T 82"
+                : chip.Family == "g4" ? "A1 5 S1R 10 S1T 11 S2R 12 S2T 13 S3R 14 S3T 15 I1R 16 I1T 17 I2R 18 I2T 19 I3R 20 I3T 21 U1R 24 U1T 25 U2R 26 U2T 27 U3R 28 U3T 29 U4R 30 U4T 31 U5R 32 U5T 33 U9R 34 U9T 35 A2 36"
                 : hasChoice ? "A1 1.1.1 1.2.1 2.5.1 U1R 1.1.8 1.3.8 1.5.8 1.6.8 2.2.8 2.3.8 U2R 1.1.9 1.3.9 1.5.9 1.6.9 2.2.9 2.3.9 U3R 1.1.10 1.3.10 1.5.10 1.6.10 2.2.10 2.3.10 U4R 1.1.11 1.3.11 1.5.11 1.6.11 2.2.11 2.3.11 U5R 1.1.12 1.3.12 1.5.12 1.6.12 2.2.12 2.3.12 U6R 1.1.13 1.3.13 1.5.13 1.6.13 2.2.13 2.3.13 U7R 1.1.14 1.3.14 1.5.14 1.6.14 2.2.14 2.3.14 U8R 1.1.15 1.3.15 1.5.15 1.6.15 2.2.15 2.3.15 I1T 1.2.2 1.6.2 S1R 1.2.3 2.3.3 U1T 1.2.8 1.4.8 1.7.8 2.1.8 2.4.8 2.5.8 U2T 1.2.9 1.4.9 1.7.9 2.1.9 2.4.9 2.5.9 U3T 1.2.10 1.4.10 1.7.10 2.1.10 2.4.10 2.5.10 U4T 1.2.11 1.4.11 1.7.11 2.1.11 2.4.11 2.5.11 U5T 1.2.12 1.4.12 1.7.12 2.1.12 2.4.12 2.5.12 U6T 1.2.13 1.4.13 1.7.13 2.1.13 2.4.13 2.5.13 U7T 1.2.14 1.4.14 1.7.14 2.1.14 2.4.14 2.5.14 U8T 1.2.15 1.4.15 1.7.15 2.1.15 2.4.15 2.5.15 I1R 1.3.2 1.7.2 S1T 1.3.3 2.4.3 I2T 1.4.2 2.1.2 S2R 1.4.3 1.6.3 I2R 1.5.2 2.2.2 S2T 1.5.3 1.7.3"
                 : chip.Family == "f0" ? "A1 1.1.-8 1.2.8 U1T 1.2.-9 1.4.9 U1R 1.3.-10 1.5.10 S2R 1.4.-24 1.6.24 S2T 1.5.-24 1.7.24 U2T 1.4.-25 1.7.25 U2R 1.5.-25 1.6.25 I1T 1.2.-27 1.6.27 I1R 1.3.-27 1.7.27 S1R 1.2 S1T 1.3 I2T 1.4 I2R 1.5 U3T 1.7.-26 1.2.26 U3R 1.6.-26 1.3.26"
                 : "A1 5 I1R 10 I1T 11 I2R 12 I2T 13 S1R 16 S1T 17 S2R 18 S2T 19 U1R 50 U1T 51 U2R 52 U2T 53 U3R 54 U3T 55 U4R 56 U4T 57";
@@ -3382,7 +4222,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             {
                 for(var n = 0; n < unit.Count; n++)
                 {
-                    var serves = mux != null ? (mux.R[n] & 0x7f) == places[0][0]
+                    var serves = mux != null ? (mux.R[n + 8 * (unit.Number - 1)] & 0x7f) == places[0][0]
                         : places.Any(place => place[0] == unit.Number && place[1] == n + unit.First && Is(unit, place));
                     while(serves && wants() && unit.Serve(n))
                     {
@@ -3417,7 +4257,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
 
         private class Mux : Part
         {
-            public Mux(Chip chip) : base(chip, 0x40020800, 0x38, 0)
+            public Mux(Chip chip, int enable, int bit) : base(chip, 0x40020800, enable, bit)
             {
             }
         }
@@ -3428,8 +4268,9 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             {
                 this.all = all;
                 Number = number;
-                isNew = all.chip.Family == "f4";
-                Count = isNew ? 8 : number == 2 ? 5 : 7;
+                isNew = all.chip.Family == "f4" || all.chip.IsLarge;
+                // The smallest G4 has six.
+                Count = isNew ? 8 : all.chip.Family == "g4" ? all.chip.Memory > 0x8000 ? 8 : 6 : number == 2 && all.chip.Family != "l4" ? 5 : 7;
                 First = isNew ? 0 : 1;
                 state = new (uint left, uint full, uint from, uint to)[Count];
             }
@@ -3460,6 +4301,12 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 memoryWide = isNew && (R[Place(n) + 5] & 4) == 0 ? partWide : memoryWide;
                 ref var now = ref state[n];
                 var (part, memory) = (now.from, now.to);
+                if(Chip.IsLarge && (memory < 0x10000 || memory >= 0x20000000 && memory < 0x20020000))
+                {
+                    Chip.Stop($"DMA{Number} is to use the memory at 0x{memory:x8}, which only the processor reaches: what DMA reads or writes belongs at 0x24000000 or in another of the chip's memories");
+                    R[Place(n)] &= ~1u;
+                    return false;
+                }
                 now.from += partGoes ? partWide : 0;
                 now.to += memoryGoes ? memoryWide : 0;
                 now.left--;
@@ -3524,6 +4371,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                 var (flags, control) = (R[register] >> shift, R[Place(n)]);
                 var active = isNew ? (flags & 0x20) != 0 && (control & 0x10) != 0 || (flags & 0x10) != 0 && (control & 8) != 0 : (flags & control & 0xE) != 0;
                 var irq = isNew ? Number == 1 ? n < 7 ? 11 + n : 47 : n < 5 ? 56 + n : 63 + n : Chip.Family == "f1" ? Number == 1 ? 11 + n : Math.Min(56 + n, 59)
+                    : Chip.IsWide ? Number == 1 ? n < 7 ? 11 + n : 96 : n < 5 ? 56 + n : (Chip.Family == "l4" ? 63 : 92) + n
                     : Number == 2 ? n < 2 ? 10 : 11 : n == 0 ? 9 : n < 3 ? 10 : 11;
                 Chip.Interrupt((this, n), irq, active);
             }
@@ -3604,21 +4452,49 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
         public override void Reset()
         {
             base.Reset();
-            R[Control] = 1u << 31 >> (Chip.Family == "f1" || Chip.Family == "f0" ? 24 : 0);
+            if(Chip.IsLarge)
+            {
+                R[3] = 0x31;
+                R[6] = 1;
+                R[0x43] = 0x31;
+                R[7] = R[8] = 0x0FFFAAF0;
+                return;
+            }
+            R[Control] = IsLow ? 7 : 1u << 31 >> (IsOld ? 24 : 0);
+            if(Chip.IsWide)
+            {
+                R[8] = 0xFFEFF8AA;
+            }
+            before = null;
         }
 
         private bool IsOld => Chip.Family == "f1" || Chip.Family == "f0";
-        private int Control => Chip.Family == "g0" ? 5 : 4;
+        private bool IsNew => Chip.Family == "g0" || Chip.IsWide;
+        // An L0 clears a page when its first word is written, after ERASE.
+        private bool IsLow => Chip.Family == "l0";
+        private int Control => IsLow ? 1 : IsNew ? 5 : 4;
+
+        protected override uint Read(int at, int width) => base.Read(at, width) | (IsLow && at == 0x18 ? 8u : 0);
 
         protected override void Write(int at, uint value, int width)
         {
-            if(at == (Chip.Family == "g0" ? 8 : 4))
+            if(IsLow)
+            {
+                WriteLow(at, value);
+                return;
+            }
+            if(Chip.IsLarge)
+            {
+                WriteLarge(at, value);
+                return;
+            }
+            if(at == (IsNew ? 8 : 4))
             {
                 // The second key opens it.
                 R[Control] &= value == 0xCDEF89AB ? IsOld ? ~0x80u : ~(1u << 31) : 0xffffffff;
                 return;
             }
-            if(at == (Chip.Family == "g0" ? 0x10 : 0xC))
+            if(at == (IsNew ? 0x10 : 0xC))
             {
                 R[at / 4] &= ~value;
                 return;
@@ -3637,9 +4513,10 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                     size = Chip.Flash.Size > 0x20000 ? 0x800 : 0x400;
                     from = (R[5] - 0x08000000) / size * size;
                 }
-                else if(Chip.Family == "g0")
+                else if(IsNew)
                 {
-                    (from, size) = ((value >> 3 & 0x7f) * 0x800, 0x800);
+                    (from, size) = ((value >> 3 & (Chip.Family == "l4" ? 0xff : 0x7f)) * 0x800, 0x800);
+                    from += Chip.IsWide && (value & 0x800) != 0 ? Chip.Flash.Size / 2 : 0;
                 }
                 else
                 {
@@ -3647,11 +4524,89 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
                     (from, size) = n < 4 ? (n * 0x4000, 0x4000) : n == 4 ? (0x10000, 0x10000) : ((n - 4) * 0x20000, 0x20000);
                 }
             }
+            Clear(from, size, 0xff);
+        }
+
+        private void Clear(long from, long size, byte to)
+        {
             if(size > 0 && from >= 0 && from + size <= Chip.Flash.Size)
             {
-                Chip.Flash.WriteBytes(from, Enumerable.Repeat((byte)0xff, (int)size).ToArray(), 0, (int)size);
+                Chip.Flash.WriteBytes(from, Enumerable.Repeat(to, (int)size).ToArray(), 0, (int)size);
             }
         }
+
+        private void WriteLow(int at, uint value)
+        {
+            switch(at)
+            {
+            case 0xC:
+                R[1] &= value == 0x02030405 ? ~1u : ~0u;
+                break;
+            case 0x10:
+                R[1] &= value == 0x13141516 ? ~2u : ~0u;
+                break;
+            case 0x14:
+                R[1] &= value == 0x24252627 ? ~4u : ~0u;
+                break;
+            case 0x18:
+                R[6] &= ~value;
+                break;
+            case 4:
+                R[1] = value;
+                uint[] Firsts() => Enumerable.Range(0, (int)(Chip.Flash.Size / Page)).Select(n => Chip.Flash.ReadDoubleWord(Page * n)).ToArray();
+                if((value & 0x208) == 0x208)
+                {
+                    before ??= Firsts();
+                }
+                else if(before != null)
+                {
+                    // The memory does not tell of what is written to it.
+                    var now = Firsts();
+                    for(var n = 0; n < now.Length; n++)
+                    {
+                        Clear(Page * n, now[n] != before[n] ? Page : 0, 0);
+                    }
+                    before = null;
+                }
+                break;
+            default:
+                base.Write(at, value, 4);
+                break;
+            }
+        }
+
+        // Each of its two banks has the same registers.
+        private void WriteLarge(int at, uint value)
+        {
+            var bank = at >= 0x100 ? 0x100 : 0;
+            switch(at - bank)
+            {
+            case 4:
+                R[(0xC + bank) / 4] &= value == 0xCDEF89AB ? ~1u : ~0u;
+                break;
+            case 8:
+                R[6] &= value == 0x4C5D6E7F ? ~1u : ~0u;
+                break;
+            case 0x10:
+                break;
+            case 0x14:
+                R[(0x10 + bank) / 4] &= ~value;
+                break;
+            case 0xC:
+                R[at / 4] = value & ~0x80u;
+                if((value & 0x85) == 0x84)
+                {
+                    Clear((bank != 0 ? 0x100000 : 0) + (value >> 8 & 7) * 0x20000, 0x20000, 0xff);
+                }
+                break;
+            default:
+                R[at / 4] = value;
+                break;
+            }
+        }
+
+        private const long Page = 0x80;
+        private uint[] before;
     }
 
     // What a program waits for when it sets up its supply.
@@ -3659,9 +4614,24 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
     {
         public Power(Chip chip, ulong at) : base(chip, at)
         {
+            Reset();
         }
 
-        protected override uint Read(int at, int width) => base.Read(at, width) | (at == 4 && Chip.Family == "f4" ? 0x4000u | (R[0] & 0x30000) : 0);
+        public override void Reset()
+        {
+            base.Reset();
+            // The range of its supply.
+            R[0] = Chip.IsWide ? 0x200u : Chip.Family == "l0" ? 0x1000u : 0;
+            R[0x20] = Chip.Family == "g4" ? 0x100u : 0;
+            if(Chip.IsLarge)
+            {
+                R[3] = 6;
+                R[6] = 0x4000;
+            }
+        }
+
+        protected override uint Read(int at, int width) => base.Read(at, width)
+            | (Chip.IsLarge ? at == 4 ? 0x2000u | R[6] & 0xC000 : at == 0x18 ? 0x2000u : 0 : at != 4 ? 0 : Chip.Family == "f4" ? 0x4000u | (R[0] & 0x30000) : Chip.Family == "l0" ? 8u : 0);
     }
 
     // The watchdog with a clock of its own (IWDG).
@@ -3689,7 +4659,7 @@ namespace Antmicro.Renode.Peripherals.Circuitwright
             if(value == 0xCCCC || value == 0xAAAA && bite != null)
             {
                 Chip.Cancel(ref bite);
-                var hertz = Chip.Family == "f1" || Chip.Family == "f0" ? 40000ul : 32000ul;
+                var hertz = Chip.Family == "f1" || Chip.Family == "f0" ? 40000ul : Chip.Family == "l0" ? 37000ul : 32000ul;
                 var ticks = ((R[2] & 0xfff) + 1ul) * (4ul << (int)Math.Min(6, R[1] & 7));
                 bite = Chip.After(ticks * (1000000000000ul / hertz), () =>
                 {

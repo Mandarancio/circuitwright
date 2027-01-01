@@ -18,7 +18,7 @@ use crate::wires::{Heard, I2c, I2cDevice, Part, Served, Spi, SpiDevice};
 
 /// After as long without a word on SPI a transfer is over: 100 µs.
 const PAUSE: Time = 100_000_000;
-pub(crate) const UARTS: usize = 8;
+pub(crate) const UARTS: usize = 9;
 pub(crate) const PARTS: usize = 3;
 
 /// How a bus is set up, as the other side tells it. `bit` is how long one

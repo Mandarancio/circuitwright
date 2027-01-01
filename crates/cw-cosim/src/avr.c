@@ -678,7 +678,8 @@ typedef struct __attribute__((packed)) {
     uint64_t now;
     Bits driven, high, up, down;
     // With room for what other chips have.
-    Told uart[8], spi[3], twi[3];
+    // As many as remote.rs reads: an answer that is too short has both sides wait.
+    Told uart[9], spi[3], twi[3];
     uint32_t pc;
     // Of the processor, as simavr has them.
     uint8_t state, count, length;

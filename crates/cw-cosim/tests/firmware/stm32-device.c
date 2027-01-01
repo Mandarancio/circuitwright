@@ -3,6 +3,7 @@
    that listen, and on SPI, in mode 3, each word that has come plus one. The
    pins and the clock are those of stm32.c. */
 #define main reading
+#define DEVICE
 #include "stm32.c"
 #undef main
 
@@ -41,10 +42,19 @@ static void over(I2C_HandleTypeDef* bus) {
 void HAL_I2C_ListenCpltCallback(I2C_HandleTypeDef* bus) { over(bus); }
 void HAL_I2C_ErrorCallback(I2C_HandleTypeDef* bus) { over(bus); }
 
+#if defined(STM32H7)
+#define OUT SPI1->TXDR
+void SPI1_IRQHandler(void) {
+    if (SPI1->SR & SPI_SR_RXP) *(volatile uint8_t*)&SPI1->TXDR = *(volatile uint8_t*)&SPI1->RXDR + 1;
+}
+#else
+#define OUT SPI1->DR
+#define SPI_IT_RXP SPI_IT_RXNE
 void SPI1_IRQHandler(void) {
     volatile uint8_t* const data = (volatile uint8_t*)&SPI1->DR;
     if (SPI1->SR & SPI_SR_RXNE) *data = *data + 1;
 }
+#endif
 
 int main(void) {
     HAL_Init();
@@ -69,9 +79,9 @@ int main(void) {
     spi.Init.CLKPhase = SPI_PHASE_2EDGE;
     must(HAL_SPI_Init(&spi));
     __HAL_SPI_ENABLE(&spi);
-    __HAL_SPI_ENABLE_IT(&spi, SPI_IT_RXNE);
+    __HAL_SPI_ENABLE_IT(&spi, SPI_IT_RXP);
     HAL_NVIC_EnableIRQ(SPI1_IRQn);
-    *(volatile uint8_t*)&SPI1->DR = 0xa5;
+    *(volatile uint8_t*)&OUT = 0xa5;
 
     while (1) {
         if (is_over) {

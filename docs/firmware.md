@@ -53,6 +53,10 @@ CubeIDE, of PlatformIO or of your own compiler will do:
 - **F1**: STM32F103
 - **F4**: STM32F401, F405, F407, F411, F415, F417 and F446
 - **G0**: STM32G030, G031, G041, G050, G051, G061, G070, G071, G081, G0B0, G0B1 and G0C1
+- **G4**: STM32G431, G441, G471, G473, G474, G483, G484, G491 and G4A1
+- **H7**: STM32H723, H725, H730, H733, H735, H742, H743, H750 and H753
+- **L0**: STM32L011 to L083, but not the L010
+- **L4**: STM32L412 to L4A6
 
 The chip is known by its whole name, as in KiCad's symbols or as the value: `STM32F103C8T6`, whose last letters tell its flash.
 
@@ -71,8 +75,10 @@ start. From it are the processor and its interrupts; the parts at the pins are o
 - The ADC reads the nets against `VDDA` or `VREF+`. It knows the chip's own temperature, of 25 °C, and its own reference.
 - The timers count, interrupt, make PWM and measure what comes in at their pins. DMA serves the serial ports, I2C, SPI and the ADC.
 - A program that writes or goes to where nothing is stops, and the message says where.
-- **Not there:** USB, CAN, the RTC, the DAC, a low-power serial port, and a start from a bootloader, where the program begins elsewhere in the
+- **Not there:** USB, CAN, the RTC, the DAC, and a start from a bootloader, where the program begins elsewhere in the
   flash. A part that is not there reads as 0, and a program that waits for it waits forever.
+- The DMA of an H7 does not reach the memory at `0x20000000`, as on the chip: the message says so when a program tries. What a cache holds back
+  from DMA does not show here.
 - How long an instruction takes is an average. Count on the timers for exact times, as on the chip.
 
 A project of STM32CubeMX for CMake is built by **Build** as it is: put it beside the code, and name the ELF file, which has the

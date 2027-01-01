@@ -3,9 +3,9 @@
 The programs here are built by `../stm32.sh` from `../stm32*.c`, which have the
 licence of Circuitwright, with code of STMicroelectronics and Arm:
 
-- ST's drivers, `stm32f0xx_hal_driver`, `stm32f1xx_hal_driver`,
-  `stm32f4xx_hal_driver` and `stm32g0xx_hal_driver`: BSD-3-Clause, below
-- `cmsis_device_f0`, `_f1`, `_f4`, `_g0` of ST and the CMSIS of Arm:
+- ST's drivers, `stm32f0xx_hal_driver` and those of the F1, F4, G0, G4, H7,
+  L0 and L4: BSD-3-Clause, below
+- `cmsis_device_f0`, `_f1`, `_f4`, `_g0`, `_g4`, `_h7`, `_l0`, `_l4` of ST and the CMSIS of Arm:
   Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
 
 The pins in `crates/cw-cosim/src/stm32.txt` are from ST's `STM32_open_pin_data`,
@@ -13,7 +13,7 @@ which is BSD-3-Clause as well.
 
 ## BSD-3-Clause
 
-Copyright 2016 (F0, F1), 2017 (F4), 2018 (G0), 2020 (pins) STMicroelectronics.
+Copyright 2016 (F0, F1, L0), 2017 (F4, H7, L4), 2018 (G0), 2019 (G4), 2020 (pins) STMicroelectronics.
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

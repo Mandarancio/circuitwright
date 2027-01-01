@@ -61,7 +61,7 @@ fn a_program_for_another_chip_is_refused() {
     };
     let wrong = why("other", "stm32f103c8", "rp2040/blink");
     assert!(wrong.contains("is for an RP2040, and `U1` is an STM32F103"), "{wrong}");
-    let unknown = why("unknown", "stm32h743zi", "stm32/f103c8");
+    let unknown = why("unknown", "stm32h747xi", "stm32/f103c8");
     assert!(unknown.contains("none of the STM32 chips that run here: STM32F030"), "{unknown}");
     let bare = why("avr", "atmega328p", "stm32/f103c8");
     assert!(bare.contains("is for an STM32, and `U1` is an ATmega328"), "{bare}");
@@ -135,7 +135,17 @@ fn a_symbol_of_kicad_is_known() {
 /// One of each family, built and run.
 #[test]
 fn a_chip_gets_a_program_to_start_from() {
-    for (chip, name) in [("stm32f030f4", "STM32F030"), ("stm32f103c8", "STM32F103"), ("stm32f411ce", "STM32F411"), ("stm32g031k8", "STM32G031")] {
+    let all = [
+        ("stm32f030f4", "STM32F030"),
+        ("stm32f103c8", "STM32F103"),
+        ("stm32f411ce", "STM32F411"),
+        ("stm32g031k8", "STM32G031"),
+        ("stm32l053r8", "STM32L053"),
+        ("stm32l432kc", "STM32L432"),
+        ("stm32g431kb", "STM32G431"),
+        ("stm32h743zi", "STM32H743"),
+    ];
+    for (chip, name) in all {
         let (folder, first) = design(chip, &board(chip));
         let lowered = first.lowered.as_ref().unwrap();
         let chips = program::chips(lowered);

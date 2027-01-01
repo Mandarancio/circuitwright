@@ -5,8 +5,9 @@ use cw_cosim::{Circuit, Condition, Cosim, Image, Micro, Model, Program, Runs, SE
 
 const MS: u64 = SECOND / 1000;
 /// One of each group, by the name of its program.
-const CHIPS: [&str; 14] = [
-    "f030c8", "f031k6", "f042k6", "f072cb", "f091rc", "f103c8", "f103ve", "f401cc", "f407ve", "f411ce", "f446re", "g031k8", "g071rb", "g0b1re",
+const CHIPS: [&str; 28] = [
+    "f030c8", "f031k6", "f042k6", "f072cb", "f091rc", "f103c8", "f103ve", "f401cc", "f407ve", "f411ce", "f446re", "g031k8", "g071rb", "g0b1re", "l031k6", "l053r8", "l073rz",
+    "l412kb", "l432kc", "l452re", "l476rg", "l496rg", "g431kb", "g474re", "g491re", "h723zg", "h743zi", "h750vb",
 ];
 
 fn has_renode() -> bool {
@@ -84,12 +85,28 @@ const CODE: &str = "U2, U3 = sensor\nV3 -- U2.VDD\nV3 -- U3.VDD\nU2.GND -- GND\n
     U1.PA6 -- back -- U3.SDO\nR9 = 100k\nV3 -- R9 -- back\nU1.PA5 -- sck -- U3.SCK\nR3 = 2k\nR4, R5 = 1k\nV3 -- R3 -- third -- R4 -- GND\nthird -- U1.PA0\n\
     D1, D2 = led\nU1.PB0 -- blink -- R5 -- D1.A\nD1.K -- GND\nR6 = 1k\nU1.PB1 -- light -- R6 -- D2.A\nD2.K -- GND\n\
     SW1 = button\nU1.PB5 -- key -- SW1 -- GND\nR7 = 100k\nU1.PA9 -- tx -- R7 -- GND\nR10 = 1k\nU1.PB4 -- dim -- R10 -- GND\n";
-const PINS: [&str; 15] = ["PA0", "PA4", "PA5", "PA6", "PA7", "PA9", "PA10", "PB0", "PB1", "PB4", "PB5", "PB6", "PB7", "PB8", "PC13"];
+const PINS: [&str; 17] = ["PA0", "PA2", "PA4", "PA5", "PA6", "PA7", "PA9", "PA10", "PB0", "PB1", "PB3", "PB4", "PB5", "PB6", "PB7", "PB8", "PC13"];
+
+/// The addresses in LR and PC.
+fn place(cosim: &mut Cosim) -> Vec<u32> {
+    let all = cosim.inspect("U1").and_then(|inside| inside.registers(0).ok()).unwrap_or_default();
+    all.chunks_exact(4).map(|four| u32::from_le_bytes(four.try_into().unwrap())).skip(14).take(2).collect()
+}
+
+/// Where a chip has something else than most.
+fn wired(name: &str, code: &str) -> String {
+    let code = if name.starts_with("g4") || name.starts_with("h7") { code.replace("PB6", "PB8") } else { code.to_string() };
+    if name.starts_with("l41") || name.starts_with("l43") { code.replace("PB4", "PB3") } else { code }
+}
 
 fn pass(name: &str) {
-    let mut cosim = board(name, name, Some(8e6), CODE, &PINS);
+    let new = ["l0", "l4", "g4", "h7"].iter().any(|family| name.starts_with(family));
+    let low = if new { "R11 = 100k\nU1.PA2 -- low -- R11 -- GND\n" } else { "" };
+    let low = if name.starts_with("h7") { low.replace("PA2", "PB6") } else { low.to_string() };
+    let mut cosim = board(name, name, Some(8e6), &(wired(name, CODE) + low.as_str()), &PINS);
     cosim.run(100 * MS).unwrap();
-    assert_eq!((text(&mut cosim).as_str(), cosim.troubles().to_vec()), ("ready\n", vec![]), "{name}");
+    let said = text(&mut cosim);
+    assert_eq!((said.as_str(), cosim.troubles().to_vec()), ("ready\n", vec![]), "{name}, which is at {:x?}", place(&mut cosim));
 
     let blinks = edges(&cosim, "blink");
     assert!(blinks.len() >= 8, "{name}: {blinks:?}");
@@ -147,10 +164,26 @@ fn pass(name: &str) {
     let volts = text(&mut cosim);
     let seen = |at| u32::from_str_radix(volts.get(at).unwrap_or(""), 16).unwrap_or(0);
     assert!([0..4, 4..8].into_iter().all(|at| seen(at).abs_diff(1365) < 3), "{name}: {volts}");
+    if new {
+        cosim.send("U1", b"l");
+        cosim.run(155 * MS).unwrap();
+        assert_eq!(text(&mut cosim), "low\n", "{name}");
+        let low: Vec<f64> = edges(&cosim, "low").iter().map(|(at, _)| *at).filter(|at| *at > 0.15).collect();
+        let least = low.windows(2).map(|pair| pair[1] - pair[0]).fold(1.0, f64::min);
+        assert!((least - 1.0 / 57600.0).abs() < 1e-7, "{name}: {least}");
+    }
+    // Two converters at a time.
+    if ["g4", "l412", "l47", "l49"].iter().any(|line| name.starts_with(line)) {
+        cosim.send("U1", b"w");
+        cosim.run(158 * MS).unwrap();
+        let volts = text(&mut cosim);
+        let seen = |at| u32::from_str_radix(volts.get(at).unwrap_or(""), 16).unwrap_or(0);
+        assert!([0..4, 4..8].into_iter().all(|at| seen(at).abs_diff(1365) < 3), "{name}: {volts}");
+    }
     assert_eq!(cosim.troubles(), [], "{name}");
 
     cosim.reset();
-    cosim.run(170 * MS).unwrap();
+    cosim.run(178 * MS).unwrap();
     assert_eq!(text(&mut cosim), "ready\n", "{name}");
 }
 
@@ -174,7 +207,7 @@ fn a_button_wakes_it() {
     }
     let code = "R1 = 1k\nD1 = led\nU1.PB1 -- light -- R1 -- D1.A\nD1.K -- GND\nSW1 = button\nU1.PB5 -- SW1 -- GND\n";
     std::thread::scope(|scope| {
-        for (chip, program) in [("f030c8", "sleep-f0"), ("f103c8", "sleep-f1"), ("f401cc", "sleep-f4"), ("g031k8", "sleep-g0")] {
+        for (chip, program) in [("f030c8", "sleep-f0"), ("f103c8", "sleep-f1"), ("f401cc", "sleep-f4"), ("g031k8", "sleep-g0"), ("l031k6", "sleep-l0"), ("l432kc", "sleep-l4"), ("g431kb", "sleep-g4"), ("h743zi", "sleep-h7")] {
             scope.spawn(move || {
                 let mut cosim = board(chip, program, None, code, &["PB1", "PB5"]);
                 cosim.run(10 * MS).unwrap();
@@ -189,6 +222,48 @@ fn a_button_wakes_it() {
             });
         }
     });
+}
+
+#[test]
+fn each_family_keeps_something_in_its_flash() {
+    if !has_renode() {
+        return;
+    }
+    let all = [
+        ("f030c8", "flash-f0"),
+        ("f103c8", "flash-f1"),
+        ("f401cc", "flash-f4"),
+        ("g071rb", "flash-g0"),
+        ("l053r8", "flash-l0"),
+        ("l476rg", "flash-l4"),
+        ("g474re", "flash-g4"),
+        ("h743zi", "flash-h7"),
+    ];
+    for some in all.chunks(4) {
+        std::thread::scope(|scope| {
+            for (chip, program) in some {
+                scope.spawn(move || {
+                    let mut cosim = board(chip, program, None, "R1 = 1k\nU1.PB1 -- light -- R1 -- GND\n", &["PB1"]);
+                    cosim.run(50 * MS).unwrap();
+                    assert_eq!(edges(&cosim, "light").len(), 1, "{chip}, which is at {:x?}: {:?}", place(&mut cosim), cosim.troubles());
+                });
+            }
+        });
+    }
+}
+
+/// An H7 has memory that its DMA does not reach, and programs are often in it.
+#[test]
+fn memory_out_of_reach_is_told() {
+    if !has_renode() {
+        return;
+    }
+    let mut cosim = board("h743zi", "unreached-h7", Some(8e6), &wired("h743zi", CODE), &PINS);
+    cosim.run(20 * MS).unwrap();
+    assert_eq!(text(&mut cosim), "ready\n");
+    cosim.send("U1", b"s");
+    cosim.run(30 * MS).unwrap();
+    assert!(matches!(cosim.condition("U1"), Some(Condition::Stopped(why)) if why.contains("only the processor reaches")), "{:?}", cosim.condition("U1"));
 }
 
 #[test]
@@ -242,7 +317,7 @@ U1.GPIO16 -- miso -- U2.PA6
 U1.GPIO18 -- sck -- U2.PA5
 U1.GPIO17 -- cs -- U2.PA4
 ";
-    let lowered = cw_doc::lower(&cw_lang::parse(CODE).0).unwrap();
+    let lowered = cw_doc::lower(&cw_lang::parse(&wired(name, CODE)).0).unwrap();
     let chip = Chip::of(&format!("STM32{}T6", name.to_uppercase())).unwrap();
     let sites = [Site::from("U1"), Site { chip: Some(Micro::Stm32(chip)), ..Site::from("U2") }];
     let image = |file: &str| Image::read(format!("{}/tests/firmware/{file}.elf", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap();
@@ -273,6 +348,8 @@ fn each_family_is_a_device() {
     if !has_renode() {
         return;
     }
-    let all = [("f072cb", "device-f0"), ("f103c8", "device-f1"), ("f401cc", "device-f4"), ("g071rb", "device-g0")];
-    std::thread::scope(|scope| all.iter().for_each(|(chip, program)| _ = scope.spawn(|| serve(chip, program))));
+    let all = [("f072cb", "device-f0"), ("f103c8", "device-f1"), ("f401cc", "device-f4"), ("g071rb", "device-g0"), ("l053r8", "device-l0"), ("l476rg", "device-l4"), ("g474re", "device-g4"), ("h743zi", "device-h7")];
+    for some in all.chunks(4) {
+        std::thread::scope(|scope| some.iter().for_each(|(chip, program)| _ = scope.spawn(|| serve(chip, program))));
+    }
 }
