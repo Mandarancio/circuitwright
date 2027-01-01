@@ -134,6 +134,7 @@ for. An FPGA has none: name the chip at the other end.
 ## What a model does not do
 
 - It answers at once. It does not take the time that a measurement takes, and never holds the clock.
-- It knows no voltage but that of its pins being high or low: what it measures comes from its input, not from the circuit.
+- A voltage in the circuit it knows by `volts("AIN0")` alone, with the name of the pin. It is right for a net with a capacitor only
+  when the net is [`analog`](simulation.md#nets-that-are-analog).
 - The microcontroller is the one that asks. An RP2040 or RP2350 that itself is the device on the bus is not simulated.
 - A mistake in the file, or a pin that the chip does not have, is told at the line `behaviour`.

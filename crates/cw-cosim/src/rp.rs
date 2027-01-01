@@ -1,7 +1,10 @@
 //! The RP2040 and the RP2350, by picoem.
 
+use std::collections::BTreeMap;
+
 use rp2350_emu::{I2cOrder, I2cReply, PinState, SpiPins};
 
+use crate::analog::Probe;
 use crate::engine::{Condition, Engine, Pins, SECOND, Time};
 use crate::image::Image;
 use crate::serial::{Hearer, Sender};
@@ -61,6 +64,11 @@ pub struct Rp {
     selects: u32,
     /// When the pins became what they are.
     since: Time,
+    /// The voltage at each pin, and that of a full analog input.
+    probes: BTreeMap<u8, Probe>,
+    full: f64,
+    /// The channel that is measured, since when.
+    measures: Option<(Time, u32)>,
 }
 
 impl Rp {
@@ -108,6 +116,9 @@ impl Rp {
             swapped: 0,
             selects: 0,
             since: 0,
+            probes: BTreeMap::new(),
+            full: 3.3,
+            measures: None,
         };
         new.reset();
         new
@@ -158,6 +169,9 @@ impl Rp {
 
     /// Takes what the program has for its buses, from this time on.
     fn take(&mut self, now: Time) {
+        if let Some(channel) = both!(&mut self.chip, e => e.adc_order()) {
+            self.measures = Some((now, channel));
+        }
         for n in 0..2 {
             let begun = both!(&mut self.chip, e => e.uart_take_begun(n));
             if !begun.is_empty() && both!(&self.chip, e => e.uart_pins(n)).0 & self.wired != 0 {
@@ -196,7 +210,8 @@ impl Rp {
                 self.spi[n].next().map(|(at, looks)| (at, looks, Bus::Spi(n))),
             ]
         };
-        of(0).into_iter().chain(of(1)).flatten().min_by_key(|(at, _, _)| *at)
+        let measures = self.measures.map(|(at, _)| (at, true, Bus::Adc));
+        of(0).into_iter().chain(of(1)).flatten().chain(measures).min_by_key(|(at, _, _)| *at)
     }
 
     /// Does what is due on the buses. Says whether the others are to hear of
@@ -219,6 +234,12 @@ impl Rp {
             }
             self.waited = false;
             match bus {
+                Bus::Adc => {
+                    if let Some((at, channel)) = self.measures.take() {
+                        let sample = self.measure(channel, at);
+                        both!(&mut self.chip, e => e.adc_done(sample));
+                    }
+                }
                 Bus::Sends(n) => self.ports[n].0.pass(at),
                 Bus::Hears(n) => {
                     if let Some(byte) = self.ports[n].1.pass(at) {
@@ -250,6 +271,19 @@ impl Rp {
                 return true;
             }
         }
+    }
+
+    /// What the converter makes of a channel: 12 bits.
+    fn measure(&self, channel: u32, at: Time) -> u16 {
+        // The larger package of the RP2350 has its inputs elsewhere, and more.
+        let (first, inputs) = if self.wired >> 30 != 0 { (40, 8) } else { (26, 4) };
+        let volts = match self.probes.get(&(first + channel as u8)) {
+            // The chip's own temperature, 27 °C.
+            _ if channel == inputs => 0.706,
+            Some(probe) if channel < inputs => probe.at(at),
+            _ => 0.0,
+        };
+        (volts / self.full * 4096.0).clamp(0.0, 4095.0) as u16
     }
 
     /// Notes how an order for I2C went.
@@ -291,6 +325,8 @@ enum Bus {
     Hears(usize),
     I2c(usize),
     Spi(usize),
+    /// The analog converter looks at its input.
+    Adc,
 }
 
 /// As much flash as the program needs, and at least that of a Pico 2: the
@@ -325,6 +361,7 @@ impl Engine for Rp {
         both!(&mut self.chip, e => e.gpio_wire(mask, level));
         (self.ports, self.i2c, self.spi) = Default::default();
         self.waited = false;
+        self.measures = None;
         self.talks.iter_mut().for_each(Talk::end);
         self.orders = [None; 2];
         (self.pins, self.since) = (self.look(), self.now);
@@ -389,6 +426,11 @@ impl Engine for Rp {
             let frame = both!(&mut self.chip, e => e.uart_frame(port));
             self.ports[port].1.level(level & hears == hears, at, frame, bit);
         }
+    }
+
+    fn probe(&mut self, gpio: u8, probe: Probe, full: f64) {
+        self.probes.insert(gpio, probe);
+        self.full = full;
     }
 
     fn wire(&mut self, pins: u64) {

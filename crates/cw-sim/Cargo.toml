@@ -9,3 +9,6 @@ cw-core = { path = "../cw-core" }
 cw-lang = { path = "../cw-lang" }
 cw-netlist = { path = "../cw-netlist" }
 uuid = "1"
+
+[dev-dependencies]
+cw-doc = { path = "../cw-doc" }

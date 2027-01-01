@@ -4,11 +4,12 @@
 use std::path::PathBuf;
 
 use cw_cosim::design::Port;
-use cw_cosim::{Circuit, Cosim, Design, Family, Image, Model, Program, Runs, SECOND, Site, TroubleKind, seconds, time};
+use cw_cosim::{Circuit, Cosim, Design, Family, Image, Marked, Model, Program, Runs, SECOND, Site, TroubleKind, seconds, time};
 use cw_lang::Diagnostic;
-use cw_lang::ast::Pull;
+use cw_lang::ast::{ActionKind, Pull, Step};
 use cw_doc::Lowered;
 use cw_netlist::Netlist;
+use cw_sim::outside::Loose;
 use cw_sim::stimulus::{PinSource, Signal, Steps, Stimulus};
 
 /// How often it is looked at what the firmware has said and done.
@@ -20,6 +21,8 @@ const POINTS: f64 = 50.0;
 pub struct Boards {
     circuit: Circuit,
     programs: Vec<Program>,
+    /// What ngspice works out meanwhile.
+    analog: Option<Marked>,
 }
 
 /// The model of a chip, and its pins by the numbers of its symbol.
@@ -74,6 +77,32 @@ fn cache() -> Result<PathBuf, String> {
     Ok(folder.ok_or("there is no folder for what is built")?.join("circuitwright/gateware"))
 }
 
+/// The nets that are marked `analog`, and what the tests change around them.
+fn analog(lowered: &Lowered, netlist: &Netlist) -> Option<Marked> {
+    if lowered.analog.is_empty() {
+        return None;
+    }
+    let mut loose = Loose::default();
+    let steps = lowered.tests.iter().flat_map(|test| &test.steps);
+    let actions = steps.flat_map(|step| match step {
+        Step::Act(action) => std::slice::from_ref(action),
+        Step::Await(event) => &event.actions,
+        Step::Check(_) => &[],
+    });
+    for action in actions {
+        let (said, to) = match &action.kind {
+            ActionKind::Set { part, .. } => (part, &mut loose.settings),
+            ActionKind::Drive { net, .. } => (net, &mut loose.drives),
+            ActionKind::Open(part) => (part, &mut loose.open),
+            ActionKind::Short(part) => (part, &mut loose.short),
+            _ => continue,
+        };
+        let name = lowered.names.get(&said.name).filter(|name| !to.contains(name));
+        to.extend(name.cloned());
+    }
+    Some(Marked { netlist: netlist.clone(), models: lowered.models.clone(), nets: lowered.analog.clone(), loose })
+}
+
 /// Reads the programs of a design and puts them on its circuit.
 pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
     let program = |program: &cw_doc::Firmware| {
@@ -112,13 +141,13 @@ pub fn boards(lowered: &Lowered, netlist: &Netlist) -> Result<Boards, String> {
         chips.push(Site { reference: behaviour.reference.clone(), ports: Some(ports), is_model: true });
     }
     let circuit = Circuit::new(netlist, &lowered.library, &chips)?;
-    Ok(Boards { circuit, programs })
+    Ok(Boards { circuit, programs, analog: analog(lowered, netlist) })
 }
 
 impl Boards {
     /// Starts all chips. With `trace` all that their pins do is kept.
     pub fn start(&self, trace: bool) -> Result<Cosim, String> {
-        Cosim::new(self.circuit.clone(), &self.programs, trace)
+        Cosim::new(self.circuit.clone(), &self.programs, self.analog.as_ref(), trace)
     }
 
     /// The models of chips, by the chip.

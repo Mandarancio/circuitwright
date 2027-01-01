@@ -94,6 +94,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("simulate", "op", "the resting point; the tests need it"),
     ("simulate", "ac", "over frequency: `ac 1Hz to 1MHz points 20`"),
     ("simulate", "tran", "over time: `tran 10ms step 1us`"),
+    ("simulate", "analog", "nets that ngspice works out while firmware runs, for its ADC: `analog filtered`"),
     ("simulate", "dc", "over a supply's voltage: `dc VCC 0V to 5V step 100mV`"),
     ("test", "voltage", "of a net: `voltage out = 3.3V +- 1%`"),
     ("test", "current", "through a part: `current D1 < 20mA`"),

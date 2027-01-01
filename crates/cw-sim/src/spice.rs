@@ -257,7 +257,7 @@ fn hurt(stimulus: &Stimulus, reference: &str, nodes: &mut [String], out: &mut St
 }
 
 /// The circuit itself, without its `.end`.
-fn emit_inner(netlist: &Netlist, models: &str, stimulus: &Stimulus) -> Emitted {
+pub(crate) fn emit_inner(netlist: &Netlist, models: &str, stimulus: &Stimulus) -> Emitted {
     let mut out = String::new();
     out.push_str(&format!(
         "* circuitwright\n{}\n",
@@ -621,7 +621,7 @@ fn source_name(net: &str) -> String {
 }
 
 /// A name with nothing in it that means something to ngspice.
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
 

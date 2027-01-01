@@ -26,7 +26,7 @@
 - **Simulation:** operating point, AC, transient and DC sweeps with ngspice,
   using the SPICE models of the makers, and an estimate of the heat on the board.
 - **Firmware:** the program of an RP2040 or RP2350 runs on the circuit, [live](simulation.md#firmware) with
-  glowing LEDs, buttons to press and its console, and in tests.
+  glowing LEDs, buttons to press and its console, and in tests. Its ADC reads the [voltages of ngspice](simulation.md#nets-that-are-analog).
 - **Models of sensors:** a chip on I2C or SPI answers by [a small file](models.md) with its registers. What it measures
   has a slider, and tests set it. A language model can draft it from the data sheet, for you to compare and approve.
 - **Electronics only, or both:** a project can begin as either and become the other. A chip that takes

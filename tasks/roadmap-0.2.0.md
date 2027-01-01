@@ -114,12 +114,15 @@ Done when firmware reads a modelled sensor while the user moves its slider.
 
 ### R17: firmware and analog together
 
-- [ ] ngspice as a library, stopping at each edge. It keeps one circuit per process, so it runs in a process of its own, where a crash
+- [x] ngspice as a library, stopping at each edge. It keeps one circuit per process, so it runs in a process of its own, where a crash
   does not take the window down either
-- [ ] `analog` nets; the voltage of an ADC input in the fork of picoem; the test program ADC read
-- [ ] `volts(…)` in models
-- [ ] `temperature` of a part that firmware drives, by its power over several periods
-- [ ] The library in the AppImage's guide, in CI and in the message when it is missing
+- [x] `analog` nets; the voltage of an ADC input in the fork of picoem; the test program ADC read
+- [x] `volts(…)` in models
+- [x] `temperature` of a part that firmware drives, by its power over several periods
+- [x] The library in the AppImage's guide, in CI and in the message when it is missing
+
+Open: digital inputs see an `analog` net up to 50 µs late, a `sine` that a test drives goes there in steps, and a long Live run keeps all
+of ngspice's curve in memory.
 
 Done when firmware measures the filter of the `daq` input within 1 % of plain ngspice, and a test checks the temperature of a part driven
 by PWM.

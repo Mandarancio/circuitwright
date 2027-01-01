@@ -250,6 +250,7 @@ simulate {
     ac 1Hz to 1MHz points 20        # points per decade
     tran 10ms step 1us
     dc VCC 0V to 5V step 100mV
+    analog sense, filtered          # firmware reads their real voltage
 }
 ```
 
@@ -314,8 +315,8 @@ Its pins are found by their names, `GPIO14` or `GPIO26/ADC0`. All other steps an
 checks work as well: what the pins do is part of the simulation. Each `console`
 looks at what came after the text that the last one found. `when` waits for a
 `console`, a `bus` or a `level` while the test goes on, and then does what is in its block.
-The chip sees its nets as high, low or floating, without the time that a capacitor
-takes, and its ADC has no input yet.
+The chip sees its nets without the time that a capacitor takes. For those after
+`analog` in `simulate`, ngspice goes along, and its ADC reads what they have.
 
 A sensor on its I2C or SPI answers by a model, a file with its registers:
 

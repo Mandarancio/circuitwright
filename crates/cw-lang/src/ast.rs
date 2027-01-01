@@ -478,6 +478,8 @@ pub enum ProjectItem {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimBlock {
     pub analyses: Vec<Analysis>,
+    /// `analog filtered`: the nets that ngspice works out while firmware runs.
+    pub analog: Vec<Ident>,
     pub span: Span,
 }
 

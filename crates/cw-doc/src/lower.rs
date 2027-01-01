@@ -78,6 +78,8 @@ pub struct Lowered {
     pub firmware: Vec<Firmware>,
     /// The models of chips that answer on a bus.
     pub behaviours: Vec<Firmware>,
+    /// The nets that ngspice works out while firmware runs.
+    pub analog: Vec<String>,
     /// The FPGAs that the code has a design for.
     pub fpgas: Vec<crate::Fpga>,
     /// The symbols of the parts, those the design defines included. What
@@ -297,6 +299,7 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
         tests: Vec::new(),
         firmware: Vec::new(),
         behaviours: Vec::new(),
+        analog: Vec::new(),
         fpgas: Vec::new(),
         names: BTreeMap::new(),
         netlist: netlist.clone(),
@@ -327,6 +330,18 @@ pub fn lower_unrouted(document: &ast::Document) -> Result<Lowered, LowerError> {
                 lowered.names.insert(target.to_string(), name);
             }
             None => lowered.warnings.push(names.unknown(target, span)),
+        }
+    }
+    let simulated = document.items.iter().flat_map(|item| match item {
+        ast::Item::Simulate(sim) => vec![sim],
+        ast::Item::Project(project) => project.body.iter().map(|ast::ProjectItem::Sim(sim)| sim).collect(),
+        _ => Vec::new(),
+    });
+    for net in simulated.flat_map(|sim| &sim.analog) {
+        match names.net(&net.name) {
+            Some(name) if !lowered.analog.contains(&name) => lowered.analog.push(name),
+            Some(_) => {}
+            None => lowered.warnings.push(names.unknown(&net.name, net.span)),
         }
     }
     for item in &document.items {

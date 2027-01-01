@@ -7,6 +7,7 @@
 //! typed [`Series`]es the app plots.
 
 pub mod ngspice;
+pub mod outside;
 pub mod raw;
 pub mod series;
 pub mod spice;

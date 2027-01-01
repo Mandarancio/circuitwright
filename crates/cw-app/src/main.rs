@@ -18,6 +18,9 @@ const FAILURE: u8 = 1;
 const USAGE_EXIT: u8 = 2;
 
 fn main() -> ExitCode {
+    if cw_build::worker::is_worker() {
+        return cw_build::worker::work();
+    }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let invocation = match launch(&args, &cwd) {

@@ -44,6 +44,7 @@ What they are for:
 |---|---|
 | [KiCad 10](https://www.kicad.org/download/) with its libraries | parts of the libraries and most footprints, the 3D view, Gerbers, KiCad's checks, import |
 | [ngspice](https://ngspice.sourceforge.io) | simulation, tests and heat |
+| ngspice as a library, `libngspice` | firmware that reads `analog` nets |
 | [Poppler](https://poppler.freedesktop.org) | rules out of data sheets |
 | [Verilator](https://verilator.org) 5, make and a C++ compiler | running an FPGA's design on the circuit |
 | CMake, the [Arm GNU toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads) and the [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2 | building firmware; running it needs none |
@@ -53,7 +54,7 @@ On Ubuntu:
 ```sh
 sudo add-apt-repository ppa:kicad/kicad-10.0-releases
 sudo apt update
-sudo apt install --install-recommends kicad ngspice poppler-utils
+sudo apt install --install-recommends kicad ngspice libngspice0 poppler-utils
 ```
 
 On Arch Linux:
@@ -61,6 +62,8 @@ On Arch Linux:
 ```sh
 sudo pacman -S kicad kicad-library kicad-library-3d ngspice poppler
 ```
+
+On Arch Linux the library comes with ngspice. Where it is not found, set `CIRCUITWRIGHT_LIBNGSPICE` to its file.
 
 Start KiCad once, so that it sets up its list of libraries.
 

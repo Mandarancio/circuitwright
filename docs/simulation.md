@@ -112,8 +112,29 @@ test "a press lights the lamp" {
 }
 ```
 
-Live, a net is only high, low or floating for the chip: it has no capacitors, and the ADC has no input yet. In a test, ngspice
-then simulates the circuit with what the pins did.
+For the chip a net is high, low or floating at once, without the time that a capacitor takes. In a test, ngspice then simulates
+the circuit with what the pins did. The ADC reads such a net too: a divider is right, a filter is not.
+
+### Nets that are analog
+
+Name the nets whose real voltage the program needs, such as the filter before an ADC input:
+
+```ecl
+simulate {
+    analog filtered
+}
+```
+
+ngspice then goes along with the program, in tests and live, and the ADC of an RP2040 or RP2350 reads what it has at that very
+moment. It simulates only what is around these nets, so a fast bus elsewhere costs nothing. An input that is no ADC sees such a net
+change up to 50 µs late.
+
+It takes time at each edge of a pin there: for one second of a PWM of 10 kHz about half a second more, for one of 100 kHz more than
+three. This needs
+[ngspice as a library](installation.md).
+
+`temperature` and `power` of a part that firmware drives go by its mean power over the last `run`. Let that be several periods of
+a PWM.
 
 [`examples/lamp`](examples.md) is such a project, with the source of its program. The steps and checks are in the
 [guide to the language](language.md#firmware).

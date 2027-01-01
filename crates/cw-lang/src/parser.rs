@@ -788,14 +788,21 @@ impl Parser {
         let start = self.peek().span()?;
         self.advance(); // 'simulate'
         let mut analyses = Vec::new();
+        let mut analog = Vec::new();
         let done = self.block("simulate", |parser| {
+            if parser.eat_word("analog") {
+                let nets = parser.expect_names();
+                let parsed = nets.is_some();
+                analog.extend(nets.into_iter().flatten());
+                return parsed;
+            }
             parser.eat_word("analysis");
             let analysis = parser.parse_analysis();
             let parsed = analysis.is_some();
             analyses.extend(analysis);
             parsed
         });
-        done.then(|| SimBlock { analyses, span: self.since(start) })
+        done.then(|| SimBlock { analyses, analog, span: self.since(start) })
     }
 
     fn parse_analysis(&mut self) -> Option<Analysis> {

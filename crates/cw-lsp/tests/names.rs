@@ -195,7 +195,7 @@ fn in_the_braces_come_the_ports_not_given_yet() {
 #[test]
 fn each_block_has_its_own_words() {
     let at = |code: &str| labels(&[("main.ecl", code)]);
-    assert_eq!(at("simulate {\n    |\n}\n"), ["ac", "dc", "op", "tran"]);
+    assert_eq!(at("simulate {\n    |\n}\n"), ["ac", "analog", "dc", "op", "tran"]);
     let steps = at("test \"t\" {\n    |\n}\n");
     assert!(["voltage", "temperature", "press", "run"].iter().all(|step| steps.contains(&step.to_string())), "{steps:?}");
     assert!(at("test \"t\" {\n    drive in |\n}\n").contains(&"pwm".to_string()));

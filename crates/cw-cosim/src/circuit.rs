@@ -54,6 +54,8 @@ pub(crate) struct Chip {
     pub reset: Option<usize>,
     /// The volts of a high level.
     pub volts: f64,
+    /// The volts at which its analog inputs are full.
+    pub full: f64,
     /// The GPIO of a light that is on the module itself.
     pub light: Option<u8>,
 }
@@ -109,6 +111,8 @@ struct Net {
     /// Those of the chips, by their pin.
     sources: Vec<((usize, u8), Source)>,
     volts: Option<f64>,
+    /// What ngspice makes of it, when it is one of its nets.
+    analog: Option<f64>,
     group: usize,
     /// Whether all on it is known here, so that nothing else can hold it.
     known: bool,
@@ -177,6 +181,7 @@ impl Circuit {
                 driven: None,
                 sources: Vec::new(),
                 volts: None,
+                analog: None,
                 group: usize::MAX,
                 known: true,
                 pins: net.pins.len(),
@@ -414,7 +419,9 @@ impl Circuit {
             };
             if !same {
                 self.nets[net].volts = now;
-                changed.push(net);
+                if self.nets[net].analog.is_none() {
+                    changed.push(net);
+                }
             }
         }
         changed
@@ -459,7 +466,18 @@ impl Circuit {
 
     /// The voltage of a net, or none when nothing holds it.
     pub fn volts(&self, net: usize) -> Option<f64> {
-        self.nets[net].volts
+        self.nets[net].analog.or(self.nets[net].volts)
+    }
+
+    /// Gives a net the voltage that ngspice has for it. Says whether that is
+    /// another.
+    pub(crate) fn measured(&mut self, net: usize, volts: f64) -> bool {
+        // Compared with what was told last, so that a slow change is told too.
+        let is_new = self.nets[net].analog.is_none_or(|before| (before - volts).abs() >= SAME);
+        if is_new {
+            self.nets[net].analog = Some(volts);
+        }
+        is_new
     }
 
     pub(crate) fn group_of(&self, net: usize) -> usize {
@@ -469,7 +487,7 @@ impl Circuit {
     /// Whether nothing holds a net, though all on it is known.
     pub(crate) fn floats(&self, net: usize) -> bool {
         let net = &self.nets[net];
-        net.volts.is_none() && net.known && net.pins > 1
+        net.volts.is_none() && net.analog.is_none() && net.known && net.pins > 1
     }
 
     /// Puts a source at a net for a pin of a chip, in place of the one that
@@ -580,7 +598,7 @@ impl Circuit {
         self.parts.iter().filter(|part| part.is_light).map(|part| {
             let amps = part.elements.iter().map(|index| {
                 let element = &self.elements[*index];
-                let across = element.ends.map(|net| self.nets[net].volts.unwrap_or(0.0));
+                let across = element.ends.map(|net| self.volts(net).unwrap_or(0.0));
                 match (element.kind, self.passes(element)) {
                     (Kind::Diode { drop }, Some(ohms)) => ((across[0] - across[1] - drop) / ohms).max(0.0),
                     _ => 0.0,
@@ -610,6 +628,8 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
         supplies.into_iter().find(|volts| *volts > 0.0)
     };
     let volts = supply(&is_io).or_else(|| supply(&is_any).filter(|_| site.is_model));
+    let is_reference = |name: &str| ["ADC_VREF", "ADC_AVDD", "VREF", "AREF"].contains(&name);
+    let full = supply(&is_reference);
     let reset = named.iter().find(|(name, _)| ["RUN", "RESET", "NRST", "CRESET", "CRESET_B", "PROGRAMN", "PROGRAM"].contains(&plain(name).as_str()));
     let mut found: Vec<ChipPin> = Vec::new();
     if let Some(ports) = &site.ports {
@@ -624,7 +644,7 @@ fn chip(site: &Site, drawn: &LibSymbol, pins: &BTreeMap<&str, usize>, nets: &mut
     let light = (is_module && !drawn.lib_id.to_lowercase().contains("pico_w")).then_some(25);
     // What a model does at its reset is not known.
     let reset = reset.map(|(_, net)| *net).filter(|_| !site.is_model);
-    Chip { reference, pins: found, reset, volts: volts.unwrap_or(3.3), light }
+    Chip { reference, pins: found, reset, volts: volts.unwrap_or(3.3), full: full.or(volts).unwrap_or(3.3), light }
 }
 
 /// Solves linear equations, each with its result at the end.

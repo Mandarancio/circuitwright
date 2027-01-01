@@ -69,7 +69,7 @@ fn board() -> Option<Cosim> {
     let site = Site { reference: "U1".into(), ports: Some(ports.clone()), is_model: false };
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
     let design = Design::build(&[source()], Some("top"), ports, &cache()).unwrap();
-    Some(Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Design(design) }], true).unwrap())
+    Some(Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Design(design) }], None, true).unwrap())
 }
 
 /// When a net goes over half of the supply, or under it.
@@ -181,7 +181,7 @@ fn a_design_and_firmware_talk() {
             Program { reference: "U1".into(), runs: Runs::Design(design.clone()) },
             Program { reference: "U2".into(), runs: Runs::Firmware(image) },
         ];
-        let mut cosim = Cosim::new(circuit, &programs, true).unwrap();
+        let mut cosim = Cosim::new(circuit, &programs, None, true).unwrap();
         cosim.run(SECOND / 50).unwrap();
         cosim.said();
         // What it said at the start goes round, and this with it: one higher
@@ -224,7 +224,7 @@ fn asked(chip: &str, program: &str, module: &str, ports: &[(&str, &str)], wires:
         Program { reference: "U1".into(), runs: Runs::Design(design) },
         Program { reference: "U2".into(), runs: Runs::Firmware(image) },
     ];
-    let mut cosim = Cosim::new(circuit, &programs, true).unwrap();
+    let mut cosim = Cosim::new(circuit, &programs, None, true).unwrap();
     cosim.run(SECOND / 20).unwrap();
     let said = cosim.said().into_iter().flat_map(|said| said.bytes).collect();
     Some(String::from_utf8(said).unwrap())

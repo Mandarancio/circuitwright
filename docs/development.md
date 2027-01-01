@@ -7,7 +7,7 @@ cargo xtask test                           # all tests
 cargo test -p cw-doc                       # the tests of one crate
 ```
 
-Install KiCad and ngspice before you run the tests. Without `kicad-cli`, those
+Install KiCad and ngspice, also as a library (`libngspice0`), before you run the tests. Without `kicad-cli`, those
 that compare with KiCad pass without checking anything.
 
 | Where | What |

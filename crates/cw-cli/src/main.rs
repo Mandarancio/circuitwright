@@ -148,6 +148,9 @@ root schematic unless --sheet names another one, relative to the project. The
 result is one JSON document on stdout; errors are JSON on stderr.";
 
 fn main() -> ExitCode {
+    if cw_build::worker::is_worker() {
+        return cw_build::worker::work();
+    }
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     // An editor has the word from here on; `--stdio` is what some say.
     if let ["lsp"] | ["lsp", "--stdio"] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {

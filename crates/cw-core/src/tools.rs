@@ -251,6 +251,33 @@ pub fn sibling(id: &str, name: &str) -> Command {
     Command::new(beside.filter(|file| file.is_file()).unwrap_or_else(|| name.into()))
 }
 
+/// The files that ngspice's library may be, the likeliest first. It comes with
+/// KiCad, and with ngspice itself on some systems.
+pub fn ngspice_library() -> Vec<PathBuf> {
+    if let Some(own) = std::env::var_os("CIRCUITWRIGHT_LIBNGSPICE") {
+        return vec![own.into()];
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["ngspice.dll", "libngspice-0.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["libngspice.0.dylib", "libngspice.dylib"]
+    } else {
+        &["libngspice.so.0", "libngspice.so"]
+    };
+    let programs = [NGSPICE, KICAD].into_iter().filter_map(place);
+    let folders = programs.flat_map(|program| {
+        let beside = program.parent().map(Path::to_path_buf).unwrap_or_default();
+        [beside.join("../lib"), beside.join("../PlugIns/sim"), beside]
+    });
+    let near: Vec<PathBuf> = folders.flat_map(|folder| names.iter().map(move |name| folder.join(name))).filter(|file| file.is_file()).collect();
+    // By its name alone the system finds it.
+    near.into_iter().chain(names.iter().map(PathBuf::from)).collect()
+}
+
+/// How to get that library.
+pub const NO_LIBRARY: &str = "nets marked `analog` need ngspice's library, libngspice: it comes with KiCad and with ngspice on Arch, \
+    and is the package libngspice0 on Debian and Ubuntu, and libngspice on Fedora";
+
 /// How it stands with a tool.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Standing {

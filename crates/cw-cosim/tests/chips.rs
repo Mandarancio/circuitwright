@@ -24,7 +24,7 @@ fn board(chip: &str, program: &str, code: &str) -> Cosim {
     let circuit = Circuit::new(&lowered.netlist, &lowered.library, &["U1".into()]).unwrap();
     let path = format!("{}/tests/firmware/{chip}/{program}.elf", env!("CARGO_MANIFEST_DIR"));
     let image = Image::read(path.as_ref()).unwrap();
-    Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Firmware(image) }], true).unwrap()
+    Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Firmware(image) }], None, true).unwrap()
 }
 
 fn text(cosim: &mut Cosim) -> String {
@@ -161,7 +161,7 @@ fn two(first: &str, second: &str, code: &str) -> Cosim {
         let path = format!("{}/tests/firmware/{chip}/echo.elf", env!("CARGO_MANIFEST_DIR"));
         Program { reference: reference.into(), runs: Runs::Firmware(Image::read(path.as_ref()).unwrap()) }
     };
-    Cosim::new(circuit, &[program("U1", first), program("U2", second)], true).unwrap()
+    Cosim::new(circuit, &[program("U1", first), program("U2", second)], None, true).unwrap()
 }
 
 fn text_of(said: &[cw_cosim::Said], reference: &str) -> String {
@@ -245,7 +245,7 @@ U2.GND -- GND
         Program { reference: "U1".into(), runs: Runs::Firmware(Image::read(path.as_ref()).unwrap()) },
         Program { reference: "U2".into(), runs: Runs::Model(Box::new(model)) },
     ];
-    Cosim::new(circuit, &programs, true).unwrap()
+    Cosim::new(circuit, &programs, None, true).unwrap()
 }
 
 const THERMOMETER: &str = "[i2c]\naddress = 0x48\n[input.temperature]\nrange = [-40, 125]\nstart = 25\n\

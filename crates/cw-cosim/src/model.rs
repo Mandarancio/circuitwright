@@ -3,7 +3,7 @@
 //! not known. It watches its pins and answers on the same edge, whoever is at
 //! the other end.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -11,6 +11,7 @@ use std::rc::Rc;
 use rhai::{AST, Dynamic, Scope};
 use serde::Deserialize;
 
+use crate::analog::Probe;
 use crate::engine::{Condition, Engine, Pins, Time};
 use crate::talk::Talk;
 
@@ -178,6 +179,24 @@ impl Model {
     /// The pins that it needs, by their names, as its engine numbers them. An
     /// empty name is one that it does without.
     pub fn pins(&self) -> Vec<&str> {
+        let mut pins = self.bus_pins();
+        for pin in self.measured() {
+            if !pins.contains(&pin) {
+                pins.push(pin);
+            }
+        }
+        pins
+    }
+
+    /// The pins whose voltage its formulas ask for, as `volts("AIN0")`.
+    fn measured(&self) -> Vec<&str> {
+        let formulas = self.registers.values().filter_map(|register| register.read.as_deref());
+        let formulas = formulas.chain(self.spi.as_ref().and_then(|spi| spi.reply.as_deref()));
+        let names = formulas.flat_map(|formula| formula.split("volts(").skip(1));
+        names.filter_map(|rest| rest.trim_start().strip_prefix('"')?.split_once('"').map(|(name, _)| name)).collect()
+    }
+
+    fn bus_pins(&self) -> Vec<&str> {
         match (&self.i2c, &self.spi) {
             (Some(i2c), _) => vec![&i2c.sda, &i2c.scl],
             (_, Some(spi)) => {
@@ -204,6 +223,9 @@ struct Chip {
     registers: BTreeMap<u8, (Register, Option<AST>)>,
     reply: Option<AST>,
     stored: Rc<RefCell<BTreeMap<u8, i64>>>,
+    /// The voltages at its pins, and the time that it is.
+    probes: Rc<RefCell<BTreeMap<String, Probe>>>,
+    time: Rc<Cell<Time>>,
     inputs: BTreeMap<String, f64>,
     /// Each number is a whole register: reading goes on in the same one.
     whole: bool,
@@ -230,6 +252,10 @@ impl Chip {
         engine.register_fn("register", move |number: i64| -> i64 {
             u8::try_from(number).ok().and_then(|number| known.borrow().get(&number).copied()).unwrap_or(0)
         });
+        let (probes, time) = (Rc::<RefCell<BTreeMap<String, Probe>>>::default(), Rc::<Cell<Time>>::default());
+        let (pins, now) = (probes.clone(), time.clone());
+        // Before it is on a circuit every pin has 1 V, to try the formulas.
+        engine.register_fn("volts", move |pin: &str| pins.borrow().get(pin).map_or(1.0, |probe| probe.at(now.get())));
         engine.register_fn("clamp", |value: f64, low: f64, high: f64| value.max(low).min(high));
         let compile = |text: &String| engine.compile_expression(text).map_err(|error| format!("`{text}`: {error}"));
         let mut registers = BTreeMap::new();
@@ -242,7 +268,7 @@ impl Chip {
         let reply = model.spi.as_ref().and_then(|spi| spi.reply.as_ref()).map(compile).transpose()?;
         let inputs = model.inputs.iter().map(|(name, input)| (name.clone(), input.start)).collect();
         let whole = !registers.is_empty() && registers.values().all(|(register, _)| register.bits > 8);
-        Ok(Chip { talk: Talk::default(), model, engine, registers, reply, stored, inputs, whole, at: 0, byte: 0, held: 0 })
+        Ok(Chip { talk: Talk::default(), model, engine, registers, reply, stored, probes, time, inputs, whole, at: 0, byte: 0, held: 0 })
     }
 
     fn evaluate(&self, formula: &AST) -> Result<i64, String> {
@@ -534,7 +560,14 @@ impl Engine for Answers {
         }
     }
 
-    fn set_inputs(&mut self, _: Time, mask: u64, level: u64) {
+    fn probe(&mut self, gpio: u8, probe: Probe, _: f64) {
+        if let Some(pin) = self.chip.model.pins().get(usize::from(gpio)) {
+            self.chip.probes.borrow_mut().insert(pin.to_string(), probe);
+        }
+    }
+
+    fn set_inputs(&mut self, at: Time, mask: u64, level: u64) {
+        self.chip.time.set(at);
         let now = !mask | level;
         let before = std::mem::replace(&mut self.inputs, now);
         let is = |of: u64| (of & 1 != 0, of & 2 != 0);

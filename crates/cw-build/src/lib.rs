@@ -4,6 +4,10 @@
 //! The application and the command line both do it by this crate, so that
 //! they cannot come to different answers. Nothing here draws or prints.
 
+/// The programs become the process of ngspice by an argument of their own:
+/// each asks for it before anything else.
+pub use cw_cosim::worker;
+
 pub mod behaviours;
 pub mod bench;
 pub mod firmware;

@@ -5,6 +5,7 @@
 //! both: it lets a chip run until its pins change, works out the nets around
 //! them, and gives the chips their inputs.
 
+pub mod analog;
 mod circuit;
 mod cosim;
 pub mod design;
@@ -15,7 +16,9 @@ mod rp;
 mod serial;
 mod talk;
 mod wires;
+pub mod worker;
 
+pub use analog::{Marked, Probe};
 pub use circuit::{Circuit, Lamp, Site};
 pub use design::Design;
 pub use cosim::{Cosim, Program, Runs, Said, Trace, Trouble, TroubleKind};

@@ -1,7 +1,12 @@
 //! The time that chips and circuit share.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use cw_sim::outside::Move;
 use cw_sim::stimulus::Steps;
 
+use crate::analog::{Marked, Probe, Volts};
 use crate::circuit::{Circuit, Lamp, OUTPUT, PULL, Source};
 use crate::engine::{Condition, Engine, Pins, Time, engine_for, seconds};
 use crate::design::{Design, Fpga};
@@ -10,10 +15,13 @@ use crate::model::Model;
 
 /// How far chips that have nets in common run ahead of each other.
 const WINDOW: Time = 1_000_000;
+/// How often at least the analog nets are looked at, for the levels that they
+/// are to the inputs on them: 50 µs.
+const GLANCE: Time = 50_000_000;
 /// How long something must be wrong before it is told: that a line is turned
-/// round, or not set up yet, is no trouble.
+/// round, or not set up yet, is no trouble. An RP2350 takes 12 ms to start.
 const FOR_A_WHILE: Time = 1_000_000;
-const SET_UP: Time = 10_000_000_000;
+const SET_UP: Time = 20_000_000_000;
 /// The most that a pin of the chips gives, in amperes.
 const MOST: f64 = 0.03;
 /// Where an input is low and where it is high, by its supply.
@@ -115,12 +123,18 @@ pub struct Cosim {
     light: Vec<f64>,
     asked: Time,
     lit: Time,
+    volts: Rc<RefCell<Volts>>,
+    /// The number of the first pin of each chip among all.
+    numbers: Vec<usize>,
+    /// When the analog nets were looked at last, and how often.
+    glanced: Option<Time>,
+    glances: u64,
 }
 
 impl Cosim {
     /// Puts the programs on their chips. With `trace` all changes of nets and
     /// pins are kept.
-    pub fn new(mut circuit: Circuit, programs: &[Program], trace: bool) -> Result<Cosim, String> {
+    pub fn new(mut circuit: Circuit, programs: &[Program], marked: Option<&Marked>, trace: bool) -> Result<Cosim, String> {
         let mut chips = Vec::new();
         for index in 0..circuit.chips.len() {
             let chip = &circuit.chips[index];
@@ -145,6 +159,14 @@ impl Cosim {
             engine.wire(circuit.chips[index].pins.iter().fold(0, |all, pin| all | 1 << pin.gpio));
             chips.push(Running { engine, held: false, inputs: (0, 0), stopped: false, changed: None, shown: Pins::default() });
         }
+        let volts = Rc::new(RefCell::new(Volts::new(&circuit, marked)?));
+        for (chip, running) in circuit.chips.iter().zip(&mut chips) {
+            for pin in &chip.pins {
+                running.engine.probe(pin.gpio, Probe::new(&volts, pin.net), chip.full);
+            }
+        }
+        let numbers = circuit.chips.iter().scan(0, |sum, chip| Some(std::mem::replace(sum, *sum + chip.pins.len())));
+        let numbers = numbers.collect();
         let groups = |chip: &crate::circuit::Chip| -> Vec<usize> {
             let nets = chip.pins.iter().map(|pin| pin.net).filter(|net| circuit.is_supply(*net).is_none());
             nets.map(|net| circuit.group_of(net)).collect()
@@ -168,6 +190,10 @@ impl Cosim {
             light,
             asked: 0,
             lit: 0,
+            volts,
+            numbers,
+            glanced: None,
+            glances: 0,
             circuit,
         };
         for chip in 0..new.chips.len() {
@@ -183,6 +209,36 @@ impl Cosim {
 
     /// Lets time pass for the chips and what is around them.
     pub fn run(&mut self, until: Time) -> Result<(), String> {
+        if !self.volts.borrow().is_analog() {
+            return self.run_on(until);
+        }
+        if self.glanced.is_none() {
+            self.glance(self.now)?;
+        }
+        while self.now < until {
+            // At uneven times, by the golden ratio: even ones keep step with a
+            // PWM, whose pulses they then never see.
+            let less = self.glances.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+            let pause = GLANCE - ((GLANCE / 2 * less) >> 32);
+            let next = until.min(self.glanced.unwrap_or(0) + pause).max(self.now + 1);
+            self.run_on(next)?;
+            self.glance(next)?;
+        }
+        Ok(())
+    }
+
+    /// Takes over what ngspice has for its nets.
+    fn glance(&mut self, at: Time) -> Result<(), String> {
+        self.glanced = Some(at);
+        self.glances += 1;
+        let nets = self.volts.borrow_mut().nets(at)?.to_vec();
+        let changed: Vec<usize> = nets.into_iter().filter(|(net, volts)| self.circuit.measured(*net, *volts)).map(|net| net.0).collect();
+        self.shine(at);
+        self.tell(&changed, at);
+        Ok(())
+    }
+
+    fn run_on(&mut self, until: Time) -> Result<(), String> {
         if self.linked {
             self.run_together(until)?;
         } else {
@@ -282,6 +338,8 @@ impl Cosim {
             if !self.circuit.put(net, (chip, gpio), source) {
                 continue;
             }
+            let known = source.map(|source| (source.volts, source.ohms));
+            self.volts.borrow_mut().change(at, &Move::Pin(self.numbers[chip] + index, known));
             groups.push(self.circuit.group_of(net));
             if self.traces.is_some() && self.pins[chip][index].len() < CHANGES {
                 self.pins[chip][index].push((seconds(at), source.map(|source| (source.volts, source.ohms))));
@@ -302,8 +360,16 @@ impl Cosim {
         for group in groups {
             changed.extend(self.circuit.solve(group));
         }
+        for net in &changed {
+            self.volts.borrow_mut().set(*net, self.circuit.volts(*net).unwrap_or(0.0));
+        }
+        self.tell(&changed, at);
+    }
+
+    /// Tells of nets that have another voltage.
+    fn tell(&mut self, changed: &[usize], at: Time) {
         if let Some(traces) = &mut self.traces {
-            for net in &changed {
+            for net in changed {
                 if traces[*net].len() < CHANGES {
                     traces[*net].push((seconds(at), self.circuit.volts(*net)));
                 }
@@ -472,12 +538,14 @@ impl Cosim {
     /// Presses or lets go a button, or turns a switch.
     pub fn contact(&mut self, reference: &str, closed: bool) {
         let groups = self.circuit.contact(reference, closed);
+        self.volts.borrow_mut().change(self.now, &Move::Contact(reference, closed));
         self.settle(groups, self.now);
     }
 
     /// The ohms of a resistor, or where a potentiometer stands, 0 to 1.
     pub fn set(&mut self, reference: &str, value: f64) {
         let groups = self.circuit.set(reference, value);
+        self.volts.borrow_mut().change(self.now, &Move::Set(reference, value));
         self.settle(groups, self.now);
     }
 
@@ -490,11 +558,13 @@ impl Cosim {
     /// Breaks a part, or bridges it.
     pub fn hurt(&mut self, reference: &str, short: bool) {
         let groups = self.circuit.hurt(reference, short);
+        self.volts.borrow_mut().change(self.now, &if short { Move::Short(reference) } else { Move::Open(reference) });
         self.settle(groups, self.now);
     }
 
     /// Holds a net at a voltage.
     pub fn drive(&mut self, net: &str, volts: f64) {
+        self.volts.borrow_mut().change(self.now, &Move::Drive(net, volts));
         if let Some(net) = self.circuit.net(net) {
             let groups = self.circuit.drive(net, volts);
             self.settle(groups, self.now);

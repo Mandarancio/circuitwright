@@ -812,6 +812,9 @@ impl<'a> Builder<'a> {
             let block = Block { word: "simulate", name: String::new(), span: sim.span };
             self.index.blocks.push(block);
         }
+        for net in &sim.analog {
+            self.path(net.span, 0, false);
+        }
         for analysis in &sim.analyses {
             // `dc VCC 0V to 5V`: the words that are supplies.
             for (word, span) in self.words(analysis.span, false).into_iter().skip(1) {

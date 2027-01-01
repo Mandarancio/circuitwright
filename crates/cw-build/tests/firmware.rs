@@ -62,6 +62,103 @@ fn fails(program: &str, steps: &str) -> Vec<String> {
     outcomes("rp2350", program, steps).into_iter().filter_map(told).collect()
 }
 
+/// Not a test: what the others start as ngspice's process.
+#[test]
+fn worker() {
+    if std::env::var_os(cw_cosim::analog::MEANT).is_some() {
+        let _ = cw_build::worker::work();
+    }
+}
+
+/// A PWM through a filter to the converter, and on a resistor that it heats.
+const ANALOG: &str = "part mcu {
+    left   1 GPIO0, 2 GPIO2, 3 GPIO26
+    right  10 RUN
+    top    8 IOVDD
+    bottom 9 GND
+}
+V3 = 3.3V
+U1 = mcu
+V3 -- U1.IOVDD
+U1.GND -- GND
+firmware U1 \"app.elf\"
+R1 = 10k
+C1 = 100nF
+U1.GPIO2 -- pwm -- R1 -- filtered -- C1 -- GND
+filtered -- U1.GPIO26
+R2 = 680 ThetaJA=200
+C2 = 100nF
+V3 -- C2 -- GND
+pwm -- R2 -- GND
+";
+
+/// The project of that, which is to be removed.
+fn analog(code: &str) -> std::path::PathBuf {
+    cw_cosim::analog::worker_arguments(&["--exact", "worker", "--nocapture", "--test-threads=1"]);
+    let folder = std::env::temp_dir().join(format!("cw-firmware-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let source = format!("{}/../cw-cosim/tests/firmware/rp2350/adc.elf", env!("CARGO_MANIFEST_DIR"));
+    std::fs::copy(source, folder.join("app.elf")).unwrap();
+    std::fs::write(folder.join("main.ecl"), format!("{ANALOG}{code}")).unwrap();
+    folder
+}
+
+#[test]
+fn the_converter_and_the_heat_of_a_pwm_are_checked() {
+    // The pin has 40 ohms, so 3.12 V of its 3.3 V are on the 680 ohms. Held at
+    // 1.65 V it is on for 53 % of the time: 7.56 mW, and 1.5 degrees more with
+    // 200 °C/W.
+    let folder = analog(
+        "simulate {\n    analog filtered\n}\ntest \"t\" {\n run 36ms\n console U1 contains \"quarter\"\n voltage filtered = 780mV +- 50mV\n\
+         run 124ms\n console U1 contains \"held\"\n voltage filtered = 1.65V +- 50mV\n\
+         run 10ms\n power R2 = 7.56mW +- 5%\n temperature R2 > 26.3C\n temperature R2 < 26.6C\n running U1\n}\n",
+    );
+    let design = Design::open_unrouted(&folder.join("main.ecl"));
+    assert!(design.problems.is_empty(), "{:?}", design.problems);
+    let run = run_all(design.lowered.as_ref().unwrap(), &[], &Settings::default());
+    std::fs::remove_dir_all(&folder).unwrap();
+    for outcome in run.outcomes {
+        match &outcome.result {
+            TestResult::Pass(_) => {}
+            TestResult::Skipped(why) if why.contains("libngspice") => return,
+            _ => panic!("{outcome:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_converter_reads_live() {
+    let folder = analog("project \"p\" {\n    simulate {\n        analog filtered\n    }\n}\n");
+    let design = Design::open_unrouted(&folder.join("main.ecl"));
+    let live = cw_build::live::Live::start(design.lowered.unwrap_or_else(|| panic!("{:?}", design.problems)));
+    live.speed(None);
+    live.watch(vec!["filtered".into()]);
+    let start = std::time::Instant::now();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let state = live.state();
+        if state.error.as_ref().is_some_and(|error| error.contains("libngspice")) {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 60, "{:?} {:?}", state.said, state.error);
+        if state.said.values().any(|said| said.contains("held")) {
+            eprintln!("live at {:.2} of real time", state.speed);
+            assert!((state.volts["filtered"].unwrap() - 1.65).abs() < 0.06, "{:?}", state.volts);
+            assert!(state.traces["filtered"].len() > 100);
+            break;
+        }
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_net_that_cannot_be_analog_is_told() {
+    let folder = analog("simulate {\n    analog filtred\n}\n");
+    let design = Design::open_unrouted(&folder.join("main.ecl"));
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(design.problems.iter().any(|problem| problem.message.contains("filtred")), "{:?}", design.problems);
+}
+
 #[test]
 fn a_bouncing_button_turns_the_light_on_once() {
     passes(
@@ -256,7 +353,7 @@ fn a_wrong_model_is_told_in_the_code() {
 #[test]
 fn a_sensor_is_set_while_it_runs() {
     let (folder, design) = sensor(MODEL, "");
-    let live = cw_build::live::Live::start(design.lowered.unwrap());
+    let live = cw_build::live::Live::start(design.lowered.unwrap_or_else(|| panic!("{:?}", design.problems)));
     live.feel("U2", "temperature", 50.0);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !live.state().said.get("U1").is_some_and(|said| said.contains("1900\n")) {

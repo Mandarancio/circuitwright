@@ -73,6 +73,10 @@ pub trait Engine {
     /// need not be made into levels.
     fn wire(&mut self, _pins: u64) {}
 
+    /// Where it has the voltage at a pin from, if it ever looks at that: an
+    /// analog input. `full` is the volts that such an input has at most.
+    fn probe(&mut self, _gpio: u8, _probe: crate::analog::Probe, _full: f64) {}
+
     /// Whether it has no time of its own: it only answers, at once, to what
     /// its inputs do.
     fn reacts(&self) -> bool {

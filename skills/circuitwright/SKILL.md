@@ -95,6 +95,8 @@ have none.
   For an iCE40 or ECP5 it adds an `fpga` block, from which `build` writes the pins.
 - `firmware U1 "build/app.elf"` runs the program of an RP2040 or RP2350 in the tests: `console U1 contains "ready" within 1s`,
   `send U1 "text"`, `running U1`. Build the file first; `test` tells in `warnings` what the pins and the board disagree on.
+- `simulate { analog filtered }` has ngspice work out that net while the firmware runs, so that its ADC reads the real voltage of a
+  filter. Without it the ADC sees a net without its capacitors.
 - `behaviour U2 "models/tmp102.toml"` lets a sensor on I2C or SPI answer the firmware: a file with its bus, what it measures and
   its registers, from the data sheet. `set U2 temperature 18C` in a test sets what it measures,
   and `bus U2 contains "read 48: 12 00"` checks the bytes. See `docs/models.md`.

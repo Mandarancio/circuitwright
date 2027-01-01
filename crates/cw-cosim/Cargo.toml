@@ -11,13 +11,15 @@ cw-lang = { path = "../cw-lang" }
 cw-netlist = { path = "../cw-netlist" }
 cw-sim = { path = "../cw-sim" }
 uuid = "1"
+# ngspice as a library, if it is there.
+libloading = "0.8"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 # The formulas in the models of chips: only sums, no files and no modules.
 rhai = { version = "1.28", default-features = false, features = ["std", "no_module", "no_time", "no_custom_syntax", "no_closure"] }
 # Our fork: what it adds is in its README.
-rp2040-emu = { git = "https://github.com/Mandarancio/picoem", rev = "da110a9bf8dd3d25ad13da18d97a118b132beb58" }
-rp2350-emu = { git = "https://github.com/Mandarancio/picoem", rev = "da110a9bf8dd3d25ad13da18d97a118b132beb58" }
+rp2040-emu = { git = "https://github.com/Mandarancio/picoem", rev = "8f8a6528ace54319e4d322d20ff9e2b655c65190" }
+rp2350-emu = { git = "https://github.com/Mandarancio/picoem", rev = "8f8a6528ace54319e4d322d20ff9e2b655c65190" }
 
 [dev-dependencies]
 cw-doc = { path = "../cw-doc" }
