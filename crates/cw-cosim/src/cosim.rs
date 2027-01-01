@@ -460,7 +460,8 @@ impl Cosim {
     fn suspect(&mut self, at: Time) {
         let mut found = Vec::new();
         for (chip, known) in self.circuit.chips.iter().enumerate() {
-            let pins = self.chips[chip].engine.pins();
+            // What has taken effect: the nets have nothing of the rest yet.
+            let pins = self.chips[chip].shown;
             if self.chips[chip].held {
                 continue;
             }
@@ -507,7 +508,7 @@ impl Cosim {
             let known = &self.circuit.chips[suspect.chip];
             let pin = &known.pins[suspect.pin];
             let net = self.circuit.nets().nth(pin.net).unwrap_or_default().to_string();
-            let own = self.chips[suspect.chip].engine.pins();
+            let own = self.chips[suspect.chip].shown;
             let level = if own.high >> pin.gpio & 1 == 1 { "high" } else { "low" };
             let amps = |volts: f64| (volts - if level == "high" { known.volts } else { 0.0 }).abs() / OUTPUT;
             let text = match suspect.kind {

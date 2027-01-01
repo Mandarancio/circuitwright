@@ -412,6 +412,8 @@ fn console(ui: &mut Ui, live: &Live, chips: &[(String, bool)], chip: &mut String
     let height = (ui.available_height() - if bus.is_some() { 0.0 } else { 34.0 }).max(40.0);
     egui::Frame::NONE.fill(theme::CANVAS).inner_margin(6.0).show(ui, |ui| {
         let scroll = egui::ScrollArea::vertical().id_salt("console").stick_to_bottom(true).auto_shrink(false);
+        // Or it takes the room of the line below it in a low view.
+        let scroll = scroll.min_scrolled_height(0.0);
         scroll.max_height(height - 12.0).show(ui, |ui| {
             let shown = live.state();
             let said = bus.map_or_else(|| shown.said.get(chip), |chip| shown.passed.get(chip));

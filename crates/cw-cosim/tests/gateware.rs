@@ -226,6 +226,8 @@ fn asked(chip: &str, program: &str, module: &str, ports: &[(&str, &str)], wires:
     ];
     let mut cosim = Cosim::new(circuit, &programs, None, true).unwrap();
     cosim.run(SECOND / 20).unwrap();
+    let troubles = cosim.troubles();
+    assert!(troubles.iter().all(|trouble| trouble.kind == TroubleKind::Floating), "{chip}, {program}: {troubles:?}");
     let said = cosim.said().into_iter().flat_map(|said| said.bytes).collect();
     Some(String::from_utf8(said).unwrap())
 }
@@ -267,5 +269,18 @@ fn a_short_pulse_wakes_the_firmware() {
         let said = asked(chip, "button", "pulse", &[("out_n", "2")], "U1.A -- pulse -- U2.GPIO14\n").unwrap();
         // The one before comes within its first 20 ms, which it takes for bouncing.
         assert!(said.ends_with("press 1\r\n"), "{chip}: {said:?}");
+    }
+}
+
+/// What a pin does is known before it takes effect on its net. That is no
+/// fault of the pin, though another chip has the nets looked at meanwhile.
+#[test]
+fn a_change_on_its_way_is_no_trouble() {
+    if !is_there() {
+        return;
+    }
+    let wires = "U2.GPIO17 -- cs -- U1.A\nU1.B -- beat\nR1 = 10k\nV3 -- R1 -- cs\n";
+    for chip in ["rp2040", "rp2350"] {
+        asked(chip, "spi", "busy", &[("cs", "2"), ("beat", "3")], wires).unwrap();
     }
 }
