@@ -35,7 +35,7 @@ pub fn take_along(dir: &Path) -> std::io::Result<()> {
 }
 
 /// A folder as it is known however it was come to.
-fn whole(folder: &Path) -> PathBuf {
+pub fn whole(folder: &Path) -> PathBuf {
     fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
 }
 
@@ -78,6 +78,46 @@ pub struct Language {
     /// What begins a comment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+}
+
+/// How the firmware of a project is built, where it is not as usual. What is
+/// said of one chip comes before what is said of them all.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Build {
+    /// The folder of the project.
+    pub project: PathBuf,
+    /// The chip, as the schematic calls it: `U3`. Without one, all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip: Option<String>,
+    /// The folder of the compiler.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compiler: Option<String>,
+    /// The folder of the SDK, which the build knows as `PICO_SDK_PATH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdk: Option<String>,
+    /// What is run in place of CMake or Cargo, in the folder of the source,
+    /// with `{source}`, `{build}` and `{program}` for the places.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// What is added to the words of the command: `-DPICO_BOARD=pico_w`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<String>,
+}
+
+/// What the settings say of a chip in the project at `root`.
+pub fn build_of(builds: &[Build], root: &Path, chip: &str) -> Build {
+    let root = whole(root);
+    let of = |wanted: Option<&str>| builds.iter().find(|build| build.project == root && build.chip.as_deref() == wanted).cloned().unwrap_or_default();
+    let (one, all) = (of(Some(chip)), of(None));
+    Build {
+        project: root.clone(),
+        chip: Some(chip.to_string()),
+        compiler: one.compiler.or(all.compiler),
+        sdk: one.sdk.or(all.sdk),
+        command: one.command.or(all.command),
+        options: one.options.or(all.options),
+    }
 }
 
 /// The application settings.
@@ -123,6 +163,9 @@ pub struct Settings {
     /// firmware does that, and some language servers do.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trusted: Vec<PathBuf>,
+    /// The projects whose firmware is not built as usual.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<Build>,
 }
 
 impl Default for Settings {
@@ -140,6 +183,7 @@ impl Default for Settings {
             tools: BTreeMap::new(),
             languages: BTreeMap::new(),
             trusted: Vec::new(),
+            builds: Vec::new(),
             scale: 1.0,
             keys: BTreeMap::new(),
         }

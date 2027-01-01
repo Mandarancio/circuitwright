@@ -457,6 +457,44 @@ fn servers_help_with_other_languages() {
     assert!(window.desk.helper.offered().contains(&"endmodule"), "{:?}", window.desk.helper.offered());
 }
 
+/// What the compiler says is in the list of problems, and a click goes to the
+/// line. The compiler here is a command of the settings.
+#[test]
+fn errors_of_a_build_lead_to_their_line() {
+    if cw_core::tools::find("sh").is_none() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("desk-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("fw")).unwrap();
+    std::fs::write(dir.join("fw/main.c"), "int a;\nint µb = one;\n").unwrap();
+    std::fs::write(dir.join("main.ecl"), format!("{CODE}\npart mcu {{\n    left 1 GPIO0\n}}\nU9 = mcu\nfirmware U9 \"fw/app.elf\"\n")).unwrap();
+    std::fs::write(dir.join("fw/cc.sh"), "echo \"main.c:2:11: error: 'one' undeclared\" >&2; exit 1\n").unwrap();
+    let mut window = Window::on(dir.clone());
+    let ctx = window.ctx.clone();
+    assert!(window.desk.workbench.recipes.is_empty());
+    window.desk.settings.trust(&dir);
+    window.desk.settings.builds.push(cw_build::settings::Build {
+        project: cw_build::settings::whole(&dir),
+        command: Some("sh cc.sh".into()),
+        ..Default::default()
+    });
+    window.frame(vec![]);
+    assert_eq!(window.desk.workbench.recipes.len(), 1);
+    window.desk.perform(Command::BuildFirmware, &ctx);
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    while window.desk.workbench.live.is_building() && std::time::Instant::now() < end {
+        window.frame(vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    window.desk.layout.reveal(View::Problems);
+    window.click("'one' undeclared");
+    let workbench = &window.desk.workbench;
+    assert!(workbench.open_file.as_ref().unwrap().ends_with("fw/main.c"));
+    let at = workbench.buffer.find("one").unwrap();
+    assert_eq!(window.desk.helper.cursor(workbench), Some(at));
+    assert_eq!(workbench.code_problems_here(), [(at..at + 3, true, "'one' undeclared")]);
+}
+
 /// A build reads the disk, so what is unsaved is asked about, until the user
 /// says that it is always to be saved.
 #[test]

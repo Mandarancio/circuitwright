@@ -76,7 +76,7 @@ fn the_tutorial_for_firmware() {
     let source = &blocks("tutorial-firmware.md", "c")[0];
     let build = |source: &str| {
         std::fs::write(root.join("firmware/main.c"), source).unwrap();
-        cw_build::toolchain::build(&recipe).unwrap();
+        cw_build::toolchain::build(&recipe).told.unwrap();
         passes(&root)
     };
     build(source).unwrap();

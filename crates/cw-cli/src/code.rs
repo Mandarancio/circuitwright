@@ -103,16 +103,21 @@ pub fn build_programs(cwd: &Path, project: Option<&Path>) -> Result<Value, CliEr
     let design = Design::open_unrouted(&entry);
     let lowered = sound(&entry, &design)?;
     let failed = |message: String| CliError::new("program_failed", message);
-    let recipes = lowered.firmware.iter().filter_map(|program| cw_build::toolchain::recipe(&program.file));
-    let mut built = Vec::new();
+    let settings = cw_build::Settings::load().unwrap_or_default();
+    let recipes = cw_build::toolchain::recipes(lowered, entry.parent().unwrap_or(Path::new(".")), &settings.builds);
+    let (mut built, mut warnings) = (Vec::new(), Vec::new());
     for recipe in recipes {
-        cw_build::toolchain::build(&recipe).map_err(failed)?;
+        let done = cw_build::toolchain::build(&recipe);
+        done.told.map_err(failed)?;
+        warnings.extend(done.problems.iter().map(|problem| {
+            json!({ "file": problem.path, "line": problem.line, "column": problem.column, "message": problem.message })
+        }));
         built.push(recipe.program);
     }
     if built.is_empty() {
-        return Err(failed("no firmware in the code has a CMakeLists.txt beside it".into()));
+        return Err(failed("no firmware in the code has a CMakeLists.txt or a Cargo.toml beside it".into()));
     }
-    Ok(json!({ "entry": entry, "built": built }))
+    Ok(json!({ "entry": entry, "built": built, "warnings": warnings }))
 }
 
 /// `circuitwright-cli program timing`: the fastest clocks of the designs, by

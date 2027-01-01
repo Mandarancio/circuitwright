@@ -107,7 +107,7 @@ GDB on the simulated board.
   - [x] A checkbox "Always save before building", which can be changed later in the settings
   - [x] The same before a live run or the tests, where they use the saved files
   - [x] A key for "build and run"
-- [ ] Errors of the compiler in the Problems view, with a click to the line
-- [ ] Settings for the environment of a build: compiler, path of the SDK and command, for each project or chip
-- [ ] Firmware in Rust, built with Cargo
+- [x] Errors of the compiler in the Problems view, with a click to the line
+- [x] Settings for the environment of a build: compiler, path of the SDK and command, for each project or chip
+- [x] Firmware in Rust, built with Cargo
 - [x] Ask before running a build or a server's command that comes with someone else's project

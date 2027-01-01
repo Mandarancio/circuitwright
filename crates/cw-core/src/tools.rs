@@ -47,12 +47,13 @@ pub const AVR: &str = "avr";
 pub const SIMAVR: &str = "simavr";
 pub const RENODE: &str = "renode";
 pub const OLLAMA: &str = "ollama";
+pub const CARGO: &str = "cargo";
 pub const CLANGD: &str = "clangd";
 pub const RUST_ANALYZER: &str = "rust-analyzer";
 pub const VERIBLE: &str = "verible";
 pub const VHDL_LS: &str = "vhdl-ls";
 
-pub const TOOLS: [Tool; 21] = [
+pub const TOOLS: [Tool; 22] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -165,6 +166,11 @@ pub const TOOLS: [Tool; 21] = [
         ..program(OLLAMA, "Ollama", "Runs language models on this computer, for the assistant", "ollama")
     },
     Tool {
+        site: "https://rustup.rs/",
+        packages: &[("pacman", "rustup"), ("apt", "rustup"), ("dnf", "rustup"), ("brew", "rustup"), ("winget", "Rustlang.Rustup")],
+        ..program(CARGO, "Cargo", "Builds firmware in Rust", "cargo")
+    },
+    Tool {
         least: Some((14, 0)),
         site: "https://clangd.llvm.org/installation",
         packages: &[("pacman", "clang"), ("apt", "clangd"), ("dnf", "clang-tools-extra"), ("winget", "LLVM.LLVM")],
@@ -198,7 +204,7 @@ pub struct Goal {
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 11] = [
+pub const GOALS: [Goal; 12] = [
     Goal {
         id: "simulation",
         name: "Simulation",
@@ -238,6 +244,14 @@ pub const GOALS: [Goal; 11] = [
         tools: &[CMAKE, ARM, RENODE],
         either: &[],
         then: "The Live view and the tests run the program that a firmware line names.",
+    },
+    Goal {
+        id: "rust",
+        name: "Rust firmware",
+        about: "Building programs in Rust for the Picos and STM32 chips",
+        tools: &[CARGO],
+        either: &[],
+        then: "Rust needs a library for each kind of chip, once:  rustup target add thumbv6m-none-eabi  for the RP2040. The Live view builds the project and runs it.",
     },
     Goal {
         id: "fpga",
@@ -324,7 +338,7 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
-fn expand(place: &str) -> PathBuf {
+pub fn expand(place: &str) -> PathBuf {
     match (place.strip_prefix("~/"), home()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(place),
@@ -748,6 +762,7 @@ pub fn goal_of(message: &str) -> Option<&'static str> {
         ("avr-gcc", "avr"),
         ("GHDL", "vhdl"),
         ("Verilator", "fpga"),
+        ("firmware in Rust", "rust"),
         ("to build firmware", "firmware"),
         ("to build this firmware", "firmware"),
         ("ngspice", "simulation"),

@@ -202,6 +202,10 @@ pub struct Workbench {
     pub wants_setup: Option<&'static str>,
     /// How the firmware is built, where its source is beside it.
     pub recipes: Vec<cw_build::toolchain::Recipe>,
+    /// The chips with firmware, and their programs.
+    pub firmware: Vec<(String, PathBuf)>,
+    /// What the settings say of builds.
+    builds: Vec<cw_build::settings::Build>,
     /// The folders with the designs of FPGAs and the models of chips.
     designs: Vec<PathBuf>,
     /// The impedances that the code asks for.
@@ -273,6 +277,8 @@ impl Workbench {
             wants_program: None,
             wants_setup: None,
             recipes: Vec::new(),
+            firmware: Vec::new(),
+            builds: Vec::new(),
             designs: Vec::new(),
             paths: BTreeMap::new(),
             blocks: Vec::new(),
@@ -498,7 +504,8 @@ impl Workbench {
     fn show(&mut self, lowered: cw_doc::Lowered) -> Vec<Diagnostic> {
         self.drawing = Some(Arc::new(Drawing::new(&lowered.schematic, &lowered.library)));
         self.chips = cw_build::program::chips(&lowered);
-        self.recipes = lowered.firmware.iter().filter_map(|program| cw_build::toolchain::recipe(&program.file)).collect();
+        self.recipes = cw_build::toolchain::recipes(&lowered, &self.root, &self.builds);
+                    self.firmware = lowered.firmware.iter().map(|program| (program.reference.clone(), program.file.clone())).collect();
         let sources = lowered.fpgas.iter().flat_map(|fpga| &fpga.sources);
         let models = lowered.behaviours.iter().map(|behaviour| &behaviour.file);
         self.designs = sources.map(|(file, _)| file).chain(models).filter_map(|file| Some(file.parent()?.to_path_buf())).collect();

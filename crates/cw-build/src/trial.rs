@@ -119,7 +119,7 @@ pub fn run(goal: &str, settings: &Settings) -> Result<String, String> {
             // The one that comes along would do for the run.
             std::fs::remove_file(&program).map_err(|error| format!("{}: {error}", program.display()))?;
             let recipe = toolchain::recipe(&program).ok_or("there is nothing to build")?;
-            toolchain::build(&recipe)?;
+            toolchain::build(&recipe).told?;
             says(&entry, "U1", "ready")?;
             Ok("Built the firmware of a lamp, and it ran on its circuit".into())
         }
@@ -137,7 +137,7 @@ pub fn run(goal: &str, settings: &Settings) -> Result<String, String> {
             crate::program::write(&folder, &added.files)?;
             std::fs::write(&entry, format!("{board}{}\n", added.code)).map_err(failed)?;
             let recipe = toolchain::recipe(&folder.join("firmware/build/app.elf")).ok_or("there is nothing to build")?;
-            toolchain::build(&recipe)?;
+            toolchain::build(&recipe).told?;
             says(&entry, "U1", "ready")?;
             Ok(format!("Built a small program for {name}, and it ran on its circuit"))
         }

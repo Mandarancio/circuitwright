@@ -90,7 +90,7 @@ fn a_project_of_cubemx_is_built() {
     );
     file("main.c", "int main(void) { while (1) { } }\n");
     let elf = folder.join("blinky/build/blinky.elf");
-    let built = toolchain::build(&toolchain::recipe(&elf).unwrap());
+    let built = toolchain::build(&toolchain::recipe(&elf).unwrap()).told;
     assert!(built.is_ok(), "{built:?}");
     assert_eq!(cw_cosim::Image::read(&elf).unwrap().family, cw_cosim::Family::Stm32);
     std::fs::remove_dir_all(folder).unwrap();
@@ -150,7 +150,7 @@ fn a_chip_gets_a_program_to_start_from() {
         std::fs::write(folder.join("firmware/main.c"), main).unwrap();
         if tools::place(tools::ARM).is_some() && tools::place(tools::CMAKE).is_some() && tools::place(tools::RENODE).is_some() {
             let recipe = toolchain::recipe(&folder.join("firmware/build/app.elf")).unwrap();
-            toolchain::build(&recipe).unwrap_or_else(|why| panic!("{chip}: {why}"));
+            toolchain::build(&recipe).told.unwrap_or_else(|why| panic!("{chip}: {why}"));
             let test = "test \"the key\" {\n    console U1 contains \"ready\" within 5ms\n    level lamp = low\n    press SW1\n    run 1ms\n    level lamp = high\n    \
                         release SW1\n    run 1ms\n    level lamp = low\n    running U1\n}\n";
             let (_, design) = design(chip, &format!("{}{}\n{test}", board(chip), added.code));

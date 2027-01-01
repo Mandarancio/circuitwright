@@ -27,6 +27,7 @@ enum Tab {
     General,
     Checks,
     Languages,
+    Build,
     Tools,
     Keys,
 }
@@ -78,7 +79,7 @@ impl Preferences {
             ui.horizontal(|ui| {
                 ui.heading("Settings");
                 ui.add_space(12.0);
-                for (tab, name) in [(Tab::General, "General"), (Tab::Checks, "Checks"), (Tab::Languages, "Languages"), (Tab::Tools, "Tools"), (Tab::Keys, "Keys")] {
+                for (tab, name) in [(Tab::General, "General"), (Tab::Checks, "Checks"), (Tab::Languages, "Languages"), (Tab::Build, "Build"), (Tab::Tools, "Tools"), (Tab::Keys, "Keys")] {
                     if ui.selectable_label(self.tab == tab, name).clicked() {
                         (self.tab, self.catching, self.word) = (tab, None, None);
                     }
@@ -102,6 +103,9 @@ impl Preferences {
                         if scroll("languages").show(ui, |ui| self.languages.ui(ui, settings)).inner {
                             self.setup = Some(Setup::new(Some("languages")));
                         }
+                    }
+                    Tab::Build => {
+                        scroll("build").show(ui, |ui| super::builds::ui(ui, settings, workbench));
                     }
                     Tab::Tools => {
                         let wanted = scroll("tools").show(ui, |ui| self.toolbox.tab(ui, settings)).inner;

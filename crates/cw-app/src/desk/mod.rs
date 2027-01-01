@@ -12,6 +12,7 @@
 //!
 //! The rest is by menu, by key or by name; see [`Command`].
 
+mod builds;
 mod chat;
 mod command;
 mod editor;
@@ -562,7 +563,7 @@ impl Desk {
             }
             Command::BuildFirmware if self.workbench.recipes.is_empty() => {
                 self.workbench.message =
-                    Some("No firmware to build: the code names none that has a CMakeLists.txt beside it".into());
+                    Some("No firmware to build: the code names none that has a CMakeLists.txt or a Cargo.toml beside it. Settings, Build can name a command".into());
             }
             Command::BuildFirmware | Command::BuildAndRun => {
                 let recipes = self.workbench.recipes.clone();

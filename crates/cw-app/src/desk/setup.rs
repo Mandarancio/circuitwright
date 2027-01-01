@@ -249,7 +249,10 @@ impl Setup {
             ui.allocate_ui_with_layout(vec2(WIDTH, HEIGHT), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_min_size(vec2(WIDTH, HEIGHT));
                 match self.goal {
-                    None => self.goals(ui),
+                    None => {
+                        let most = (ui.ctx().screen_rect().height() - 190.0).clamp(200.0, 540.0);
+                        egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| self.goals(ui));
+                    }
                     Some(goal) => self.guide(ui, settings, goal),
                 }
             });

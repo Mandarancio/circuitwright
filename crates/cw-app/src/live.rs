@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use cw_build::live::{Live, PAST, Trace};
-use cw_build::toolchain::Recipe;
+use cw_build::toolchain::{Built, Problem, Recipe};
 use cw_lang::Diagnostic;
 use cw_core::schematic::{Item, Schematic};
 use cw_sim::series::{Series, Unit};
@@ -54,8 +54,10 @@ pub struct LiveState {
     colours: BTreeMap<String, Color32>,
     chips: BTreeSet<String>,
     /// The build of the firmware, while it goes on, and how the last went.
-    building: Option<Receiver<Result<String, String>>>,
+    building: Option<Receiver<Built>>,
     built: Option<Result<String, String>>,
+    /// What the compiler said in the last build.
+    pub problems: Vec<Problem>,
     /// Whether to run what is being built.
     then_run: bool,
     pub timing: TimingState,
@@ -79,6 +81,7 @@ impl Default for LiveState {
             chips: BTreeSet::new(),
             building: None,
             built: None,
+            problems: Vec::new(),
             then_run: false,
             timing: TimingState::default(),
         }
@@ -205,9 +208,25 @@ impl LiveState {
         (self.building, self.built, self.then_run) = (Some(receiver), None, then_run);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let done: Result<Vec<String>, String> = recipes.iter().map(cw_build::toolchain::build).collect();
+            let (mut told, mut problems) = (Ok(Vec::new()), Vec::new());
+            for recipe in &recipes {
+                let done = cw_build::toolchain::build(recipe);
+                for problem in done.problems {
+                    // Two chips may have the same source.
+                    if !problems.contains(&problem) {
+                        problems.push(problem);
+                    }
+                }
+                told = told.and_then(|mut told| done.told.map(|one| {
+                    told.push(one);
+                    told
+                }));
+                if told.is_err() {
+                    break;
+                }
+            }
             // The window may be gone by now.
-            let _ = sender.send(done.map(|told| told.join(". ")));
+            let _ = sender.send(Built { told: told.map(|told| told.join(". ")), problems });
             ctx.request_repaint();
         });
     }
@@ -221,12 +240,17 @@ impl LiveState {
     pub fn poll(&mut self) -> bool {
         match self.building.as_ref().map(Receiver::try_recv) {
             Some(Err(TryRecvError::Empty)) => return false,
-            Some(Ok(done)) => self.built = Some(done),
+            Some(Ok(done)) => (self.built, self.problems) = (Some(done.told), done.problems),
             Some(Err(TryRecvError::Disconnected)) => self.built = Some(Err("The build broke off".into())),
             None => return false,
         }
         self.building = None;
         std::mem::take(&mut self.then_run) && !self.is_on() && matches!(self.built, Some(Ok(_)))
+    }
+
+    /// Why what runs has stopped, or did not begin.
+    pub fn error(&self) -> Option<String> {
+        self.live.as_ref()?.state().error.clone()
     }
 
     /// Tells how the build went. Returns the guide that the user asks for.

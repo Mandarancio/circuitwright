@@ -26,7 +26,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 /// A field of a text that is empty for the usual. Returns whether it changed.
-fn field(ui: &mut Ui, name: &str, text: &mut String, usual: &str, hint: &str) -> bool {
+pub fn field(ui: &mut Ui, name: &str, text: &mut String, usual: &str, hint: &str) -> bool {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(vec2(NAMES, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_width(NAMES);

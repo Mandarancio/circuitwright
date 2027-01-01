@@ -105,13 +105,53 @@ A new project can begin with both, too. On the command line this is [`program`](
 - With several chips, each has its own console, with **Stop**, **Start** and **Reset** for it alone: the others go on. A chip that is
   stopped is held in reset, and its pins do nothing. **Side by side** shows all consoles at once.
 - **Traces** draws the voltage of nets. A net picked in the schematic has a button of its own there.
-- **Build** builds the firmware, where its `CMakeLists.txt` is beside it or in one of the two folders above. It needs CMake, the Arm
-  toolchain and the Pico SDK, or avr-gcc: [**Set up tools…**](installation.md#the-other-programs) leads to them. `Ctrl+F5` builds
+- **Build** builds the firmware, where its `CMakeLists.txt` is beside it or in one of the two folders above; [Rust](#in-rust) and
+  other builds work as well. It needs CMake, the Arm toolchain and the Pico SDK, or avr-gcc: [**Set up tools…**](installation.md#the-other-programs) leads to them. `Ctrl+F5` builds
   and runs. A build reads the disk: with unsaved files it asks whether to save them first, or always does if you tell it so. So do
   a live run and the tests for the design of an FPGA.
 - Choose how fast it runs, or pause it. The number beside it is how fast it does run: the computer may not keep up with a
   program that never sleeps.
 - When the file is built anew, the new program starts by itself. After a change to the circuit, start it again.
+
+- What the compiler finds wrong is in the Problems view, where a click goes to the line, and marked in the code.
+
+Building runs commands that the project brings along. For a project that you did not make here, the first build asks whether you
+trust it. `Settings` → `Languages` lists those that you do.
+
+## Other ways to build
+
+`Settings` → `Build` has for this project, and for each of its chips, what is not as usual:
+
+- **Compiler** and **SDK**, for a project that needs other versions than the rest. `PICO_SDK_PATH` is set to this SDK.
+- **Options**, which are added to the words for CMake or Cargo: `-DPICO_BOARD=pico_w`.
+- **Command**, which is run in place of these, in the folder of the source: `make -C {source} all`. `{build}` and `{program}` are the
+  other places.
+
+They name places on your computer, so they are kept in your own settings, not in the project, and `circuitwright-cli program build`
+goes by them too:
+
+```toml
+[[builds]]
+project = "/home/ada/boards/lamp"
+chip = "U3"                      # without it, all chips
+sdk = "~/pico-sdk-1.5"
+```
+
+### In Rust
+
+Name the program where Cargo puts it, and **Build** calls Cargo:
+
+```ecl
+firmware U1 "firmware/target/thumbv6m-none-eabi/release/lamp"
+```
+
+`debug` in place of `release` builds that one. A path beside the source, `firmware/lamp.elf`, gets a copy of the release. The project
+is one as [rp-hal](https://github.com/rp-rs/rp-hal) or [stm32-rs](https://github.com/stm32-rs) describe it, with its
+`.cargo/config.toml` and `memory.x`. Rust needs a library for each kind of chip once, and the build tells which if it is missing:
+
+```sh
+rustup target add thumbv6m-none-eabi
+```
 
 ## Look into the program
 

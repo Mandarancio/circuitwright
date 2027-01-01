@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use cw_build::Settings;
 use cw_build::settings::Language as Choice;
-use cw_build::toolchain::Recipe;
+use cw_build::toolchain::{How, Recipe, problems_in};
 use cw_code::server::{Answer, Ask, Change, Found, Launch, Servers, Sort as Is, Wake, apply};
 use cw_code::{Colour, Language};
 use cw_core::tools;
@@ -165,7 +165,7 @@ impl Surroundings<'_> {
         };
         let (mut root, mut envs, mut options, mut note) = (self.root.to_path_buf(), Vec::<(String, PathBuf)>::new(), Value::Null, None);
         if is(&program, "clangd") {
-            if let Some(recipe) = self.recipes.iter().find(|recipe| file.starts_with(&recipe.source)) {
+            if let Some(recipe) = self.recipes.iter().find(|recipe| recipe.how == How::CMake && file.starts_with(&recipe.source)) {
                 match recipe.build.join("compile_commands.json").is_file() {
                     true => {
                         let mut folder = std::ffi::OsString::from("--compile-commands-dir=");
@@ -292,6 +292,13 @@ impl Workbench {
 
     /// Takes over what the settings say of the languages, if that is new.
     pub fn follow_languages(&mut self, settings: &Settings) {
+        if self.builds != settings.builds {
+            self.builds = settings.builds.clone();
+            let recipe = |(chip, program): &(String, PathBuf)| {
+                cw_build::toolchain::recipe_with(program, cw_build::settings::build_of(&self.builds, &self.root, chip))
+            };
+            self.recipes = self.firmware.iter().filter_map(recipe).collect();
+        }
         if self.code.choices == settings.languages && self.code.trusted == settings.trusted {
             return;
         }
@@ -405,6 +412,20 @@ impl Workbench {
                 CodeProblem { path: path.to_path_buf(), line, column, is_error: problem.is_error, message: problem.message.clone() }
             }));
         }
+        // What a compiler has said, where the server does not say it too.
+        let live = self.live.error().map_or(Vec::new(), |error| problems_in(&error, &self.designs.iter().map(PathBuf::as_path).collect::<Vec<_>>()));
+        for problem in self.live.problems.iter().chain(&live) {
+            let same = |other: &CodeProblem| other.line == problem.line && other.is_error == problem.is_error && same_file(&other.path, &problem.path);
+            if !all.iter().any(same) {
+                all.push(CodeProblem {
+                    path: self.known(&problem.path),
+                    line: problem.line,
+                    column: problem.column,
+                    is_error: problem.is_error,
+                    message: problem.message.clone(),
+                });
+            }
+        }
         let here = |problem: &CodeProblem| self.open_file.as_deref() == Some(problem.path.as_path());
         all.sort_by_key(|problem| (!here(problem), !problem.is_error, problem.path.clone(), problem.line, problem.column));
         all
@@ -413,27 +434,42 @@ impl Workbench {
     /// The ones in the open file, by the bytes of the buffer.
     pub fn code_problems_here(&self) -> Vec<(std::ops::Range<usize>, bool, &str)> {
         let Some(open) = self.open_file.as_deref().filter(|_| self.language().is_some()) else { return Vec::new() };
-        if matches!(self.code.help, Help::Server(_, Some(UNBUILT))) {
-            return Vec::new();
-        }
-        let here = self.code.servers.problems().filter(|(path, _)| *path == open).flat_map(|(_, problems)| problems);
-        here.map(|problem| {
+        let unbuilt = matches!(self.code.help, Help::Server(_, Some(UNBUILT)));
+        let here = self.code.servers.problems().filter(|(path, _)| *path == open && !unbuilt).flat_map(|(_, problems)| problems);
+        let mut all: Vec<_> = here.map(|problem| {
             let (start, end) = (problem.start.offset(&self.buffer), problem.end.offset(&self.buffer));
             // At the end of the text there is nothing to mark but what is before.
             let start = if start >= self.buffer.len() { self.buffer.floor_char_boundary(start.saturating_sub(1)) } else { start };
             (start..end.max(start + 1).min(self.buffer.len()), problem.is_error, problem.message.as_str())
         })
         .filter(|(range, _, _)| !range.is_empty())
-        .collect()
+        .collect();
+        // What the compiler has said is of the file as it was saved.
+        let said = self.live.problems.iter().filter(|problem| !self.dirty() && same_file(&problem.path, open));
+        for problem in said {
+            let at = self.offset_of(problem.line, problem.column);
+            let (start, end) = word_at(&self.buffer, at);
+            let range = at..if start < end { end } else { (at + 1).min(self.buffer.len()) };
+            let line = self.buffer[..at].rfind('\n').map_or(0, |end| end + 1);
+            let told = all.iter().any(|(other, is_error, _)| *is_error == problem.is_error && other.start >= line && !self.buffer[line..other.start.max(line)].contains('\n'));
+            if !told && !range.is_empty() && self.buffer.is_char_boundary(range.end) {
+                all.push((range, problem.is_error, problem.message.as_str()));
+            }
+        }
+        all
+    }
+
+    /// The byte of the buffer at a line and a column, both from 1.
+    fn offset_of(&self, line: usize, column: usize) -> usize {
+        let start = self.buffer.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum::<usize>();
+        let end = self.buffer[start..].find('\n').map_or(self.buffer.len(), |length| start + length);
+        self.buffer.floor_char_boundary((start + column.saturating_sub(1)).min(end))
     }
 
     /// Takes the editor to a place of another file than `.ecl`.
     pub fn go_to_line(&mut self, path: &Path, line: usize, column: usize) {
         self.open_path(self.known(path));
-        let start = self.buffer.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum::<usize>();
-        let end = self.buffer[start..].find('\n').map_or(self.buffer.len(), |length| start + length);
-        let at = (start + column.saturating_sub(1)).min(end);
-        self.pending_cursor = Some(self.buffer.floor_char_boundary(at));
+        self.pending_cursor = Some(self.offset_of(line, column));
     }
 
     /// Asks the server about the open file.
@@ -639,7 +675,13 @@ mod tests {
         for name in ["clangd", "rust-analyzer"] {
             std::fs::write(root.join(name), "").unwrap();
         }
-        let recipe = Recipe { source: root.join("fw"), build: root.join("fw/build"), program: root.join("fw/build/a.elf") };
+        let recipe = Recipe {
+            how: How::CMake,
+            source: root.join("fw"),
+            build: root.join("fw/build"),
+            program: root.join("fw/build/a.elf"),
+            with: Default::default(),
+        };
         let named = |name: &str| choice(&root.join(name).display().to_string());
         let of = |file: &str, recipes: &[Recipe], may_run: bool, choice: &Choice| {
             let path = root.join(file);
