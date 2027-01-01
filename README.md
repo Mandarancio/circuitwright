@@ -6,10 +6,11 @@
 [Download](https://github.com/Mandarancio/circuitwright/releases/latest) ·
 [Documentation](#documentation)
 
-[![From an empty project to four inputs on a board, then the whole instrument with its stackup, Edit mode and 3D view](docs/images/showcase.webp)](docs/video/showcase.mp4)
+[![A button's circuit, test and board from an empty project, then a microcontroller and an FPGA that run on their circuit, and Edit mode on a larger board](docs/images/showcase.webp)](docs/video/showcase.mp4)
 
-[The whole video](docs/video/showcase.mp4) (4:25, captions, no sound) goes from the first
-line of a project to the files for the board maker.
+[The whole video](docs/video/showcase.mp4) (3:35, captions, no sound) goes from the first
+line of a project to firmware and an FPGA's design that run on their circuit, and to
+KiCad's checks.
 
 ```ecl
 VCC = 5V
