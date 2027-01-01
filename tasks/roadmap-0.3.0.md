@@ -56,14 +56,15 @@ come first in a release.
 - [x] simavr as a process of its own, for its licence is GPL 3.0
 - [x] A chip is offered only when it passes the fixed programs: blink, button, UART echo, I2C read, SPI read, ADC read
 - [x] The clock from the code, a crystal or the board, a program to start from, and a guide for avr-gcc and simavr
-- [ ] Later: the ATtiny chips, which have no serial port and no I2C of the usual kind, and the ATmega328PB
+- The ATtiny chips and the ATmega328PB: see R30
 
 ## R23: STM32
 
 - [x] Renode as a process of its own, by a socket of ours: its processor, with our own parts at the pins, for its timers, clocks and buses are not exact enough
 - [x] The same fixed programs, built with ST's own drivers, by asking, by interrupts and by DMA: the F0, F1, F4 and G0 chips
 - [x] A crystal or `clock` for the clock, a program to start from, projects of STM32CubeMX, and a guide for the Arm compiler and Renode
-- [ ] Later: USB, CAN and the RTC, and the L0, L4, G4 and H7 chips
+- [ ] Later: USB, CAN and the RTC
+- The L0, L4, G4 and H7 chips: see R29
 
 ## R24: the 3D view
 
@@ -111,3 +112,39 @@ GDB on the simulated board.
 - [x] Settings for the environment of a build: compiler, path of the SDK and command, for each project or chip
 - [x] Firmware in Rust, built with Cargo
 - [x] Ask before running a build or a server's command that comes with someone else's project
+
+## R29: more STM32s
+
+Each family is offered only when it passes the same fixed programs as the others, built with ST's drivers.
+
+- [ ] L4 and G4: close to the G0 in their parts, with another converter and other DMA
+- [ ] L0
+- [ ] H7, its main core alone: its clocks, memories, SPI and DMA are of their own kind
+
+## R30: more AVRs
+
+- [ ] ATmega328PB
+- [ ] ATtiny25/45/85, 24/44/84 and 2313/4313, with the USI for I2C and SPI; those without a serial port tell nothing on a console
+
+## R31: ESP32
+
+By [esp-emu](https://github.com/espressif/esp-emulator), Espressif's own emulator: Apache 2.0, a ready program for Linux and macOS, nine chips from the
+ESP32 to the S31, unchanged firmware of ESP-IDF, Arduino and esp-hal. It lets another program hold its clock and tells each edge of
+a pin with its time. Tried with 1.7.0 on an ESP32-C3, held in steps of 10 µs: about 25 µs for each step. The forks of QEMU (Espressif's, and that of
+PICSimLab, which Velxio uses) are GPL, have fewer parts and no such clock.
+
+What the trial showed, to be kept in mind:
+
+- It tells a pin that is let go as high. The direction and the pulls come from the registers over its port for GDB. Ask before a grant of
+  time: then it costs nothing, while a chip that stands still answers only after 10 ms.
+- `--gdb-halt` holds it at its first instruction until we are there, so nothing is missed.
+- The port for GDB listens on all interfaces, for one caller. Be the first there, before the chip runs.
+- By default the firmware reaches the user's network. Give it `restrict=yes`, and for names an address that leads nowhere, for that alone is let through.
+- It can outlive who started it: end it ourselves. Keep `ESP_EMU_DISABLE_AUTOUPDATES=1`.
+- I2C, SPI and UART come as bytes, as from simavr; the levels are made here. While a device has not answered, its time stands still.
+
+- [ ] The engine: clock, pins, pulls and the serial port, for the ESP32-C3
+- [ ] I2C, SPI and ADC on the nets
+- [ ] The fixed programs, built with ESP-IDF or Arduino; then the ESP32, S3 and C6, and the others that pass
+- [ ] The tool with its guide, a program to start from, building it, and the merged image that the emulator takes
+- [ ] GDB for the user
