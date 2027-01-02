@@ -10,6 +10,8 @@ pub enum Arch {
     Avr,
     /// X0 to X31 and PC, of 4 bytes each.
     RiscV,
+    /// PC and then what the chip has, which its own GDB knows.
+    Xtensa,
 }
 
 impl Arch {
@@ -20,6 +22,7 @@ impl Arch {
             Arch::CortexM { floats: true } => [vec![4; 19], vec![8; 16], vec![4]].concat(),
             Arch::Avr => [vec![1; 33], vec![2, 4]].concat(),
             Arch::RiscV => vec![4; 33],
+            Arch::Xtensa => Vec::new(),
         }
     }
 
@@ -29,6 +32,7 @@ impl Arch {
             Arch::CortexM { .. } => 15,
             Arch::Avr => 34,
             Arch::RiscV => 32,
+            Arch::Xtensa => 0,
         }
     }
 }
@@ -50,6 +54,21 @@ pub trait Inspect {
 
     fn cores(&self) -> usize {
         1
+    }
+
+    /// Whether it can be looked into where it is. If not, it has to go on a
+    /// little first.
+    fn is_ready(&mut self) -> bool {
+        true
+    }
+
+    /// One register by its number, where their lengths are not known here.
+    fn register(&mut self, _core: usize, _number: usize) -> Result<Vec<u8>, String> {
+        Err("there is no such register".into())
+    }
+
+    fn set_register(&mut self, _core: usize, _number: usize, _value: &[u8]) -> Result<(), String> {
+        Err("there is no such register".into())
     }
 
     /// The registers of a core, one after the other.

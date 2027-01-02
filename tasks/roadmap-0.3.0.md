@@ -162,6 +162,9 @@ What the trial showed, to be kept in mind:
 - It gives one serial port to each connection, so there are two. Both hold the clock, and both register while it stands at one place: what each grants
   counts from there, and only who has granted least is told of a stop.
 - With `--console usb-jtag` its own input and output are the console at the USB port, written before it tells that it stands still.
+- What is asked at its port for GDB just after `c` is answered one grant late, and a stop in the midst of a grant says nothing on the bus. The next stop
+  there still counts from the end of that grant.
+- It tells the registers of every Xtensa in the order of the S3; the GDB of the ESP32 and that of the S2 each have another.
 - `EnDrive` low and high is the reset; the emulator's time then starts at 0 again.
 
 - [x] The engine: clock, pins, pulls and the serial port, for the ESP32-C3
@@ -173,7 +176,7 @@ What the trial showed, to be kept in mind:
 - [ ] The selects of SPI beside the first, which ESP-IDF gives to the second device on a bus
 - [x] The tools with their guide, a sketch to start from, and building it with Arduino
 - [ ] Building a project of ESP-IDF, and its merged image, without a command in the settings
-- [ ] GDB for the user
+- [x] GDB for the user
 
 ## R32: FPGAs of AMD Xilinx, Cologne Chip and Gowin
 

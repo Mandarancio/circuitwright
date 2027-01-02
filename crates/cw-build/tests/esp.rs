@@ -1,9 +1,15 @@
 //! An ESP32 in a project: its program to start from, built by Arduino and run
 //! by esp-emu. Without these only what is written is looked at.
 
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
 use cw_build::program::{self, Takes};
 use cw_build::{Design, toolchain};
 use cw_core::tools;
+use cw_cosim::gdb::{Server, Wish};
+use cw_cosim::{Circuit, Cosim, Image, Micro, Program, Runs, SECOND, Site, esp};
 
 /// The nets by the names that KiCad's symbols have for the pins.
 fn board(chip: &str, lamp: &str, key: &str) -> String {
@@ -61,4 +67,135 @@ fn a_chip_gets_a_sketch_to_start_from() {
             });
         }
     });
+}
+
+/// What the debugger looks into: the same as `debug.c` of the others, and a
+/// second task, which is on the other core where there is one.
+const LOOKED_INTO: &str = "struct point { int x, y; };
+volatile int total;
+volatile unsigned turns;
+volatile struct point place = {3, 4};
+
+__attribute__((noinline)) int add(int step) {
+    total += step;
+    return total;
+}
+
+__attribute__((noinline)) void turn() {
+    turns++;
+}
+
+static void other(void *) {
+    while (1) {
+        turn();
+        delay(1);
+    }
+}
+
+void setup() {
+    xTaskCreatePinnedToCore(other, \"other\", 4096, nullptr, 1, nullptr, 0);
+    Wire.begin(SDA, SCL);
+}
+
+void loop() {
+    static int step = 0;
+    place.x = add(++step);
+    // While this is on its way the chip cannot be looked into.
+    Wire.beginTransmission(0x21);
+    Wire.write(1);
+    Wire.endTransmission();
+}
+";
+
+/// Espressif's own GDB at a program that Arduino has built.
+#[test]
+fn a_debugger_looks_into_it() {
+    if ![tools::ARDUINO, tools::ARDUINO_ESP32, tools::ESP_EMU].iter().all(|tool| tools::place(tool).is_some()) {
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (chip, port) in [("esp32c3", 3500), ("esp32", 3520), ("esp32s3", 3540), ("esp32s2", 3560)] {
+            scope.spawn(move || looks_into(chip, port));
+        }
+    });
+}
+
+fn looks_into(name: &str, port: u16) {
+    let folder = std::env::temp_dir().join(format!("cw-esp-debug-{name}-{}", std::process::id()));
+    let sketch = folder.join("app");
+    std::fs::create_dir_all(&sketch).unwrap();
+    std::fs::write(sketch.join("app.ino"), format!("#include <Wire.h>\n{LOOKED_INTO}")).unwrap();
+    std::fs::write(sketch.join("sketch.yaml"), format!("default_fqbn: esp32:esp32:{name}\n")).unwrap();
+    let file = sketch.join("build/app.ino.merged.bin");
+    toolchain::build(&toolchain::recipe(&file).unwrap()).told.unwrap();
+
+    let chip = esp::Chip::of(name).unwrap();
+    let board = esp::Board::new(chip, &Image::read(&file).unwrap(), &folder.join("cache")).unwrap();
+    let code = "part mcu {\n left 1 IO8, 2 IO9\n right 3 VDD, 4 GND\n}\nV3 = 3.3V\nU1 = mcu\nV3 -- U1.VDD\nU1.GND -- GND\n";
+    let lowered = cw_doc::lower(&cw_lang::parse(code).0).unwrap();
+    let site = Site { chip: Some(Micro::Esp(chip)), ..Site::from("U1") };
+    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
+    let mut cosim = Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Esp(Box::new(board)) }], None, false).unwrap();
+    cosim.run(SECOND / 5).unwrap();
+
+    let mut server = Server::listen("U1", port).unwrap();
+    let address = server.address().unwrap().to_string();
+    let line = cw_build::debug::line(&file, &address);
+    assert!(line.contains("app.ino.elf") && line.contains("-elf-gdb"), "{line}");
+    // On an Xtensa a breakpoint at a function is before it has its arguments.
+    let inside = "break app.ino:8";
+    let spare = if matches!(name, "esp32c3") { "$t6" } else { "$sar" };
+    let [set, show, restore] = [format!("set {spare} = 21"), format!("print {spare}"), format!("set {spare} = $kept")];
+    let keep = format!("set $kept = {spare}");
+    let commands = [
+        inside, "continue", &keep, &set, "stepi", "maintenance flush register-cache", &show, &restore, "print step", "print total", "print place", "next", "print total", "finish", "stepi", "stepi", "print $pc != 0",
+        "delete", "set variable total = 1000000", "set variable place.y = 77", inside, "continue", "print total", "print place.y", "backtrace",
+        "delete", "break turn", "continue", "print turns > 0", "info threads", "delete", "monitor reset", "break setup", "continue", "print total",
+        "backtrace", "detach",
+    ];
+    let mut call = Command::new(cw_build::debug::debugger(&file));
+    call.args(["-nx", "-batch", "-ex", "set confirm off", "-ex", "set remotetimeout 20", "-ex", &format!("target remote {address}")]);
+    call.args(commands.iter().flat_map(|command| ["-ex", command])).arg(cw_build::debug::symbols(&file));
+    let mut child = call.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let (mut out, mut errors) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let all = std::thread::spawn(move || {
+        let mut text = String::new();
+        out.read_to_string(&mut text).unwrap();
+        errors.read_to_string(&mut text).unwrap();
+        text
+    });
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(40) {
+            child.kill().unwrap();
+            panic!("{name}: GDB does not end:\n{}", all.join().unwrap());
+        }
+        let wait = if server.halts() { Duration::from_millis(5) } else { Duration::ZERO };
+        if server.serve(&mut cosim, wait) == Wish::Reset {
+            cosim.reset();
+        }
+        if !server.halts() {
+            cosim.run(cosim.now() + SECOND / 10_000).unwrap();
+            server.tell(&mut cosim);
+        }
+    }
+    server.serve(&mut cosim, Duration::ZERO);
+    let text = all.join().unwrap();
+    println!("## {name} in {:.1} s\n{text}", start.elapsed().as_secs_f64());
+    let values: Vec<&str> = text.lines().filter(|line| line.starts_with('$')).filter_map(|line| Some(line.split_once(" = ")?.1)).collect();
+    assert_eq!(values[0], "21", "{name}: {text}");
+    let values = &values[1..];
+    let number = |index: usize| values[index].parse::<i64>().unwrap();
+    assert_eq!(number(1), number(0) * (number(0) - 1) / 2, "{name}: {text}");
+    assert!(values[2].ends_with("y = 4}"), "{name}: {text}");
+    assert_eq!(number(3), number(1) + number(0), "{name}: {text}");
+    assert!(text.contains("Value returned is") && values.contains(&"77") && text.contains("loop () at"), "{name}: {text}");
+    assert_eq!(text.contains("Core 1"), matches!(name, "esp32" | "esp32s3"), "{name}: {text}");
+    assert_eq!(values.last(), Some(&"0"), "{name}: {text}");
+    // And it runs on without the debugger.
+    let now = cosim.now();
+    cosim.run(now + SECOND / 100).unwrap();
+    assert!(!server.has_debugger() && cosim.now() >= now + SECOND / 100 && cosim.halted("U1").is_none());
+    drop(cosim);
+    std::fs::remove_dir_all(folder).unwrap();
 }

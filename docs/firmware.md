@@ -169,13 +169,16 @@ next ones after it. Only programs on your own computer can reach it, and only wh
 
 - **Copy the command** gives the line that starts GDB, such as
   `arm-none-eabi-gdb "build/app.elf" -ex "target remote 127.0.0.1:3333"`. AVRs need `avr-gdb`; `gdb-multiarch`, or a `gdb` that is
-  built for all chips, knows both.
+  built for all chips, knows both. An ESP32 has Espressif's own, which Arduino brings along and which is found there, and the line names
+  the `.elf` beside the image that runs.
 - **Set up VS Code** writes `.vscode/launch.json` into the project, for Microsoft's C/C++ extension: then **Run and Debug** has an
   entry for each chip. What else is in the file stays.
 - While GDB has stopped one chip, **the whole board stands still**: no time passes for the other chips, the nets and the sensors,
   so nothing is missed between two steps.
-- The two cores of an RP2040 or an RP2350 are two threads, `info threads`. A step moves the one that you are on.
+- The two cores of an RP2040, an RP2350, an ESP32 or an ESP32-S3 are two threads, `info threads`. A step moves the one that you are on.
 - `monitor reset` resets the board and stays at the start. After `detach` the program runs on.
+- On an ESP32, S2 or S3 a breakpoint at a function stops before its arguments are in place: step once, or stop at a line inside it.
+- While an ESP32 waits for a device on I2C or SPI it cannot be looked into, so Ctrl+C takes effect after that transfer.
 - When the program is built anew, GDB is let go, for it knows the old one. Connect again.
 
 Build with `-g`, and best with `-Og`: a program without what a debugger wants shows only addresses. Breakpoints may be as many as
@@ -252,7 +255,7 @@ options: `--fqbn esp32:esp32:esp32c3`. Arduino itself makes the image with **Ske
 - When the program changes the speed or the mode of SPI less than 10 µs before a transfer, that one still goes as before.
 - Of the selects that an SPI controller gives by itself, only its first one works. A select that the program gives by a pin always does.
 - Wi-Fi and Bluetooth lead nowhere: a program on the circuit does not get at your network.
-- The third serial port of the ESP32 and the S3, the DACs and a look into it with GDB are still to come. So are the C2, C61 and P4.
+- The third serial port of the ESP32 and the S3, and the DACs are still to come. So are the C2, C61 and P4.
 
 ## FPGAs
 

@@ -5,7 +5,7 @@
 //! of both what `remote.rs` asks the other harnesses for.
 
 use std::collections::VecDeque;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,7 +17,7 @@ use crate::design::Scratch;
 use crate::usb::Echo;
 use crate::engine::{Bits, Time};
 use crate::image::Image;
-use crate::remote::{Link, PARTS, Process, Remote, UARTS};
+use crate::remote::{HIT, Link, PARTS, Process, RUNS, Remote, UARTS};
 
 /// How far it runs at a time. It hears of its inputs so much later at most.
 const STEP: Time = 10_000_000;
@@ -37,6 +37,8 @@ const HELD: Time = 50_000_000;
 const RARELY: u64 = 10;
 const NANO: Time = 1000;
 const PATIENCE: Duration = Duration::from_secs(20);
+/// By then one that is awake has done a single step.
+const STEPPED: Duration = Duration::from_millis(50);
 /// The clock of most of its parts.
 const BUS: u64 = 80_000_000;
 /// No pin.
@@ -363,6 +365,54 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Chip {
     kind: &'static Kind,
+}
+
+/// The registers as the GDB of the ESP32 and that of the S2 have them: how many,
+/// and of each run of them its first, where that is in what the emulator tells,
+/// and its length. The emulator has those of the S3, whatever the chip.
+type Registers = (usize, &'static [(usize, usize, usize)]);
+#[rustfmt::skip]
+const OF_ESP32: Registers = (157, &[(0, 0, 83), (87, 84, 18), (105, 152, 52)]);
+#[rustfmt::skip]
+const OF_S2: Registers = (155, &[(0, 0, 65), (65, 68, 7), (72, 83, 1), (73, 152, 2), (75, 156, 80)]);
+
+/// The registers in the order of the chip's GDB, in hex as the emulator tells
+/// them. What it does not tell is nought.
+fn in_order((count, runs): Registers, told: &str) -> String {
+    let mut all = "0".repeat(8 * count);
+    for &(first, from, length) in runs {
+        if let Some(run) = told.get(8 * from..8 * (from + length)) {
+            all.replace_range(8 * first..8 * (first + length), run);
+        }
+    }
+    all
+}
+
+/// And back: these registers of the chip's GDB put among what was told.
+fn back((_, runs): Registers, told: &str, number: usize, new: &str) -> String {
+    let mut all = told.to_string();
+    for n in 0..new.len() / 8 {
+        let place = runs.iter().find(|(first, _, length)| (*first..first + length).contains(&(number + n)));
+        let place = place.map(|(first, from, _)| 8 * (from + number + n - first)).filter(|at| at + 8 <= all.len());
+        if let (Some(at), Some(word)) = (place, new.get(8 * n..8 * n + 8)) {
+            all.replace_range(at..at + 8, word);
+        }
+    }
+    all
+}
+
+impl Kind {
+    fn registers(&self) -> Option<Registers> {
+        match self.name {
+            "ESP32" => Some(OF_ESP32),
+            "ESP32-S2" => Some(OF_S2),
+            _ => None,
+        }
+    }
+
+    fn is_xtensa(&self) -> bool {
+        matches!(self.name, "ESP32" | "ESP32-S2" | "ESP32-S3")
+    }
 }
 
 impl Chip {
@@ -776,6 +826,22 @@ struct Side {
     measured: Time,
     words: Vec<[u8; 8]>,
     trouble: String,
+    /// Where a debugger wants it to stop, and whether it may come to that.
+    breaks: Vec<u32>,
+    watched: bool,
+    /// What it has answered while we waited for that.
+    replies: VecDeque<String>,
+    /// Whether it is held for the debugger, and the core that came to a stop.
+    halted: bool,
+    fresh: bool,
+    hit: Option<usize>,
+    /// It was stopped before it came to the end of what it was granted.
+    amid: bool,
+    /// Where its grant ends, by its own clock: it may run over that a little, and
+    /// the next one counts from there all the same.
+    ends: u64,
+    /// It began anew, and where the end of its grant is then is not known.
+    anew: bool,
 }
 
 fn broken(why: impl Into<String>) -> std::io::Error {
@@ -814,6 +880,7 @@ impl Side {
     /// Lets the chip run so much further. It goes as far as both have said.
     fn grant(&mut self, time: Time) -> std::io::Result<()> {
         self.granted += time;
+        self.ends += time / NANO;
         let message = inner(40, &number(1, time / NANO));
         send_to(&mut self.bus, &message)?;
         send_to(&mut self.second, &message)
@@ -826,7 +893,10 @@ impl Side {
             let heard = hear_from(&mut self.second)?;
             let all = fields(&heard);
             if in_field(&all, 41).is_some() {
-                return Ok(());
+                if of_field(&all, 1) + LEAST / NANO / 2 >= self.stopped.0 {
+                    return Ok(());
+                }
+                continue;
             }
             if let Some(said) = in_field(&all, 10) {
                 let bytes = in_field(&fields(said), 2).unwrap_or_default().to_vec();
@@ -891,8 +961,70 @@ impl Side {
         self.gdb.get_mut().write_all(format!("${packet}#{sum:02x}").as_bytes())
     }
 
-    /// The next answer at the port for GDB.
+    /// The next answer at the port for GDB. That it has come to a stop may come
+    /// in between.
     fn answered(&mut self) -> std::io::Result<String> {
+        loop {
+            let text = match self.replies.pop_front() {
+                Some(text) => text,
+                None => self.packet()?,
+            };
+            if !text.starts_with('T') || !self.watched {
+                return Ok(text);
+            }
+            self.stopped_at(&text);
+        }
+    }
+
+    /// `T05swbreak:;thread:2;`
+    fn stopped_at(&mut self, text: &str) {
+        let thread = text.split("thread:").nth(1).and_then(|rest| usize::from_str_radix(rest.split(';').next()?, 16).ok());
+        (self.halted, self.hit) = (true, Some(thread.unwrap_or(1).max(1) - 1));
+    }
+
+    /// Waits until the emulator has something to say, or has come to where the
+    /// debugger wants it: then there is nothing to hear.
+    fn has_come(&mut self) -> std::io::Result<bool> {
+        fn is_there(from: &BufReader<TcpStream>) -> std::io::Result<bool> {
+            if !from.buffer().is_empty() {
+                return Ok(true);
+            }
+            let stream = from.get_ref();
+            stream.set_nonblocking(true)?;
+            let there = stream.peek(&mut [0]);
+            stream.set_nonblocking(false)?;
+            match there {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+                // That it has ended shows when it is read.
+                other => other.map(|_| true),
+            }
+        }
+        let end = Instant::now() + PATIENCE;
+        while self.hit.is_none() {
+            if is_there(&self.bus)? {
+                return Ok(false);
+            }
+            if is_there(&self.gdb)? {
+                let text = self.packet()?;
+                match text.starts_with('T') {
+                    true => self.stopped_at(&text),
+                    false => self.replies.push_back(text),
+                }
+            } else if Instant::now() > end {
+                return Err(broken("it does not answer"));
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        // What it did until then is on its way.
+        while is_there(&self.bus)? {
+            let heard = self.hear()?;
+            self.take(&fields(&heard));
+        }
+        Ok(true)
+    }
+
+    fn packet(&mut self) -> std::io::Result<String> {
         let mut byte = [0; 1];
         let mut text = Vec::new();
         while byte[0] != b'$' {
@@ -958,8 +1090,15 @@ impl Side {
             self.take(&all);
         }
         // It tells once more that it stands still.
-        while in_field(&fields(&self.hear()?), 41).is_none() {}
-        Ok(())
+        loop {
+            let heard = self.hear()?;
+            let all = fields(&heard);
+            if in_field(&all, 41).is_some() {
+                // All grants before are forgotten.
+                self.ends = of_field(&all, 1);
+                return Ok(());
+            }
+        }
     }
 
     /// Takes a message in which something has happened. Whether it stands still
@@ -968,6 +1107,12 @@ impl Side {
         let stamp = of_field(all, 1);
         let at = self.stopped.1 + stamp.saturating_sub(self.stopped.0) * NANO;
         if in_field(all, 41).is_some() {
+            // After a debugger it may tell of the same stop again.
+            if std::mem::take(&mut self.anew) {
+                self.ends = stamp.saturating_sub(2000);
+            } else if stamp + LEAST / NANO / 2 < self.ends {
+                return None;
+            }
             self.stopped = (stamp, self.granted);
             return Some(true);
         }
@@ -983,6 +1128,7 @@ impl Side {
             let at = self.events.back().map_or(self.stopped.1, |(at, _)| *at);
             self.stopped = (stamp, at);
             self.events.push_back((at, Event::Reset));
+            self.anew = true;
         } else if let Some(asked) = in_field(all, 7) {
             let asked = fields(asked);
             let transfer = self.transfer_of(&asked);
@@ -1039,6 +1185,11 @@ impl Side {
     /// Hears what happens until the chip stands still.
     fn pass(&mut self) -> std::io::Result<bool> {
         loop {
+            if self.watched && self.has_come()? {
+                self.amid = true;
+                self.listen();
+                return Ok(false);
+            }
             let heard = self.hear()?;
             if let Some(stands) = self.take(&fields(&heard)) {
                 if stands {
@@ -1056,6 +1207,11 @@ impl Side {
         let behind = self.now.saturating_sub(self.granted);
         self.brisk = if self.stirred { BRISK } else { self.brisk.saturating_sub(1) };
         let step = if self.brisk > 0 { SHORT } else { STEP }.max(behind).next_multiple_of(LEAST);
+        // Just let go by the debugger it would answer one step late.
+        if std::mem::take(&mut self.fresh) {
+            self.grant(step)?;
+            return if self.pass()? { self.follow() } else { Ok(()) };
+        }
         self.steps += 1;
         let all = self.stirred || self.steps.is_multiple_of(RARELY);
         let uses_spi = self.setup.spi.iter().any(|spi| spi.pins[2] != NO);
@@ -1235,6 +1391,9 @@ impl Side {
             self.go_on()?;
             return Ok(());
         }
+        if self.hit.is_none() && std::mem::take(&mut self.amid) && self.pass()? {
+            self.follow()?;
+        }
         loop {
             if let Some((at, _)) = self.events.front() {
                 if *at > until.max(self.now) {
@@ -1277,6 +1436,9 @@ impl Side {
                         self.go_on()?;
                     }
                 }
+                return Ok(());
+            }
+            if self.hit.is_some() {
                 return Ok(());
             }
             // It has read all that it wants.
@@ -1371,10 +1533,12 @@ impl Side {
                 None => bus(0, 0, 0, [NO; 3]),
             }
         }
-        answer.extend([0; 4]);
+        // The core that has come to a stop, once the board knows all before it.
+        let hit = self.hit.filter(|_| self.events.is_empty() && self.transfer.is_none());
+        answer.extend((hit.unwrap_or(0) as u32).to_le_bytes());
         let trouble = self.trouble.as_bytes();
         let count = self.words.len().min(255);
-        answer.extend([1, count as u8, trouble.len().min(255) as u8]);
+        answer.extend([if hit.is_some() { HIT } else { RUNS }, count as u8, trouble.len().min(255) as u8]);
         answer.extend(self.words.drain(..count).flatten());
         answer.extend(&trouble[..trouble.len().min(255)]);
         self.answer = answer.into();
@@ -1399,9 +1563,11 @@ impl Side {
                 }
             }
             b'z' => self.reset()?,
-            // Nobody looks into it yet.
             _ => {
-                self.answer = 0u32.to_le_bytes().into();
+                let told = self.look_inside(what, number(1), news)?;
+                let mut answer = (told.len() as u32).to_le_bytes().to_vec();
+                answer.extend(told);
+                self.answer = answer.into();
                 return Ok(());
             }
         }
@@ -1409,7 +1575,126 @@ impl Side {
         Ok(())
     }
 
+    /// Whether the chip waits for what a device answers: then it does not hear
+    /// a debugger.
+    fn is_waiting(&self) -> bool {
+        let waits = |event: &Event| matches!(event, Event::Transfer(transfer) if transfer.asks);
+        self.transfer.as_ref().is_some_and(|transfer| transfer.asks) || self.events.iter().any(|(_, event)| waits(event))
+    }
+
+    /// Holds it for the debugger, if that can be.
+    fn halt(&mut self) -> std::io::Result<bool> {
+        if !self.halted && !self.is_waiting() {
+            self.gdb.get_mut().write_all(&[3])?;
+            while !self.packet()?.starts_with('T') {}
+            self.halted = true;
+        }
+        Ok(self.halted)
+    }
+
+    fn asked(&mut self, packet: &str) -> std::io::Result<String> {
+        self.order(packet)?;
+        self.packet()
+    }
+
+    /// What a debugger asks, by the orders of `remote.rs`. An empty answer is
+    /// that there is none.
+    fn look_inside(&mut self, what: u8, number: u64, more: &[u8]) -> std::io::Result<Vec<u8>> {
+        if what == b'b' {
+            return self.let_go(number, more).map(|()| Vec::new());
+        }
+        if !self.halt()? {
+            return Ok(Vec::new());
+        }
+        let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let (low, high) = (number as u32, (number >> 32) as u32);
+        // The memory is that of both cores.
+        if matches!(what, b'G' | b'P' | b'p' | b'q') {
+            self.asked(&format!("Hg{:x}", (low & 0xffff) + 1))?;
+        }
+        let order = self.kind.registers();
+        let text = match what {
+            b'h' => return Ok(vec![1]),
+            b'G' => {
+                let told = self.asked("g")?;
+                order.map_or(told.clone(), |order| in_order(order, &told))
+            }
+            b'P' => {
+                let told = self.asked("g")?;
+                let all = match order {
+                    Some(order) => back(order, &told, 0, &hex(&more[..(4 * order.0).min(more.len())])),
+                    // Filled up to whole words.
+                    None => hex(&more[..(told.len() / 2).min(more.len())]),
+                };
+                self.asked(&format!("G{all}"))?
+            }
+            b'p' => match order {
+                Some(order) => in_order(order, &self.asked("g")?).get(8 * high as usize..8 * high as usize + 8).unwrap_or_default().into(),
+                None => self.asked(&format!("p{high:x}"))?,
+            },
+            b'q' => {
+                let value = hex(&more[..((low >> 16) as usize).min(more.len())]);
+                match order {
+                    Some(order) => {
+                        let told = self.asked("g")?;
+                        self.asked(&format!("G{}", back(order, &told, high as usize, &value)))?
+                    }
+                    None => self.asked(&format!("P{high:x}={value}"))?,
+                }
+            }
+            b'm' => self.asked(&format!("m{low:x},{high:x}"))?,
+            b'M' => self.asked(&format!("M{low:x},{high:x}:{}", hex(&more[..(high as usize).min(more.len())])))?,
+            _ => String::new(),
+        };
+        // `E14` and `OK` are no bytes.
+        let pair = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
+        let all: Option<Vec<u8>> = text.as_bytes().chunks(2).map(pair).collect();
+        Ok(all.filter(|_| text.len().is_multiple_of(2)).unwrap_or_default())
+    }
+
+    /// Lets it go on, to where the debugger wants it next.
+    fn let_go(&mut self, number: u64, at: &[u8]) -> std::io::Result<()> {
+        let count = (number as u32 as usize).min(at.len() / 4);
+        let wanted: Vec<u32> = (0..count).map(|n| word(at, 4 * n)).collect();
+        let (steps, core, alone) = (number >> 32 & 1 != 0, number >> 40 & 0xff, number >> 48 & 1 != 0);
+        if !self.halted && !steps && wanted == self.breaks {
+            return Ok(());
+        }
+        if !self.halt()? {
+            return Ok(());
+        }
+        for (sign, all, others) in [('z', self.breaks.clone(), &wanted), ('Z', wanted.clone(), &self.breaks.clone())] {
+            for at in all.iter().filter(|at| !others.contains(at)) {
+                self.asked(&format!("{sign}0,{at:x},2"))?;
+            }
+        }
+        self.watched = steps || !wanted.is_empty();
+        self.breaks = wanted;
+        (self.halted, self.hit, self.fresh) = (false, None, true);
+        if !steps {
+            return self.order("c");
+        }
+        self.order(&format!("vCont;s:{:x}{}", core + 1, if alone { "" } else { ";c" }))?;
+        // That takes none of its time, unless it sleeps.
+        self.gdb.get_ref().set_read_timeout(Some(STEPPED))?;
+        let there = self.gdb.fill_buf().is_ok();
+        self.gdb.get_ref().set_read_timeout(Some(PATIENCE))?;
+        if there {
+            let text = self.packet()?;
+            self.stopped_at(&text);
+        }
+        Ok(())
+    }
+
     fn reset(&mut self) -> std::io::Result<()> {
+        // No debugger holds it in this.
+        if self.halted || !self.breaks.is_empty() {
+            self.let_go(0, &[])?;
+        }
+        (self.watched, self.hit) = (false, None);
+        if std::mem::take(&mut self.amid) {
+            self.pass()?;
+        }
         if let Some(transfer) = self.transfer.take().filter(|transfer| transfer.asks) {
             let reply = [number(1, transfer.id), number(4, if transfer.is_spi { 2 } else { 1 })].concat();
             self.send(&inner(8, &reply))?;
@@ -1585,6 +1870,15 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
         measured: 0,
         words: Vec::new(),
         trouble: String::new(),
+        breaks: Vec::new(),
+        watched: false,
+        replies: VecDeque::new(),
+        halted: false,
+        fresh: false,
+        hit: None,
+        amid: false,
+        ends: 0,
+        anew: false,
     };
     let mut begin = || {
         side.order("?")?;
@@ -1607,7 +1901,8 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
         answers: Box::new(end),
         fixed: None,
         analog: Vec::new(),
-        arch: crate::debug::Arch::RiscV,
+        arch: if kind.is_xtensa() { crate::debug::Arch::Xtensa } else { crate::debug::Arch::RiscV },
+        cores: if matches!(kind.name, "ESP32" | "ESP32-S3") { 2 } else { 1 },
     };
     Remote::new(link).map_err(io)
 }

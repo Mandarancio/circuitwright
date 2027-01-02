@@ -60,7 +60,7 @@ What they are for:
 | [Renode](https://renode.io) 1.17 | running the firmware of STM32 chips on the circuit |
 | [esp-emu](https://github.com/espressif/esp-emulator/releases) 1.7 | running the firmware of [ESP32 chips](#for-esp32) on the circuit |
 | [Arduino CLI](https://arduino.github.io/arduino-cli/latest/installation/) 1 and Espressif's [package](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html) for it | building firmware for ESP32 chips |
-| GDB for the chip: `arm-none-eabi-gdb`, `avr-gdb` or `gdb-multiarch` | [looking into firmware](firmware.md#look-into-the-program) that runs on the circuit |
+| GDB for the chip: `arm-none-eabi-gdb`, `avr-gdb` or `gdb-multiarch`; that of an ESP32 comes with Arduino's package | [looking into firmware](firmware.md#look-into-the-program) that runs on the circuit |
 
 On Ubuntu:
 

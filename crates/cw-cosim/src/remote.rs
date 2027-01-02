@@ -98,9 +98,9 @@ const SLEEPING: u8 = 3;
 const DONE: u8 = 6;
 const CRASHED: u8 = 7;
 /// And one of ours: it has come to where a debugger wants it.
-const HIT: u8 = 9;
+pub(crate) const HIT: u8 = 9;
 /// It runs.
-const RUNS: u8 = 1;
+pub(crate) const RUNS: u8 = 1;
 /// As much of the memory as is asked for and told at once.
 const CHUNK: usize = 1024;
 
@@ -117,8 +117,9 @@ pub(crate) struct Link {
     /// The pin of each channel of the converter. Without any the other side
     /// speaks of pins.
     pub analog: Vec<Option<u8>>,
-    /// Whose registers a debugger sees.
+    /// Whose registers a debugger sees, and of how many cores.
     pub arch: Arch,
+    pub cores: usize,
 }
 
 /// A chip that runs in a process of its own.
@@ -708,14 +709,33 @@ impl Inspect for Remote {
         self.link.arch
     }
 
-    fn registers(&mut self, _: usize) -> Result<Vec<u8>, String> {
-        let all = self.ask_inside(b'G', 0, &[])?;
-        let wanted: usize = self.link.arch.registers().iter().sum();
-        if all.len() == wanted { Ok(all) } else { Err("these are not all registers".into()) }
+    fn cores(&self) -> usize {
+        self.link.cores
     }
 
-    fn set_registers(&mut self, _: usize, all: &[u8]) -> Result<(), String> {
-        self.ask_inside(b'P', 0, all).map(drop)
+    fn is_ready(&mut self) -> bool {
+        self.link.name != "esp-emu" || self.ask_inside(b'h', 0, &[]).is_ok_and(|ready| ready == [1])
+    }
+
+    fn register(&mut self, core: usize, number: usize) -> Result<Vec<u8>, String> {
+        let value = self.ask_inside(b'p', core as u64 | (number as u64) << 32, &[])?;
+        if value.is_empty() { Err("there is no such register".into()) } else { Ok(value) }
+    }
+
+    fn set_register(&mut self, core: usize, number: usize, value: &[u8]) -> Result<(), String> {
+        // How long it is goes along, for an order is made of whole words.
+        let about = core as u64 | (value.len() as u64) << 16 | (number as u64) << 32;
+        self.ask_inside(b'q', about, value).map(drop)
+    }
+
+    fn registers(&mut self, core: usize) -> Result<Vec<u8>, String> {
+        let all = self.ask_inside(b'G', core as u64, &[])?;
+        let wanted: usize = self.link.arch.registers().iter().sum();
+        if all.len() == wanted || wanted == 0 && !all.is_empty() { Ok(all) } else { Err("these are not all registers".into()) }
+    }
+
+    fn set_registers(&mut self, core: usize, all: &[u8]) -> Result<(), String> {
+        self.ask_inside(b'P', core as u64, all).map(drop)
     }
 
     fn read(&mut self, at: u32, length: usize) -> Result<Vec<u8>, String> {
@@ -744,12 +764,16 @@ impl Inspect for Remote {
         }
         // As many as an order holds.
         let at: Vec<u8> = stops.at.iter().take(500).flat_map(|at| at.to_le_bytes()).collect();
-        let number = (at.len() / 4) as u64 | u64::from(stops.step.is_some()) << 32;
+        let mut number = (at.len() / 4) as u64 | u64::from(stops.step.is_some()) << 32;
+        if self.link.cores > 1 {
+            number |= (stops.step.unwrap_or(0) as u64) << 40 | u64::from(stops.alone) << 48;
+        }
         self.ask_inside(b'b', number, &at).map(drop)
     }
 
     fn hit(&self) -> Option<usize> {
-        (self.told.state == HIT).then_some(0)
+        let core = if self.link.cores > 1 { self.told.pc as usize } else { 0 };
+        (self.told.state == HIT).then_some(core)
     }
 }
 

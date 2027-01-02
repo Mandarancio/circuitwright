@@ -14,6 +14,9 @@ use crate::engine::{Condition, SECOND};
 const PACKET: usize = 0x1000;
 /// How long the program is stepped through in one go to watch a variable.
 const PURSUIT: Duration = Duration::from_millis(10);
+/// As far as the board goes on, at most, before a chip can be looked into: a
+/// transfer on I2C may be long.
+const TO_READY: u64 = SECOND / 5;
 /// The signals of a breakpoint or a step, of Ctrl+C, and of a fault.
 const TRAP: u8 = 5;
 const INTERRUPT: u8 = 2;
@@ -90,6 +93,7 @@ impl Server {
             // One at a time: the newest, for the one before may have crashed.
             let ready = stream.set_nonblocking(false).and_then(|()| stream.set_nodelay(true));
             if ready.is_ok() {
+                get_ready(cosim, &self.chip);
                 self.talk = Some(Talk {
                     stream,
                     input: Vec::new(),
@@ -151,6 +155,17 @@ impl Server {
     }
 }
 
+/// Lets the board go on until the chip can be looked into.
+fn get_ready(cosim: &mut Cosim, chip: &str) {
+    let end = cosim.now() + TO_READY;
+    while cosim.now() < end && cosim.inspect(chip).is_some_and(|inside| !inside.is_ready()) {
+        // What is wrong shows when it runs next.
+        if cosim.run(cosim.now() + SECOND / 100_000).is_err() {
+            return;
+        }
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -174,7 +189,18 @@ fn core_of(thread: &str) -> Option<usize> {
 
 /// What GDB is told of a processor's registers.
 fn description(arch: Arch) -> Option<String> {
-    let Arch::CortexM { floats } = arch else { return None };
+    let floats = match arch {
+        Arch::CortexM { floats } => floats,
+        Arch::RiscV => {
+            let mut text = String::from(
+                "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\"><target version=\"1.0\"><architecture>riscv:rv32</architecture>\
+                 <feature name=\"org.gnu.gdb.riscv.cpu\">",
+            );
+            (0..32).for_each(|n| text += &format!("<reg name=\"x{n}\" bitsize=\"32\" type=\"int\"/>"));
+            return Some(text + "<reg name=\"pc\" bitsize=\"32\" type=\"code_ptr\"/></feature></target>");
+        }
+        _ => return None,
+    };
     let register = |name: &str, bits: u32, kind: &str| format!("<reg name=\"{name}\" bitsize=\"{bits}\" type=\"{kind}\"/>");
     let mut text = String::from(
         "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\"><target version=\"1.0\"><architecture>arm</architecture>\
@@ -249,7 +275,10 @@ impl Talk {
             }
             while let Some(packet) = self.packet() {
                 match packet {
-                    None if self.runs => self.stopped(INTERRUPT, ""),
+                    None if self.runs => {
+                        get_ready(cosim, chip);
+                        self.stopped(INTERRUPT, "");
+                    }
                     None => {}
                     Some(packet) => {
                         if matches!(packet.as_str(), "D" | "k") || packet.starts_with("D;") || packet.starts_with("vKill") {
@@ -333,6 +362,12 @@ impl Talk {
             "p" | "P" => {
                 let (number, value) = rest.split_once('=').map_or((rest, None), |(number, value)| (number, Some(value)));
                 let (lengths, Ok(number)) = (arch.registers(), usize::from_str_radix(number, 16)) else { return wrong() };
+                if lengths.is_empty() {
+                    return match value {
+                        None => Some(inside.register(core, number).map_or(WRONG.into(), |value| hex(&value))),
+                        Some(value) => well(bytes(value).ok_or_else(String::new).and_then(|value| inside.set_register(core, number, &value))),
+                    };
+                }
                 let (Some(length), Ok(mut all)) = (lengths.get(number), inside.registers(core)) else { return wrong() };
                 let from: usize = lengths[..number].iter().sum();
                 match value {

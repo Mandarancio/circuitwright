@@ -183,7 +183,7 @@ fn passes(chip: &str) {
     let mut long: Vec<f64> = bits.windows(2).filter(|pair| pair[0].0 > 0.47).map(|pair| pair[1].0 - pair[0].0).collect();
     long.sort_by(f64::total_cmp);
     // The pin may be low for a moment before it is the port's.
-    let least = long.iter().nth(usize::from(long[0] < 15e-6)).unwrap();
+    let least = long[usize::from(long[0] < 15e-6)];
     assert!((least - 1.0 / 57600.0).abs() < 1e-7, "{long:?}");
     if !["esp32", "s2"].contains(&chip) {
         assert_eq!(ask(&mut cosim, "j"), "by usb\r\n");
