@@ -126,6 +126,11 @@ pub trait Engine {
 
     fn condition(&self) -> Condition;
 
+    /// What the program uses that its emulator does not have, told once.
+    fn missing(&mut self) -> Option<String> {
+        None
+    }
+
     /// For a debugger to look into the chip, where that can be done.
     fn inspect(&mut self) -> Option<&mut dyn crate::debug::Inspect> {
         None

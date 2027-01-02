@@ -165,15 +165,19 @@ What the trial showed, to be kept in mind:
 - What is asked at its port for GDB just after `c` is answered one grant late, and a stop in the midst of a grant says nothing on the bus. The next stop
   there still counts from the end of that grant.
 - It tells the registers of every Xtensa in the order of the S3; the GDB of the ESP32 and that of the S2 each have another.
+- As the device on SPI it is handed a whole transfer and answers it at once. What it will send is read from its memory when the first bit is due: by the list of its DMA, or
+  from its buffer. After a use with DMA the emulator does not go back to the buffer.
+- It gives up when a read has no answer for 5 s. Never wait for it to stand still after writing to it, unless all was written at once: the program may have begun a transfer.
 - `EnDrive` low and high is the reset; the emulator's time then starts at 0 again.
 
 - [x] The engine: clock, pins, pulls and the serial port, for the ESP32-C3
 - [x] I2C, SPI and ADC on the nets
 - [x] The second serial port, and the console at the USB port of the chip
-- [ ] Being a device on I2C and SPI
+- [x] Being a device on SPI, but for the ESP32 and S2, which the emulator does not have as such
+- [ ] Later: being a device on I2C, when the emulator has it. Until then the user is told
 - [x] The fixed program, built with Arduino
 - [x] The ESP32, S2, S3, C5, C6 and H2, each passing the same program
-- [ ] The selects of SPI beside the first, which ESP-IDF gives to the second device on a bus
+- [x] The selects of SPI beside the first, which ESP-IDF gives to the second device on a bus
 - [x] The tools with their guide, a sketch to start from, and building it with Arduino
 - [ ] Building a project of ESP-IDF, and its merged image, without a command in the settings
 - [x] GDB for the user

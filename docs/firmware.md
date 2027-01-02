@@ -253,7 +253,10 @@ options: `--fqbn esp32:esp32:esp32c3`. Arduino itself makes the image with **Ske
   the port that the program spoke on last. The S2, and an S3 that is a USB device by its program (TinyUSB), have no console over USB here.
 - It hears a change at a pin up to 10 µs late.
 - When the program changes the speed or the mode of SPI less than 10 µs before a transfer, that one still goes as before.
-- Of the selects that an SPI controller gives by itself, only its first one works. A select that the program gives by a pin always does.
+- Of the selects that an SPI controller gives by itself, the first three work: on the ESP32, which has fewer pads to spare, four of both controllers together,
+  on the S2 and S3 five. A select that the program gives by a pin always works.
+- As the device on SPI, another chip asks it: the S3, C3, C5, C6 and H2 with the driver `spi_slave` of ESP-IDF. The ESP32 and the S2 cannot be that here, and none can be the
+  device on I2C, for the emulator lacks it. The Live view and the tests say so when a program tries.
 - Wi-Fi and Bluetooth lead nowhere: a program on the circuit does not get at your network.
 - The third serial port of the ESP32 and the S3, and the DACs are still to come. So are the C2, C61 and P4.
 

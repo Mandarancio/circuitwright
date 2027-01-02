@@ -141,6 +141,8 @@ pub(crate) struct Remote {
     /// the clock waits, whether it was called, and what it sends next.
     i2c_devices: [I2cDevice; PARTS],
     spi_devices: [SpiDevice; PARTS],
+    /// Whether what it sends was looked up since it was selected.
+    looked: [bool; PARTS],
     hearing: [Option<(u8, u16)>; PARTS],
     called: [bool; PARTS],
     outgoing: [VecDeque<u16>; PARTS],
@@ -168,6 +170,8 @@ pub(crate) struct Remote {
     /// Whether the program spoke last over USB, where an answer then goes.
     by_usb: bool,
     trouble: String,
+    /// What of that has been passed on.
+    passed_on: String,
 }
 
 /// Something on a bus: as in `rp.rs`.
@@ -198,6 +202,7 @@ impl Remote {
             spi: Default::default(),
             i2c_devices: Default::default(),
             spi_devices: Default::default(),
+            looked: [false; PARTS],
             hearing: [None; PARTS],
             called: [false; PARTS],
             outgoing: Default::default(),
@@ -217,6 +222,7 @@ impl Remote {
             typed_at: 0,
             by_usb: false,
             trouble: String::new(),
+            passed_on: String::new(),
         };
         new.ask(b's', 0)?;
         new.shown = new.told;
@@ -484,11 +490,16 @@ impl Remote {
     fn select(&mut self) {
         let (before, now) = (self.shown.pins, self.told.pins);
         let fell = before.driven & before.high & now.driven & !now.high;
+        // Where it is the device itself, another selects.
+        let spi = self.told.spi;
+        let mut leads = self.talks[PARTS..].iter_mut().zip(spi).filter(|(_, bus)| !bus.is_device()).map(|(talk, _)| talk);
         if now.high & self.selects != 0 {
-            self.talks[PARTS..].iter_mut().for_each(Talk::end);
+            leads.for_each(Talk::end);
             self.selects = 0;
+        } else if fell != 0 && leads.any(|talk| talk.goes_on()) {
+            return;
         }
-        if fell != 0 && !self.talks[PARTS..].iter().any(Talk::goes_on) {
+        if fell != 0 {
             self.selects = fell;
         }
     }
@@ -631,8 +642,17 @@ impl Remote {
             // Its program may say so itself, or a pin that is not in the air.
             let selected = bus.flags & 32 != 0 || (self.inputs.0 & select != 0 && self.level() & select == 0);
             let [input, clock] = [0, 2].map(|line| self.level() & bus.pin(line) != 0);
-            let next = self.outgoing[n].front().copied().unwrap_or(0);
             let was_selected = self.spi_devices[n].is_selected();
+            self.looked[n] &= selected;
+            // When the first bit is due: with the clock, or before it.
+            let is_due = selected && (!frame.second_edge || clock != frame.rests_high);
+            if is_due && !self.looked[n] && self.link.name == "esp-emu" {
+                // We are not told what the program has ready, but can look.
+                self.looked[n] = true;
+                let ready = self.ask_inside(b'e', n as u64, &[]).unwrap_or_default();
+                self.outgoing[n] = ready.into_iter().map(u16::from).collect();
+            }
+            let next = self.outgoing[n].front().copied().unwrap_or(0);
             match self.spi_devices[n].level(selected, clock, input, frame, bus.ordered(next.into())) {
                 Served::Nothing => {}
                 Served::Begins => {
@@ -886,6 +906,11 @@ impl Engine for Remote {
 
     fn inspect(&mut self) -> Option<&mut dyn Inspect> {
         Some(self)
+    }
+
+    fn missing(&mut self) -> Option<String> {
+        let is_new = self.link.name == "esp-emu" && self.trouble != self.passed_on;
+        is_new.then(|| self.passed_on.clone_from(&self.trouble)).map(|()| self.trouble.clone()).filter(|what| !what.is_empty())
     }
 
     fn condition(&self) -> Condition {

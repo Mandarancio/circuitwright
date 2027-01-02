@@ -1,7 +1,7 @@
 //! Programs of ESP32s, by esp-emu. Without that these tests have nothing to run.
 
 use cw_cosim::esp::{Board, Chip};
-use cw_cosim::{Circuit, Cosim, Image, Micro, Model, Program, Runs, SECOND, Site};
+use cw_cosim::{Circuit, Cosim, Image, Micro, Model, Program, Runs, SECOND, Site, TroubleKind};
 
 const MS: u64 = SECOND / 1000;
 /// By then each is through with its boot.
@@ -70,6 +70,15 @@ SW2 = button
 en -- SW2 -- GND
 ";
 
+/// The chip with the program.
+fn made(program: &str) -> (Chip, Board) {
+    let image = Image::read(format!("{}/tests/firmware/esp/{program}.bin", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap();
+    assert_eq!(image.family, cw_cosim::Family::Esp);
+    let chip = Chip::of(image.device.as_deref().unwrap()).unwrap();
+    let board = Board::new(chip, &image, &std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("esp")).unwrap();
+    (chip, board)
+}
+
 fn board(program: &str) -> Option<Cosim> {
     if cw_core::tools::place(cw_core::tools::ESP_EMU).is_none() {
         eprintln!("no esp-emu: not tested");
@@ -91,10 +100,7 @@ fn board(program: &str) -> Option<Cosim> {
     let (document, errors, _) = cw_lang::parse(&code);
     assert!(errors.is_empty(), "{errors:?}");
     let lowered = cw_doc::lower(&document).unwrap();
-    let image = Image::read(format!("{}/tests/firmware/esp/{program}.bin", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap();
-    assert_eq!(image.family, cw_cosim::Family::Esp);
-    let chip = Chip::of(image.device.as_deref().unwrap()).unwrap();
-    let board = Board::new(chip, &image, &std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("esp")).unwrap();
+    let (chip, board) = made(program);
     let mut sites = vec![Site { chip: Some(Micro::Esp(chip)), ..Site::from("U1") }];
     let mut programs = vec![Program { reference: "U1".into(), runs: Runs::Esp(Box::new(board)) }];
     for (reference, model) in [("U2", THERMOMETER), ("U3", REGISTERS)] {
@@ -169,7 +175,9 @@ fn passes(chip: &str) {
 
     assert_eq!(ask(&mut cosim, "i"), "i2c 0 2 100, nobody 2\n");
     assert_eq!(ask(&mut cosim, "s"), "spi 12 42\n");
+    assert_eq!(ask(&mut cosim, "l"), "turned 48\n");
     assert_eq!(ask(&mut cosim, "h"), "selects 12\n");
+    assert_eq!(ask(&mut cosim, "m"), "two 0 ff 12\n");
     let said = ask(&mut cosim, "a");
     let volts: i32 = said.trim().strip_prefix("mv ").unwrap().parse().unwrap();
     assert!((volts - 1100).abs() <= 10, "{said}");
@@ -192,6 +200,80 @@ fn passes(chip: &str) {
     }
     eprintln!("{chip}: {} ms in {:.2} s", cosim.now() / MS, begun.elapsed().as_secs_f64());
     assert_eq!(cosim.troubles(), []);
+    // As a device on I2C it has nobody who plays it, and that is told once.
+    assert_eq!(ask(&mut cosim, "w"), "answers 1\n");
+    ask(&mut cosim, "k");
+    let troubles = cosim.troubles();
+    assert!(matches!(&troubles[..], [one] if one.kind == TroubleKind::Missing && one.text.starts_with("U1 is a device on I2C here")), "{chip}: {troubles:?}");
+}
+
+/// A Pico asks the chip, which is the device on SPI.
+#[test]
+fn each_chip_is_a_device() {
+    if cw_core::tools::place(cw_core::tools::ESP_EMU).is_none() {
+        return;
+    }
+    let wanted = std::env::var("CW_ESP").ok();
+    std::thread::scope(|scope| {
+        for (chip, pins) in CHIPS.iter().filter(|chip| wanted.as_ref().is_none_or(|wanted| wanted.split(',').any(|one| one == chip.0))) {
+            std::thread::Builder::new().name((*chip).into()).spawn_scoped(scope, || serves(chip, pins)).unwrap();
+        }
+    });
+}
+
+fn serves(name: &str, pins: &[u8]) {
+    let pin = |wanted: &str| format!("IO{}", pins[NAMES.iter().position(|name| *name == wanted).unwrap()]);
+    let [out, back, beat, select] = ["OUT", "BACK", "BEAT", "SELECT"].map(pin);
+    let code = format!(
+        "part pico {{\n left 1 GPIO16, 2 GPIO17, 3 GPIO18, 4 GPIO19, 5 RUN\n right 8 IOVDD\n bottom 9 GND\n}}\n\
+         part mcu {{\n left 1 {out}, 2 {back}, 3 {beat}, 4 {select}\n right 7 VDD, 8 GND\n}}\n\
+         V3 = 3.3V\nU1 = pico\nU2 = mcu\nV3 -- U1.IOVDD\nV3 -- U2.VDD\nU1.GND -- GND\nU2.GND -- GND\nR1 = 10k\nV3 -- R1 -- run -- U1.RUN\n\
+         SW1 = button\nrun -- SW1 -- GND\nU1.GPIO19 -- mosi -- U2.{out}\nU1.GPIO16 -- miso -- U2.{back}\nU1.GPIO18 -- sck -- U2.{beat}\n\
+         U1.GPIO17 -- cs -- U2.{select}\nR2 = 10k\nV3 -- R2 -- cs\nR3 = 10k\nV3 -- R3 -- miso\n"
+    );
+    let (document, errors, _) = cw_lang::parse(&code);
+    assert!(errors.is_empty(), "{errors:?}");
+    let lowered = cw_doc::lower(&document).unwrap();
+    let (chip, board) = made(name);
+    let sites = [Site::from("U1"), Site { chip: Some(Micro::Esp(chip)), ..Site::from("U2") }];
+    let pico = Image::read(format!("{}/tests/firmware/rp2040/ask.elf", env!("CARGO_MANIFEST_DIR")).as_ref()).unwrap();
+    let programs = [Program { reference: "U1".into(), runs: Runs::Firmware(pico) }, Program { reference: "U2".into(), runs: Runs::Esp(Box::new(board)) }];
+    let mut cosim = Cosim::new(Circuit::new(&lowered.netlist, &lowered.library, &sites).unwrap(), &programs, None, true).unwrap();
+    let of = |cosim: &mut Cosim, who: &str| -> String {
+        let said = cosim.said();
+        said.iter().filter(|said| said.reference == who).map(|said| String::from_utf8_lossy(&said.bytes).replace('\r', "")).collect()
+    };
+    cosim.contact("SW1", true);
+    cosim.run(BOOT).unwrap();
+    if ["esp32", "s2"].contains(&name) {
+        cosim.send("U2", b"d");
+        cosim.run(cosim.now() + 5 * MS).unwrap();
+        let troubles = cosim.troubles();
+        assert!(troubles.iter().any(|one| one.kind == TroubleKind::Missing && one.text.starts_with("U2 is a device on SPI here")), "{name}: {troubles:?}");
+        return;
+    }
+    // By the buffer of the controller, and by lists in the memory. The emulator
+    // does not go back to the buffer.
+    for letter in ["e", "d"] {
+        cosim.said();
+        cosim.send("U2", letter.as_bytes());
+        cosim.run(cosim.now() + 5 * MS).unwrap();
+        assert_eq!(of(&mut cosim, "U2"), "device 0\n", "{name}");
+        cosim.contact("SW1", false);
+        cosim.run(cosim.now() + 30 * MS).unwrap();
+        let (said, passed) = (cosim.said(), cosim.passed());
+        let of = |who: &str| -> String {
+            said.iter().filter(|said| said.reference == who).map(|said| String::from_utf8_lossy(&said.bytes).replace('\r', "")).collect()
+        };
+        assert!(of("U1").ends_with("swapped a5 11 80 01\nslowly a6 11 80 01\n"), "{name} {letter}: {} {passed:?}", of("U1"));
+        assert_eq!(of("U2"), "got 0 32: 10 7f 00 fe\n".repeat(2), "{name} {letter}: {passed:?}");
+        for line in ["10 7f 00 fe -> a5 11 80 01\n", "10 7f 00 fe -> a6 11 80 01\n"] {
+            assert!(passed.len() == 2 && passed.iter().all(|(_, text)| text.contains(line)), "{name}: {passed:?}");
+        }
+        cosim.contact("SW1", true);
+        cosim.run(cosim.now() + MS).unwrap();
+    }
+    assert_eq!(cosim.troubles(), [], "{name}");
 }
 
 #[test]

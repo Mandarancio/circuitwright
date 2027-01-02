@@ -82,6 +82,8 @@ pub enum TroubleKind {
     Stopped,
     /// The script of a model has gone wrong.
     Model,
+    /// The emulator lacks something that the program uses.
+    Missing,
 }
 
 /// Something wrong between the program and the board.
@@ -353,6 +355,12 @@ impl Cosim {
                 }
                 _ => self.said.push(Said { at, reference, port, bytes }),
             }
+        }
+        let running = &mut self.chips[chip];
+        if let Some(what) = running.engine.missing() {
+            let reference = self.circuit.chips[chip].reference.clone();
+            let text = format!("{reference} {what}");
+            self.troubles.push(Trouble { at, kind: TroubleKind::Missing, reference, net: None, text });
         }
         let running = &mut self.chips[chip];
         if running.watched && let Some(core) = running.engine.inspect().and_then(|inside| inside.hit()) {

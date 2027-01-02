@@ -3,6 +3,8 @@
 #include <HWCDC.h>
 #include <SPI.h>
 #include <Wire.h>
+#include <driver/spi_master.h>
+#include <driver/spi_slave.h>
 
 // Each has its own pins, some above 31.
 #if CONFIG_IDF_TARGET_ESP32
@@ -78,6 +80,73 @@ static uint8_t registers(uint8_t address, uint8_t value) {
     return back;
 }
 
+static spi_bus_config_t the_bus() {
+    spi_bus_config_t bus = {};
+    bus.mosi_io_num = OUT;
+    bus.miso_io_num = BACK;
+    bus.sclk_io_num = BEAT;
+    bus.quadwp_io_num = bus.quadhd_io_num = -1;
+    return bus;
+}
+
+// Two devices on one bus, each with a select that the controller gives by
+// itself, as programs of ESP-IDF have them. At the first one nobody is.
+static void two_devices() {
+    SPI.end();
+    spi_bus_config_t bus = the_bus();
+    int wrong = spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
+    spi_device_interface_config_t device = {};
+    device.clock_speed_hz = 1000000;
+    device.queue_size = 1;
+    spi_device_handle_t devices[2];
+    uint8_t back[2] = {};
+    int selects[2] = {LED, SELECT};
+    for (int n = 0; n < 2; n++) {
+        device.spics_io_num = selects[n];
+        wrong |= spi_bus_add_device(SPI2_HOST, &device, &devices[n]);
+    }
+    for (int n = 0; n < 2; n++) {
+        spi_transaction_t swap = {};
+        swap.flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA;
+        swap.length = 16;
+        swap.tx_data[0] = 0xA0;
+        wrong |= spi_device_polling_transmit(devices[n], &swap);
+        back[n] = swap.rx_data[1];
+    }
+    for (int n = 0; n < 2; n++) spi_bus_remove_device(devices[n]);
+    spi_bus_free(SPI2_HOST);
+    Serial.printf("two %d %02x %02x\n", wrong, back[0], back[1]);
+}
+
+// The device on SPI, in mode 3, for two transfers.
+static void device(spi_dma_chan_t lists) {
+    WORD_ALIGNED_ATTR DMA_ATTR static uint8_t out[2][4], in[2][4];
+    SPI.end();
+    spi_bus_config_t bus = the_bus();
+    spi_slave_interface_config_t device = {};
+    device.spics_io_num = SELECT;
+    device.queue_size = 2;
+    device.mode = 3;
+    int wrong = spi_slave_initialize(SPI2_HOST, &bus, &device, lists);
+    spi_slave_transaction_t swaps[2] = {};
+    for (int n = 0; n < 2; n++) {
+        const uint8_t bytes[4] = {(uint8_t)(0xa5 + n), 0x11, 0x80, 0x01};
+        memcpy(out[n], bytes, 4);
+        memset(in[n], 0, 4);
+        swaps[n].length = 32;
+        swaps[n].tx_buffer = out[n];
+        swaps[n].rx_buffer = in[n];
+        wrong |= spi_slave_queue_trans(SPI2_HOST, &swaps[n], 0);
+    }
+    Serial.printf("device %d\n", wrong);
+    for (int n = 0; n < 2; n++) {
+        spi_slave_transaction_t *done;
+        wrong = spi_slave_get_trans_result(SPI2_HOST, &done, pdMS_TO_TICKS(100));
+        Serial.printf("got %d %d: %02x %02x %02x %02x\n", wrong, (int)swaps[n].trans_len, in[n][0], in[n][1], in[n][2], in[n][3]);
+    }
+    spi_slave_free(SPI2_HOST);
+}
+
 void loop() {
     while (!Serial.available()) {
         digitalWrite(LED, HIGH);
@@ -105,6 +174,21 @@ void loop() {
         Serial.printf("selects %02x\n", bytes[1]);
         break;
     }
+    case 'l': {
+        // The last bit first: the same bytes, turned round.
+        SPI.beginTransaction(SPISettings(1000000, LSBFIRST, SPI_MODE0));
+        digitalWrite(SELECT, LOW);
+        SPI.transfer(0x05);
+        uint8_t back = SPI.transfer(0);
+        digitalWrite(SELECT, HIGH);
+        SPI.endTransaction();
+        Serial.printf("turned %02x\n", back);
+        break;
+    }
+    case 'm': two_devices(); break;
+    case 'w': Wire.end(); Serial.printf("answers %d\n", Wire.begin((uint8_t)0x42, DATA, CLOCK, 100000)); break;
+    case 'd': device(SPI_DMA_CH_AUTO); break;
+    case 'e': device(SPI_DMA_DISABLED); break;
     case 'a': Serial.printf("mv %d\n", (int)analogReadMilliVolts(SENSE)); break;
     case 'k': Serial.printf("key %d pressed %d\n", digitalRead(KEY), presses); break;
     case 'u': {
