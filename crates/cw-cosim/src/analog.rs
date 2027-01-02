@@ -111,8 +111,16 @@ impl Analog {
             nets.push((net, 0.0));
             nodes.push(node.clone());
         }
+        if let Some(word) = cw_sim::ngspice::refused(&deck.text) {
+            return Err(format!("a model has `{word}`, which could run a program on this computer: that is not simulated"));
+        }
         let program = std::env::current_exe().map_err(|error| format!("this program is not found: {error}"))?;
+        // ngspice runs what is in a file `.spiceinit` of the folder that it is in:
+        // that must not be the project, where we may have been started. In this
+        // one it looks anyway, or it is that of our program.
+        let folder = std::env::home_dir().filter(|home| home.is_absolute() && home.is_dir()).or_else(|| Some(program.parent()?.to_path_buf()));
         let mut command = Command::new(program);
+        command.current_dir(folder.ok_or("there is no folder to run ngspice in")?);
         match ARGUMENTS.get() {
             Some(arguments) => command.args(arguments),
             None => command.arg(WORKER),

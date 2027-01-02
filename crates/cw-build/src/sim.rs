@@ -154,6 +154,9 @@ fn param_values(param: &AnalysisParam) -> Vec<String> {
         .collect()
 }
 
+/// No run of ngspice takes longer, so that one which hangs comes to an end.
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 /// Runs `specs` on `schematic` with ngspice. Returns the deck, what
 /// ngspice said, and the curves of each analysis.
 fn simulate(
@@ -166,7 +169,7 @@ fn simulate(
     // A directory of its own: neither another window's run nor the files of
     // the last one may be taken for this one's.
     let workdir = std::env::temp_dir().join(format!("circuitwright-sim-{}", uuid::Uuid::new_v4()));
-    let mut result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30, !models.is_empty());
+    let mut result = ngspice::run(&emitted.text, &workdir, ngspice_exe, LONGEST, !models.is_empty());
     let mut curves = Vec::new();
     for (index, spec) in specs.iter().enumerate() {
         let path = workdir.join(spice::raw_name(index));
@@ -206,7 +209,7 @@ pub(crate) fn first_curves(
     ngspice_exe: &str,
 ) -> (ngspice::SimResult, Result<Vec<Series>, String>) {
     let workdir = std::env::temp_dir().join(format!("circuitwright-sim-{}", uuid::Uuid::new_v4()));
-    let result = ngspice::run(&emitted.text, &workdir, ngspice_exe, 30, !models.is_empty());
+    let result = ngspice::run(&emitted.text, &workdir, ngspice_exe, LONGEST, !models.is_empty());
     let path = workdir.join(spice::raw_name(0));
     let curves = if path.exists() { raw::parse(&path) } else { Err("no curves".into()) };
     let _ = std::fs::remove_dir_all(&workdir);

@@ -72,7 +72,12 @@ enum Way {
 /// What a design may not have: it runs as a program on this computer, and
 /// opening someone's project is not to run their commands or write files.
 fn refused(text: &str) -> Option<&'static str> {
-    if text.contains("\"DPI") {
+    // A text or a word may go on in the next line.
+    let text = &text.replace("\\\r\n", "").replace("\\\n", "");
+    // `import "DPI-C"` calls any function of this computer, `system` too. What
+    // the text in it says is not looked at: packages have none there.
+    let takes = |word: &str| text.split(word).skip(1).any(|rest| rest.trim_start().starts_with('"'));
+    if text.contains("\"DPI") || takes("import") || takes("export") {
         return Some("DPI");
     }
     if text.contains("`systemc") {
@@ -95,9 +100,30 @@ fn refused(text: &str) -> Option<&'static str> {
 /// The same for VHDL, whose words are in any case. GHDL works out what the
 /// design does at its start, which could write files.
 fn refused_vhdl(text: &str) -> Option<&'static str> {
-    const WORDS: [&str; 4] = ["write_mode", "append_mode", "foreign", "vhpidirect"];
+    // `file_open_kind'val(1)` is a `write_mode` too.
+    const WORDS: [&str; 5] = ["write_mode", "append_mode", "file_open_kind", "foreign", "vhpidirect"];
     let text = text.to_ascii_lowercase();
     WORDS.into_iter().find(|word| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|other| other == *word))
+}
+
+/// The same once more, in the C++ that Verilator has made, before it becomes a
+/// program: that has one way to write each of these, whatever the design does to
+/// hide it.
+fn refused_made(made: &Path) -> std::io::Result<bool> {
+    const WAYS: [&str; 6] = ["VL_SYSTEM", "VL_FOPEN", "VL_WRITEMEM", "VL_STACKTRACE", "svdpi", "extern \"C\""];
+    for entry in std::fs::read_dir(made)? {
+        let file = entry?.path();
+        if file.file_name().is_some_and(|name| name.to_string_lossy().contains("__Dpi")) {
+            return Ok(true);
+        }
+        if file.extension().is_some_and(|kind| kind == "cpp" || kind == "h") {
+            let text = String::from_utf8_lossy(&std::fs::read(&file)?).into_owned();
+            if WAYS.iter().any(|way| text.contains(way)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn is_vhdl(file: &Path) -> bool {
@@ -310,6 +336,9 @@ impl Design {
             done => done?,
         };
         let made_in = scratch.0.join("made");
+        if refused_made(&made_in).map_err(made)? {
+            return Err("the design calls what could change this computer: that does not run here".into());
+        }
         let header = std::fs::read_to_string(made_in.join("Vdesign.h")).map_err(made)?;
         let harness = harness(&ports, &ports_of(&header))?;
 
@@ -489,6 +518,10 @@ mod tests {
         assert_eq!(refused_vhdl("file f : text open read_mode is \"rom.txt\"; -- foreigner"), None);
         assert_eq!(refused_vhdl("file_open(f, \"x\", WRITE_MODE);"), Some("write_mode"));
         assert_eq!(refused("import \"DPI-C\" function int f();"), Some("DPI"));
+        assert_eq!(refused("import \"D\\\nPI-C\" function int f();"), Some("DPI"));
+        assert_eq!(refused("import\n \"\\x44PI-C\" function int f();"), Some("DPI"));
+        assert_eq!(refused("$sys\\\r\ntem(\"true\");"), Some("$system"));
+        assert_eq!(refused("import types::*; initial $display(\"import\");"), None);
     }
 
     #[test]

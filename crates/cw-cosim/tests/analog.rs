@@ -140,7 +140,7 @@ fn from_plain(lowered: &cw_doc::Lowered, cosim: &Cosim, name: &str, step: f64) -
     let stimulus = Stimulus { pins, ..Stimulus::default() };
     let plain = cw_sim::spice::emit_over_time(&lowered.netlist, "", &stimulus, cw_cosim::seconds(cosim.now()), step);
     let folder = std::env::temp_dir().join(format!("cw-analog-{name}-{}", std::process::id()));
-    let result = cw_sim::ngspice::run(&plain.text, &folder, "ngspice", 60, false);
+    let result = cw_sim::ngspice::run(&plain.text, &folder, "ngspice", std::time::Duration::from_secs(60), false);
     assert!(result.ok, "{:?}", result.error);
     let series = cw_sim::raw::parse(&folder.join(cw_sim::spice::raw_name(0))).unwrap();
     let node = &plain.nodes["filtered"];

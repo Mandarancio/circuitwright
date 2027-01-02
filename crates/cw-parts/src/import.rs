@@ -106,7 +106,8 @@ fn add(name: &str, folder: &str, bytes: Vec<u8>, files: &mut Vec<File>) -> Resul
         for index in 0..archive.len() {
             let file = archive.by_index(index).map_err(bad)?;
             // Only the last of its path counts, so none leads elsewhere.
-            let (inner, folder) = of_path(Path::new(&file.name().replace('\\', "/")));
+            let Ok(path) = file.name().map(|name| name.replace('\\', "/")) else { continue };
+            let (inner, folder) = of_path(Path::new(&path));
             if !file.is_file() || !wanted(&inner) || inner.starts_with('.') {
                 continue;
             }
@@ -140,7 +141,7 @@ pub fn holds_parts(path: &Path) -> bool {
     let Some(archive) = std::fs::File::open(path).ok().and_then(|file| zip::ZipArchive::new(file).ok()) else {
         return false;
     };
-    archive.file_names().any(part)
+    archive.file_names().flatten().any(|name| part(&name))
 }
 
 /// The name of an archive or a file without what a site or a browser put
