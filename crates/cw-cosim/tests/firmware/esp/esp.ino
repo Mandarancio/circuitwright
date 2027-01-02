@@ -39,6 +39,10 @@ enum { TALK = 2, HEAR = KEY };
 
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
 static HWCDC usb;
+#elif CONFIG_IDF_TARGET_ESP32S2
+#include <USB.h>
+#include <USBCDC.h>
+static USBCDC usb;
 #endif
 
 static volatile int presses = 0;
@@ -186,6 +190,7 @@ void loop() {
         break;
     }
     case 'm': two_devices(); break;
+    case 'c': abort();
     case 'w': Wire.end(); Serial.printf("answers %d\n", Wire.begin((uint8_t)0x42, DATA, CLOCK, 100000)); break;
     case 'd': device(SPI_DMA_CH_AUTO); break;
     case 'e': device(SPI_DMA_DISABLED); break;
@@ -203,10 +208,16 @@ void loop() {
         Serial.printf("second %s\n", back);
         break;
     }
-#if SOC_USB_SERIAL_JTAG_SUPPORTED
+#if SOC_USB_SERIAL_JTAG_SUPPORTED || CONFIG_IDF_TARGET_ESP32S2
     case 'j': {
         // The console at the USB port of the chip itself.
         usb.begin();
+#if CONFIG_IDF_TARGET_ESP32S2
+        // By TinyUSB, for which a computer has to open it.
+        USB.begin();
+        unsigned long patience = millis() + 2000;
+        while (!usb && millis() < patience) delay(1);
+#endif
         usb.println("by usb");
         unsigned long end = millis() + 20;
         while (!usb.available() && millis() < end) delay(1);

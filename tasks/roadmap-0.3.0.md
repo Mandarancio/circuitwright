@@ -161,6 +161,8 @@ What the trial showed, to be kept in mind:
 - It has no third serial port, and on the ESP32 it keeps what the ROM says to itself.
 - It gives one serial port to each connection, so there are two. Both hold the clock, and both register while it stands at one place: what each grants
   counts from there, and only who has granted least is told of a stop.
+- Its bus and its port for GDB are two connections: on a busy computer it may see what we grant before what we ask. Then a transfer may begin with our question
+  unanswered, and each waits for the other. So what it owes is kept in order (`owed`), and waited for only a moment.
 - With `--console usb-jtag` its own input and output are the console at the USB port, written before it tells that it stands still.
 - What is asked at its port for GDB just after `c` is answered one grant late, and a stop in the midst of a grant says nothing on the bus. The next stop
   there still counts from the end of that grant.
@@ -177,9 +179,10 @@ What the trial showed, to be kept in mind:
 - [ ] Later: being a device on I2C, when the emulator has it. Until then the user is told
 - [x] The fixed program, built with Arduino
 - [x] The ESP32, S2, S3, C5, C6 and H2, each passing the same program
+- [x] The console over USB of the S2 and of an S3 with TinyUSB, and a crash of the program told, which fails the check `running`
 - [x] The selects of SPI beside the first, which ESP-IDF gives to the second device on a bus
 - [x] The tools with their guide, a sketch to start from, and building it with Arduino
-- [ ] Building a project of ESP-IDF, and its merged image, without a command in the settings
+- [x] Building a project of ESP-IDF, and its merged image, without a command in the settings
 - [x] GDB for the user
 
 ## R32: FPGAs of AMD Xilinx, Cologne Chip and Gowin

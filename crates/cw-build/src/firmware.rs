@@ -456,7 +456,7 @@ impl Player {
         self.played.passed.extend(self.cosim.passed().into_iter().map(|(chip, text)| (at, chip, text.into_bytes())));
         for trouble in self.cosim.troubles() {
             match trouble.kind {
-                TroubleKind::Stopped => self.played.stopped.push((seconds(trouble.at), trouble.reference, trouble.text)),
+                TroubleKind::Stopped | TroubleKind::Crashed => self.played.stopped.push((seconds(trouble.at), trouble.reference, trouble.text)),
                 _ => self.played.troubles.push(trouble.text),
             }
         }

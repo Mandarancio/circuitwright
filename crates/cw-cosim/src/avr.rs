@@ -338,7 +338,7 @@ pub(crate) fn run(board: &Board, volts: f64, full: f64) -> Result<Remote, String
     let flash = [&(board.flash.len() as u32).to_le_bytes()[..], &board.flash].concat();
     orders.write_all(&flash).map_err(refused)?;
     let analog = kind.analog.iter().map(|pin| bit_of(pin)).collect();
-    Remote::new(Link { name: "simavr", _process: process, orders: Box::new(orders), answers: Box::new(answers), fixed: Some(fixed), analog, arch: crate::debug::Arch::Avr, cores: 1 }).map_err(refused)
+    Remote::new(Link { name: "simavr", _process: process, orders: Box::new(orders), answers: Box::new(answers), fixed: Some(fixed), analog, arch: crate::debug::Arch::Avr, cores: 1, words: Default::default() }).map_err(refused)
 }
 
 #[cfg(test)]

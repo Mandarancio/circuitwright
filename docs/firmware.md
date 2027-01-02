@@ -243,20 +243,23 @@ firmware U1 "build/blink.ino.merged.bin"
 
 **Add firmware** writes a sketch for Arduino, with `pins.h` and a `sketch.yaml` that names the board, and **Build** makes the image of it. It does so with a sketch of
 your own too: one that is called as its folder, with the image in its folder `build`. When it has no `sketch.yaml`, say the board in **Settings > Build**, in the
-options: `--fqbn esp32:esp32:esp32c3`. Arduino itself makes the image with **Sketch > Export Compiled Binary**. ESP-IDF makes it with `idf.py merge-bin`, and for others there is
+options: `--fqbn esp32:esp32:esp32c3`. Arduino itself makes the image with **Sketch > Export Compiled Binary**. **Build** makes a project of ESP-IDF too, when
+the code names an image in its folder `build`, such as `build/merged-binary.bin`: that is `idf.py build` and `idf.py merge-bin`, for the chip of its `sdkconfig`. For others there is
 `esptool merge-bin`. The ELF file is not enough.
 
 - The pins, their pulls and open drains, PWM, two serial ports, I2C, SPI with a select of the program or of the controller, and the first converter are on the nets.
   Chips with two controllers of I2C or SPI have both.
 - It begins some 40 to 80 ms after the start: the chip reads its program out of the flash first. What the boot ROM says is on the console, but not on the ESP32.
 - The console at the chip's own USB port works on the S3, C3, C5, C6 and H2 (`USB CDC On Boot` in Arduino, `USB-Serial/JTAG` in ESP-IDF). What you type goes to
-  the port that the program spoke on last. The S2, and an S3 that is a USB device by its program (TinyUSB), have no console over USB here.
+  the port that the program spoke on last. On the S2, and on an S3 whose program has TinyUSB, it is the serial port of TinyUSB (`USBCDC` in Arduino); of other USB devices the program may be there is nothing.
 - It hears a change at a pin up to 10 µs late.
 - When the program changes the speed or the mode of SPI less than 10 µs before a transfer, that one still goes as before.
 - Of the selects that an SPI controller gives by itself, the first three work: on the ESP32, which has fewer pads to spare, four of both controllers together,
   on the S2 and S3 five. A select that the program gives by a pin always works.
 - As the device on SPI, another chip asks it: the S3, C3, C5, C6 and H2 with the driver `spi_slave` of ESP-IDF. The ESP32 and the S2 cannot be that here, and none can be the
   device on I2C, for the emulator lacks it. The Live view and the tests say so when a program tries.
+- If you stop another chip in the debugger while an ESP32 waits for its answer on I2C or SPI, its emulator gives up after 5 s. Start the circuit again then.
+- When the program crashes, ESP-IDF prints why and starts it again. The Live view says so once, and the check `running` of a test fails.
 - Wi-Fi and Bluetooth lead nowhere: a program on the circuit does not get at your network.
 - The third serial port of the ESP32 and the S3, and the DACs are still to come. So are the C2, C61 and P4.
 

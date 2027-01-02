@@ -60,6 +60,7 @@ What they are for:
 | [Renode](https://renode.io) 1.17 | running the firmware of STM32 chips on the circuit |
 | [esp-emu](https://github.com/espressif/esp-emulator/releases) 1.7 | running the firmware of [ESP32 chips](#for-esp32) on the circuit |
 | [Arduino CLI](https://arduino.github.io/arduino-cli/latest/installation/) 1 and Espressif's [package](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html) for it | building firmware for ESP32 chips |
+| [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/get-started/) 5.2 | building projects that are made with it |
 | GDB for the chip: `arm-none-eabi-gdb`, `avr-gdb` or `gdb-multiarch`; that of an ESP32 comes with Arduino's package | [looking into firmware](firmware.md#look-into-the-program) that runs on the circuit |
 
 On Ubuntu:
@@ -136,6 +137,9 @@ curl -fL https://github.com/espressif/esp-emulator/releases/download/v1.7.0/esp-
 
 Other systems get `arduino-cli` from [its page](https://arduino.github.io/arduino-cli/latest/installation/); in `~/arduino-cli` it is found. There is no esp-emu for
 Windows. Anywhere else, name them in **Settings > Tools**.
+
+For projects of ESP-IDF install [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/get-started/) 5.2 or later with the tools for your chip. It is found in
+`~/esp/esp-idf`, where its own installer puts it, and where `IDF_PATH` says.
 
 ### For FPGA designs
 

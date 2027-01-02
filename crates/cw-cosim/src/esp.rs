@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cw_core::tools;
@@ -37,6 +38,9 @@ const HELD: Time = 50_000_000;
 const RARELY: u64 = 10;
 const NANO: Time = 1000;
 const PATIENCE: Duration = Duration::from_secs(20);
+/// So long an answer may take before we go on without it. The emulator itself
+/// gives up after 5 s.
+const MOMENT: Duration = Duration::from_millis(50);
 /// By then one that is awake has done a single step.
 const STEPPED: Duration = Duration::from_millis(50);
 /// The clock of most of its parts.
@@ -932,6 +936,10 @@ struct Side {
     hit: Option<usize>,
     /// It was stopped before it came to the end of what it was granted.
     amid: bool,
+    /// What was asked at the port for GDB and has no answer yet, in its order:
+    /// which of `looks`, or none where nobody wants it any more.
+    owed: VecDeque<Option<usize>>,
+    owed_since: Instant,
     /// Where its grant ends, by its own clock: it may run over that a little, and
     /// the next one counts from there all the same.
     ends: u64,
@@ -1088,6 +1096,49 @@ impl Side {
         }
     }
 
+    /// Asks it something whose answer `collect` takes.
+    fn ask(&mut self, packet: &str, what: Option<usize>) -> std::io::Result<()> {
+        if self.owed.is_empty() {
+            self.owed_since = Instant::now();
+        }
+        self.owed.push_back(what);
+        self.order(packet)
+    }
+
+    /// Takes the answers that are there, and tells whether a register is another
+    /// than before. Mostly all are: it hears us before it runs on. But its two
+    /// ports are two connections, and a busy computer may bring it what it was
+    /// granted first. When the program then begins a transfer, there is no answer
+    /// before that has its own, for which it does not wait long: so neither do we.
+    fn collect(&mut self) -> std::io::Result<bool> {
+        let end = Instant::now() + MOMENT;
+        let mut changed = false;
+        while let Some(what) = self.owed.front().copied() {
+            while self.replies.is_empty() && !is_there(&self.gdb)? {
+                let now = Instant::now();
+                if now > self.owed_since + PATIENCE {
+                    return Err(broken("it does not answer"));
+                }
+                if now > end {
+                    return Ok(changed);
+                }
+                std::thread::yield_now();
+            }
+            let text = self.answered()?;
+            self.owed.pop_front();
+            self.owed_since = Instant::now();
+            let Some(n) = what else { continue };
+            let read = bytes_of(&text);
+            // The levels themselves come as events.
+            let from = if n == 0 { self.kind.enable as usize - 4 } else { 0 };
+            let is_new = self.read[n].get(from..) != read.get(from..);
+            self.stirred |= is_new && n < 2;
+            changed |= is_new;
+            self.read[n] = read;
+        }
+        Ok(changed)
+    }
+
     /// `T05swbreak:;thread:2;`
     fn stopped_at(&mut self, text: &str) {
         let thread = text.split("thread:").nth(1).and_then(|rest| usize::from_str_radix(rest.split(';').next()?, 16).ok());
@@ -1097,20 +1148,6 @@ impl Side {
     /// Waits until the emulator has something to say, or has come to where the
     /// debugger wants it: then there is nothing to hear.
     fn has_come(&mut self) -> std::io::Result<bool> {
-        fn is_there(from: &BufReader<TcpStream>) -> std::io::Result<bool> {
-            if !from.buffer().is_empty() {
-                return Ok(true);
-            }
-            let stream = from.get_ref();
-            stream.set_nonblocking(true)?;
-            let there = stream.peek(&mut [0]);
-            stream.set_nonblocking(false)?;
-            match there {
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
-                // That it has ended shows when it is read.
-                other => other.map(|_| true),
-            }
-        }
         let end = Instant::now() + PATIENCE;
         while self.hit.is_none() {
             if is_there(&self.bus)? {
@@ -1331,25 +1368,18 @@ impl Side {
         let uses_spi = self.setup.spi.iter().any(|spi| spi.pins[2] != NO);
         let (count, spis) = (self.looks.len(), self.kind.spi.len());
         let looks = |n: usize| n < 2 || all || (n + spis >= count && uses_spi);
-        for n in (0..count).filter(|n| looks(*n)) {
-            let (at, length) = self.looks[n];
-            self.order(&format!("m{at:x},{length:x}"))?;
+        if self.owed.is_empty() {
+            for n in (0..count).filter(|n| looks(*n)) {
+                let (at, length) = self.looks[n];
+                self.ask(&format!("m{at:x},{length:x}"), Some(n))?;
+            }
         }
         self.grant(step)?;
         let stands = self.pass()?;
-        let mut changed = false;
         self.stirred = false;
-        for n in (0..count).filter(|n| looks(*n)) {
-            let text = self.answered()?;
-            let byte = |at: usize| u8::from_str_radix(text.get(at..at + 2)?, 16).ok();
-            let read: Vec<u8> = (0..text.len()).step_by(2).map_while(byte).collect();
-            // The levels themselves come as events.
-            let from = if n == 0 { self.kind.enable as usize - 4 } else { 0 };
-            let is_new = self.read[n].get(from..) != read.get(from..);
-            self.stirred |= is_new && n < 2;
-            changed |= is_new;
-            self.read[n] = read;
-        }
+        let changed = self.collect()?;
+        // All of them again, once it has answered.
+        self.stirred |= !self.owed.is_empty();
         if changed {
             self.setup = Setup::of(self.kind, &self.read);
             // The emulator has neither: it would be silent, and nobody knew why.
@@ -1365,7 +1395,7 @@ impl Side {
     /// Writes to a register. It takes a moment of its time to hear of it.
     fn put(&mut self, at: u32, value: u32) -> std::io::Result<()> {
         let bytes: String = value.to_le_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
-        self.order(&format!("M{at:x},4:{bytes}"))
+        self.ask(&format!("M{at:x},4:{bytes}"), None)
     }
 
     /// Goes after the program when it has given a bus other pins.
@@ -1410,9 +1440,9 @@ impl Side {
         // It does this before anything else.
         self.grant(LEAST)?;
         self.pass()?;
-        for _ in puts {
-            self.answered()?;
-        }
+        // That one of them is not done yet is no change of what was read.
+        let changed = self.collect()?;
+        self.stirred |= changed || !self.owed.is_empty();
         Ok(())
     }
 
@@ -1727,8 +1757,16 @@ impl Side {
     fn halt(&mut self) -> std::io::Result<bool> {
         if !self.halted && !self.is_waiting() {
             self.gdb.get_mut().write_all(&[3])?;
+            // What it still owed comes before that.
             while !self.packet()?.starts_with('T') {}
-            self.halted = true;
+            (self.halted, self.stirred) = (true, self.stirred || !self.owed.is_empty());
+            self.owed.clear();
+        }
+        // At a breakpoint it answers at once.
+        while self.halted && !self.owed.is_empty() {
+            self.answered()?;
+            self.owed.pop_front();
+            self.stirred = true;
         }
         Ok(self.halted)
     }
@@ -1785,13 +1823,34 @@ impl Side {
                 return Ok(None);
             }
         }
-        self.order(&format!("m{at:x},{length:x}"))?;
+        // What it owes from before comes first.
+        while !self.owed.is_empty() {
+            self.grant(LEAST)?;
+            let stands = self.pass()?;
+            self.stirred |= self.collect()?;
+            if !stands {
+                return Ok(None);
+            }
+        }
+        self.ask(&format!("m{at:x},{length:x}"), None)?;
         self.grant(LEAST)?;
-        self.pass()?;
-        let text = self.answered()?;
-        let byte = |at: usize| u8::from_str_radix(text.get(at..at + 2)?, 16).ok();
-        let read: Vec<u8> = (0..text.len()).step_by(2).map_while(byte).collect();
-        Ok(Some(read).filter(|read| read.len() == length))
+        let mut stands = self.pass()?;
+        let end = Instant::now() + MOMENT;
+        loop {
+            if !self.replies.is_empty() || is_there(&self.gdb)? {
+                let text = self.answered()?;
+                self.owed.pop_front();
+                return Ok(Some(bytes_of(&text)).filter(|read| read.len() == length));
+            }
+            if Instant::now() < end {
+                std::thread::yield_now();
+            } else if stands && Instant::now() < self.owed_since + PATIENCE {
+                self.grant(LEAST)?;
+                stands = self.pass()?;
+            } else {
+                return Ok(None);
+            }
+        }
     }
 
     /// What it has heard as the device on SPI, all at once: its program looks
@@ -1926,7 +1985,31 @@ impl Side {
         // The time that this took is none of the board's.
         (self.granted, self.stopped.1) = (self.now, self.now);
         (self.setup, self.stirred) = (Setup::of(self.kind, &[]), true);
+        // What it still tells is of the time before.
+        self.owed.iter_mut().for_each(|what| *what = None);
         Ok(())
+    }
+}
+
+/// What the port for GDB tells as digits.
+fn bytes_of(text: &str) -> Vec<u8> {
+    let byte = |at: usize| u8::from_str_radix(text.get(at..at + 2)?, 16).ok();
+    (0..text.len()).step_by(2).map_while(byte).collect()
+}
+
+/// Whether there is something to read, or it has ended, which shows when it is
+/// read.
+fn is_there(from: &BufReader<TcpStream>) -> std::io::Result<bool> {
+    if !from.buffer().is_empty() {
+        return Ok(true);
+    }
+    let stream = from.get_ref();
+    stream.set_nonblocking(true)?;
+    let there = stream.peek(&mut [0]);
+    stream.set_nonblocking(false)?;
+    match there {
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        other => other.map(|_| true),
     }
 }
 
@@ -2016,8 +2099,25 @@ fn free_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port())
 }
 
-/// Starts a chip.
+/// What the emulator takes for the port at USB: that of TinyUSB, which the S2
+/// alone has, or the one in the chip. The S3 has one plug for both, and the
+/// program decides.
+fn console(board: &Board) -> &'static str {
+    let has_tiny = || board.flash.windows(7).any(|piece| piece == b"TinyUSB");
+    match board.chip.kind.called {
+        "esp32s2" => "usb-cdc",
+        "esp32s3" if has_tiny() => "usb-cdc",
+        _ => "usb-jtag",
+    }
+}
+
+/// Starts a chip. Its ports are free when we look, and another program may have
+/// one a moment later: then it is tried once more with others.
 pub(crate) fn run(board: &Board) -> Result<Remote, String> {
+    start(board).or_else(|_| start(board))
+}
+
+fn start(board: &Board) -> Result<Remote, String> {
     let io = |error: std::io::Error| format!("esp-emu did not start: {error}");
     std::fs::create_dir_all(&board.cache).map_err(io)?;
     let scratch = Scratch::new(&board.cache)?;
@@ -2026,18 +2126,33 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
     let (bus, gdb) = (free_port().map_err(io)?, free_port().map_err(io)?);
     let mut command = tools::command(tools::ESP_EMU);
     command.args(["--chip", board.chip.kind.called, "--firmware"]).arg(&image);
-    command.args(["--cosim-tcp", &format!("127.0.0.1:{bus}"), "--gdb", &gdb.to_string(), "--gdb-halt", "--console", "usb-jtag"]);
+    command.args(["--cosim-tcp", &format!("127.0.0.1:{bus}"), "--gdb", &gdb.to_string(), "--gdb-halt", "--console", console(board)]);
     // The program must not reach the user's network, nor a server for names.
     command.args(["--net", "user,restrict=yes,dns=192.0.2.1,net=10.0.2.0/24"]);
     command.env("ESP_EMU_DISABLE_AUTOUPDATES", "1").env("NO_COLOR", "1");
-    command.current_dir(&scratch.0).stderr(Stdio::null());
+    command.current_dir(&scratch.0).stderr(Stdio::piped());
     let usb = cable(&mut command).map_err(io)?;
     ends_with_us(&mut command);
     let process = command.spawn().map_err(|error| format!("esp-emu cannot run: {error}"))?;
     let mut process = Process(process);
+    let words = Arc::new(Mutex::new(String::new()));
+    if let Some(told) = process.0.stderr.take() {
+        let words = words.clone();
+        // It ends with the emulator.
+        std::thread::spawn(move || {
+            for line in BufReader::new(told).split(b'\n').map_while(Result::ok) {
+                let line: String = String::from_utf8_lossy(&line).trim().chars().take(300).collect();
+                if !line.is_empty() {
+                    *words.lock().unwrap_or_else(|held| held.into_inner()) = line;
+                }
+            }
+        });
+    }
     let end = Instant::now() + PATIENCE;
     let mut call = |port: u16| loop {
         match TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
+            // While nobody listens there, a call may reach itself.
+            Ok(stream) if stream.local_addr().ok() == stream.peer_addr().ok() => {}
             Ok(stream) => return stream.set_nodelay(true).and_then(|()| stream.set_read_timeout(Some(PATIENCE))).map(|()| BufReader::new(stream)).map_err(io),
             Err(_) => {
                 if let Some(status) = process.0.try_wait().map_err(io)? {
@@ -2091,6 +2206,8 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
         fresh: false,
         hit: None,
         amid: false,
+        owed: VecDeque::new(),
+        owed_since: Instant::now(),
         ends: 0,
         anew: false,
     };
@@ -2106,7 +2223,11 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
         // nothing is missed and each run is as the one before.
         side.reset()
     };
-    begin().map_err(io)?;
+    begin().map_err(|error| {
+        std::thread::sleep(Duration::from_millis(50));
+        let said = words.lock().unwrap_or_else(|held| held.into_inner()).clone();
+        format!("esp-emu did not start: {error}. It said: {said}")
+    })?;
     let end = End(std::rc::Rc::new(std::cell::RefCell::new(side)));
     let link = Link {
         name: "esp-emu",
@@ -2117,6 +2238,7 @@ pub(crate) fn run(board: &Board) -> Result<Remote, String> {
         analog: Vec::new(),
         arch: if kind.is_xtensa() { crate::debug::Arch::Xtensa } else { crate::debug::Arch::RiscV },
         cores: if matches!(kind.name, "ESP32" | "ESP32-S3") { 2 } else { 1 },
+        words,
     };
     Remote::new(link).map_err(io)
 }

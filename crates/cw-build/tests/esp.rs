@@ -69,6 +69,52 @@ fn a_chip_gets_a_sketch_to_start_from() {
     });
 }
 
+/// A project of ESP-IDF becomes one image, which runs; and a mistake in it has
+/// its place.
+#[test]
+fn a_project_of_esp_idf_is_built_and_runs() {
+    let idf = tools::place(tools::ESP_IDF);
+    if idf.is_none() || tools::place(tools::ESP_EMU).is_none() {
+        eprintln!("no ESP-IDF or esp-emu: not tested");
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("cw-esp-idf-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("main")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.16)\ninclude($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(hello)\n");
+    write("main/CMakeLists.txt", "idf_component_register(SRCS main.c)\n");
+    write("sdkconfig.defaults", "CONFIG_IDF_TARGET=\"esp32c3\"\n");
+    write("main/main.c", "#include <stdio.h>\n\nvoid app_main(void) {\n    printf(\"by idf\\n\")\n}\n");
+    let file = folder.join("build/merged-binary.bin");
+    let recipe = toolchain::recipe(&file).unwrap();
+    assert_eq!((recipe.how, &recipe.source), (toolchain::How::Idf, &folder));
+    let wrong = toolchain::build(&recipe);
+    assert!(wrong.told.is_err(), "{wrong:?}");
+    let first = wrong.problems.iter().find(|problem| problem.is_error).unwrap_or_else(|| panic!("{wrong:?}"));
+    assert!(first.path.ends_with("main/main.c") && first.line == 4, "{first:?}");
+    write("main/main.c", "#include <stdio.h>\n\nvoid app_main(void) {\n    printf(\"by idf\\n\");\n}\n");
+    assert_eq!(toolchain::build(&recipe).told.unwrap(), "Built merged-binary.bin");
+    assert!(cw_build::debug::symbols(&file).ends_with("build/hello.elf"));
+
+    let mut cosim = alone("esp32c3", &file, &folder);
+    cosim.run(SECOND / 2).unwrap();
+    let said: String = cosim.said().iter().map(|said| String::from_utf8_lossy(&said.bytes).into_owned()).collect();
+    assert!(said.contains("by idf"), "{said}");
+    drop(cosim);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// The chip with its program, and nothing else on the board.
+fn alone(name: &str, file: &std::path::Path, folder: &std::path::Path) -> Cosim {
+    let chip = esp::Chip::of(name).unwrap();
+    let board = esp::Board::new(chip, &Image::read(file).unwrap(), &folder.join("cache")).unwrap();
+    let code = "part mcu {\n left 1 IO8, 2 IO9\n right 3 VDD, 4 GND\n}\nV3 = 3.3V\nU1 = mcu\nV3 -- U1.VDD\nU1.GND -- GND\n";
+    let lowered = cw_doc::lower(&cw_lang::parse(code).0).unwrap();
+    let site = Site { chip: Some(Micro::Esp(chip)), ..Site::from("U1") };
+    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
+    Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Esp(Box::new(board)) }], None, false).unwrap()
+}
+
 /// What the debugger looks into: the same as `debug.c` of the others, and a
 /// second task, which is on the other core where there is one.
 const LOOKED_INTO: &str = "struct point { int x, y; };
@@ -129,13 +175,7 @@ fn looks_into(name: &str, port: u16) {
     let file = sketch.join("build/app.ino.merged.bin");
     toolchain::build(&toolchain::recipe(&file).unwrap()).told.unwrap();
 
-    let chip = esp::Chip::of(name).unwrap();
-    let board = esp::Board::new(chip, &Image::read(&file).unwrap(), &folder.join("cache")).unwrap();
-    let code = "part mcu {\n left 1 IO8, 2 IO9\n right 3 VDD, 4 GND\n}\nV3 = 3.3V\nU1 = mcu\nV3 -- U1.VDD\nU1.GND -- GND\n";
-    let lowered = cw_doc::lower(&cw_lang::parse(code).0).unwrap();
-    let site = Site { chip: Some(Micro::Esp(chip)), ..Site::from("U1") };
-    let circuit = Circuit::new(&lowered.netlist, &lowered.library, &[site]).unwrap();
-    let mut cosim = Cosim::new(circuit, &[Program { reference: "U1".into(), runs: Runs::Esp(Box::new(board)) }], None, false).unwrap();
+    let mut cosim = alone(name, &file, &folder);
     cosim.run(SECOND / 5).unwrap();
 
     let mut server = Server::listen("U1", port).unwrap();

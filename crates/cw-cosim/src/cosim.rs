@@ -80,6 +80,8 @@ pub enum TroubleKind {
     Floating,
     /// A program has crashed.
     Stopped,
+    /// One has, and the chip has begun it anew.
+    Crashed,
     /// The script of a model has gone wrong.
     Model,
     /// The emulator lacks something that the program uses.
@@ -361,6 +363,12 @@ impl Cosim {
             let reference = self.circuit.chips[chip].reference.clone();
             let text = format!("{reference} {what}");
             self.troubles.push(Trouble { at, kind: TroubleKind::Missing, reference, net: None, text });
+        }
+        let running = &mut self.chips[chip];
+        if let Some(why) = running.engine.crashed() {
+            let reference = self.circuit.chips[chip].reference.clone();
+            let text = format!("the program of {reference} crashed and begins anew: {why}");
+            self.troubles.push(Trouble { at, kind: TroubleKind::Crashed, reference, net: None, text });
         }
         let running = &mut self.chips[chip];
         if running.watched && let Some(core) = running.engine.inspect().and_then(|inside| inside.hit()) {

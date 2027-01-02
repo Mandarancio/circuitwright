@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::process::Child;
+use std::sync::{Arc, Mutex};
 
 use rp2350_emu::{I2cReply, SpiFrame, UartFrame};
 
@@ -120,6 +121,18 @@ pub(crate) struct Link {
     /// Whose registers a debugger sees, and of how many cores.
     pub arch: Arch,
     pub cores: usize,
+    /// The last that it has said of itself, which may be why it ended.
+    pub words: Arc<Mutex<String>>,
+}
+
+impl Link {
+    fn broke(&self, error: &std::io::Error) -> String {
+        // What it says as it ends may come after the end itself.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let words = self.words.lock().unwrap_or_else(|held| held.into_inner()).clone();
+        let words = if words.is_empty() { String::new() } else { format!(". It said: {words}") };
+        format!("{} broke off: {error}{words}", self.name)
+    }
 }
 
 /// A chip that runs in a process of its own.
@@ -172,6 +185,10 @@ pub(crate) struct Remote {
     trouble: String,
     /// What of that has been passed on.
     passed_on: String,
+    /// The line that each port is at, and what one said of a crash.
+    lines: [Vec<u8>; UARTS],
+    crash: Option<String>,
+    has_crashed: bool,
 }
 
 /// Something on a bus: as in `rp.rs`.
@@ -223,6 +240,9 @@ impl Remote {
             by_usb: false,
             trouble: String::new(),
             passed_on: String::new(),
+            lines: Default::default(),
+            crash: None,
+            has_crashed: false,
         };
         new.ask(b's', 0)?;
         new.shown = new.told;
@@ -300,7 +320,7 @@ impl Remote {
             self.link.answers.read_exact(&mut answer)?;
             Ok(answer)
         };
-        told().map_err(|error: std::io::Error| format!("{} broke off: {error}", self.link.name))
+        told().map_err(|error: std::io::Error| self.link.broke(&error))
     }
 
     fn uart(&self, n: usize) -> (UartFrame, Time) {
@@ -797,6 +817,33 @@ impl Inspect for Remote {
     }
 }
 
+/// What ESP-IDF prints at a crash, before it starts the program again. The last
+/// comes with any of them.
+const CRASHES: [&str; 5] = ["Guru Meditation Error", "abort() was called", "assert failed:", "***ERROR***", "Rebooting..."];
+
+impl Remote {
+    /// Reads what the program says for the words of a crash, of which the first
+    /// is told and not each time that it comes again.
+    fn look_for_crash(&mut self) {
+        for (line, bytes) in self.lines.iter_mut().zip(&self.said) {
+            for byte in bytes {
+                if *byte != b'\n' {
+                    if line.len() < 300 {
+                        line.push(*byte);
+                    }
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&std::mem::take(line)).into_owned();
+                let from = CRASHES.iter().find_map(|words| text.find(words)).filter(|_| !self.has_crashed);
+                if let Some(from) = from {
+                    self.has_crashed = true;
+                    self.crash = Some(text[from..].trim().to_string());
+                }
+            }
+        }
+    }
+}
+
 impl Engine for Remote {
     fn now(&self) -> Time {
         self.now
@@ -812,6 +859,7 @@ impl Engine for Remote {
 
     fn reset(&mut self) {
         self.clear();
+        (self.lines, self.crash, self.has_crashed) = Default::default();
         // What is wrong shows when it runs next.
         let _ = self.ask(b'z', 0);
         self.shown = self.told;
@@ -830,7 +878,7 @@ impl Engine for Remote {
                 return Ok(());
             }
             let to = self.news_at().map_or(until, |at| at.min(until)).max(self.now + 1);
-            self.ask(b'r', to).map_err(|error| format!("{} broke off: {error}", self.link.name))?;
+            self.ask(b'r', to).map_err(|error| self.link.broke(&error))?;
         }
     }
 
@@ -890,6 +938,9 @@ impl Engine for Remote {
     }
 
     fn said(&mut self) -> Vec<(u8, Vec<u8>)> {
+        if self.link.name == "esp-emu" {
+            self.look_for_crash();
+        }
         let said = self.said.iter_mut().enumerate().filter(|(_, bytes)| !bytes.is_empty());
         said.map(|(n, bytes)| (n as u8, std::mem::take(bytes))).collect()
     }
@@ -906,6 +957,10 @@ impl Engine for Remote {
 
     fn inspect(&mut self) -> Option<&mut dyn Inspect> {
         Some(self)
+    }
+
+    fn crashed(&mut self) -> Option<String> {
+        self.crash.take()
     }
 
     fn missing(&mut self) -> Option<String> {

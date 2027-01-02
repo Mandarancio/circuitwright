@@ -193,8 +193,16 @@ fn passes(chip: &str) {
     // The pin may be low for a moment before it is the port's.
     let least = long[usize::from(long[0] < 15e-6)];
     assert!((least - 1.0 / 57600.0).abs() < 1e-7, "{long:?}");
-    if !["esp32", "s2"].contains(&chip) {
-        assert_eq!(ask(&mut cosim, "j"), "by usb\r\n");
+    if chip != "esp32" {
+        // A computer first has to find the port of TinyUSB.
+        let mut said = ask(&mut cosim, "j");
+        for _ in 0..if chip == "s2" { 100 } else { 0 } {
+            if said.is_empty() {
+                cosim.run(cosim.now() + 10 * MS).unwrap();
+                said = text(&mut cosim);
+            }
+        }
+        assert_eq!(said, "by usb\r\n");
         // What is typed then goes there.
         assert_eq!(ask(&mut cosim, "x"), "heard x\n");
     }
@@ -205,6 +213,16 @@ fn passes(chip: &str) {
     ask(&mut cosim, "k");
     let troubles = cosim.troubles();
     assert!(matches!(&troubles[..], [one] if one.kind == TroubleKind::Missing && one.text.starts_with("U1 is a device on I2C here")), "{chip}: {troubles:?}");
+    // A crash is told once, though the chip begins anew.
+    let mut said = ask(&mut cosim, "c");
+    for _ in 0..40 {
+        cosim.run(cosim.now() + 10 * MS).unwrap();
+        said += &text(&mut cosim);
+    }
+    // Its pins may be open until it has set them up again.
+    let troubles: Vec<_> = cosim.troubles().into_iter().filter(|trouble| trouble.kind != TroubleKind::Floating).collect();
+    assert!(matches!(&troubles[..], [one] if one.kind == TroubleKind::Crashed && one.text.contains("anew: abort() was called")), "{chip}: {troubles:?} {said}");
+    assert!(said.contains("Rebooting...") && said.matches("ready").count() == 1, "{chip}: {said}");
 }
 
 /// A Pico asks the chip, which is the device on SPI.

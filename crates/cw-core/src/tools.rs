@@ -53,6 +53,7 @@ pub const RENODE: &str = "renode";
 pub const ESP_EMU: &str = "esp-emu";
 pub const ARDUINO: &str = "arduino-cli";
 pub const ARDUINO_ESP32: &str = "arduino-esp32";
+pub const ESP_IDF: &str = "esp-idf";
 pub const OLLAMA: &str = "ollama";
 pub const CARGO: &str = "cargo";
 pub const CLANGD: &str = "clangd";
@@ -60,7 +61,7 @@ pub const RUST_ANALYZER: &str = "rust-analyzer";
 pub const VERIBLE: &str = "verible";
 pub const VHDL_LS: &str = "vhdl-ls";
 
-pub const TOOLS: [Tool; 27] = [
+pub const TOOLS: [Tool; 28] = [
     Tool {
         site: "https://ngspice.sourceforge.io/download.html",
         packages: &[("pacman", "ngspice"), ("apt", "ngspice"), ("dnf", "ngspice"), ("zypper", "ngspice"), ("brew", "ngspice")],
@@ -195,6 +196,13 @@ pub const TOOLS: [Tool; 27] = [
         ..program(ARDUINO_ESP32, "Arduino for ESP32", "Espressif's package for Arduino, with the compilers for its chips", "platform.txt")
     },
     Tool {
+        is_folder: true,
+        least: Some((5, 2)),
+        site: "https://docs.espressif.com/projects/esp-idf/en/stable/esp32/get-started/",
+        packages: &[],
+        ..program(ESP_IDF, "ESP-IDF", "Espressif's own library and tools, for projects that are made with them", "tools/idf.py")
+    },
+    Tool {
         site: "https://ollama.com/download",
         packages: &[("pacman", "ollama"), ("dnf", "ollama"), ("brew", "ollama"), ("winget", "Ollama.Ollama")],
         ..program(OLLAMA, "Ollama", "Runs language models on this computer, for the assistant", "ollama")
@@ -238,7 +246,7 @@ pub struct Goal {
     pub then: &'static str,
 }
 
-pub const GOALS: [Goal; 13] = [
+pub const GOALS: [Goal; 14] = [
     Goal {
         id: "simulation",
         name: "Simulation",
@@ -286,6 +294,14 @@ pub const GOALS: [Goal; 13] = [
         tools: &[ESP_EMU, ARDUINO, ARDUINO_ESP32],
         either: &[],
         then: "The Live view and the tests run the program that a firmware line names: the merged image, which Arduino builds of a sketch.",
+    },
+    Goal {
+        id: "esp-idf",
+        name: "ESP32 firmware with ESP-IDF",
+        about: "Projects of ESP-IDF, in place of a sketch for Arduino",
+        tools: &[ESP_EMU, ESP_IDF],
+        either: &[],
+        then: "Build makes the project and its merged image. Install ESP-IDF as its site says, with the tools for your chip: that is several gigabytes.",
     },
     Goal {
         id: "rust",
@@ -441,6 +457,17 @@ fn usual_folder(tool: &Tool) -> Option<PathBuf> {
             let all = std::fs::read_dir(place.join("packages/esp32/hardware/esp32")).ok()?;
             all.flatten().map(|entry| entry.path()).filter(|place| is_folder_of(tool, place)).max()
         });
+    }
+    if tool.id == ESP_IDF {
+        let named = std::env::var_os("IDF_PATH").map(PathBuf::from);
+        // Its installer has a folder for each version, the latest last.
+        let within = |folder: PathBuf| {
+            let mut all: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path().join("esp-idf")).collect();
+            all.sort();
+            all.into_iter().rev()
+        };
+        let places = named.into_iter().chain([home.join("esp/esp-idf"), home.join("esp-idf")]);
+        return places.chain(within(home.join(".espressif"))).chain(within(home.join("esp"))).find(|place| is_folder_of(tool, place));
     }
     let mut places: Vec<PathBuf> = std::env::var_os("PICO_SDK_PATH").map(PathBuf::from).into_iter().collect();
     places.extend([home.join("pico-sdk"), home.join("pico/pico-sdk"), "/usr/share/pico-sdk".into(), "/opt/pico-sdk".into()]);
@@ -614,12 +641,16 @@ fn version_of(tool: &Tool, place: &Path) -> Result<Option<String>, String> {
         return Ok(text.lines().find_map(|line| line.strip_prefix("version=")).map(|version| version.trim().to_string()));
     }
     if tool.is_folder {
-        let text = std::fs::read_to_string(place.join("pico_sdk_version.cmake")).unwrap_or_default();
+        let (file, called, last) = match tool.id {
+            ESP_IDF => ("tools/cmake/version.cmake", "IDF", "PATCH"),
+            _ => ("pico_sdk_version.cmake", "PICO_SDK", "REVISION"),
+        };
+        let text = std::fs::read_to_string(place.join(file)).unwrap_or_default();
         let part = |name: &str| {
-            let rest = text.split(&format!("set(PICO_SDK_VERSION_{name} ")).nth(1)?;
+            let rest = text.split(&format!("set({called}_VERSION_{name} ")).nth(1)?;
             Some(rest.split(')').next()?.trim().to_string())
         };
-        let parts: Option<Vec<String>> = ["MAJOR", "MINOR", "REVISION"].into_iter().map(part).collect();
+        let parts: Option<Vec<String>> = ["MAJOR", "MINOR", last].into_iter().map(part).collect();
         return Ok(parts.map(|parts| parts.join(".")));
     }
     let word = match tool.id {
@@ -950,6 +981,7 @@ pub fn goal_of(message: &str) -> Option<&'static str> {
     let words = [
         ("the timing of an FPGA", "timing"),
         ("Renode", "stm32"),
+        ("ESP-IDF", "esp-idf"),
         ("esp-emu", "esp32"),
         ("Arduino", "esp32"),
         ("AVR", "avr"),

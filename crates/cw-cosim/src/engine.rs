@@ -131,6 +131,11 @@ pub trait Engine {
         None
     }
 
+    /// That the program has crashed and begun anew by itself, told once.
+    fn crashed(&mut self) -> Option<String> {
+        None
+    }
+
     /// For a debugger to look into the chip, where that can be done.
     fn inspect(&mut self) -> Option<&mut dyn crate::debug::Inspect> {
         None

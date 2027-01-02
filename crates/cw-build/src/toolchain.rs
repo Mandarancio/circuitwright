@@ -1,5 +1,5 @@
 //! Builds the firmware of a project, for the user who asks for it: with
-//! CMake, with Cargo, with Arduino or by a command of the user's settings.
+//! CMake, with Cargo, with Arduino, with ESP-IDF or by a command of the user's settings.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,6 +16,8 @@ pub enum How {
     Cargo,
     /// A sketch, whose `sketch.yaml` names the board.
     Arduino,
+    /// A project of ESP-IDF, whose `sdkconfig` names the chip.
+    Idf,
     /// The command of the settings alone.
     Command,
 }
@@ -79,7 +81,8 @@ pub fn recipe_with(program: &Path, with: Build) -> Option<Recipe> {
             // Where the program is to be, unless that is among its sources.
             let first = folder.strip_prefix(source).ok()?.components().next();
             let build = source.join(first.map_or("build".as_ref(), |first| Path::new(first.as_os_str())));
-            made(How::CMake, source, build)
+            let text = std::fs::read_to_string(source.join("CMakeLists.txt")).unwrap_or_default();
+            made(if text.contains(OF_IDF) { How::Idf } else { How::CMake }, source, build)
         }
         (_, Some(source)) => made(How::Cargo, source, source.join("target")),
         _ if sketch.is_some() => made(How::Arduino, sketch?, folder.to_path_buf()),
@@ -237,8 +240,50 @@ fn folder_of(place: &str) -> Option<PathBuf> {
     if place.is_file() { place.parent().map(Path::to_path_buf) } else { Some(place).filter(|place| place.is_dir()) }
 }
 
+/// What a project of ESP-IDF has in its `CMakeLists.txt`.
+const OF_IDF: &str = "/tools/cmake/project.cmake";
+
 /// The file in the folder of a build that tells what it was prepared with.
 const PREPARED: &str = "circuitwright-environment";
+
+/// Builds a project of ESP-IDF, and of it the one image for the whole flash.
+fn by_idf(recipe: &Recipe, idf: &Path, problems: &mut Vec<Problem>) -> Result<String, String> {
+    if !idf.join("tools/idf.py").is_file() {
+        return Err(format!("{} is not the folder of ESP-IDF: see Settings, Build", idf.display()));
+    }
+    let python = ["python3", "python"].into_iter().find_map(tools::find).ok_or("Python is needed by ESP-IDF, and is not found")?;
+    // What its `export.sh` sets, without a shell.
+    let mut ask = Command::new(python);
+    ask.arg(idf.join("tools/idf_tools.py")).args(["export", "--format", "key-value"]).env("IDF_PATH", idf);
+    let (good, out, err) = run(&mut ask, "Python")?;
+    let set: Vec<(&str, String)> = out.lines().filter_map(|line| line.split_once('=')).map(|(name, value)| (name.trim(), value.trim().to_string())).collect();
+    let python = set.iter().find(|(name, _)| *name == "IDF_PYTHON_ENV_PATH").map(|(_, folder)| {
+        let within = if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" };
+        Path::new(folder).join(within)
+    });
+    let Some(python) = python.filter(|python| good && python.is_file()) else {
+        let why = err.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("it has not been installed");
+        return Err(format!("ESP-IDF is there, but not its tools for this chip: run  {}  ({})", idf.join("install.sh").display(), why.trim()));
+    };
+    let before = std::env::var("PATH").unwrap_or_default();
+    let options = words(recipe.with.options.as_deref().unwrap_or_default(), recipe);
+    let mut step = |last: &[&std::ffi::OsStr]| {
+        let mut command = Command::new(&python);
+        command.arg(idf.join("tools/idf.py")).arg("-C").arg(&recipe.source).arg("-B").arg(&recipe.build).args(&options).args(last);
+        command.env("IDF_PATH", idf).current_dir(&recipe.source);
+        command.envs(set.iter().map(|(name, value)| (*name, value.replace("$PATH", &before).replace("%PATH%", &before))));
+        let (good, out, err) = run(&mut command, "ESP-IDF")?;
+        problems.extend(problems_in(&format!("{err}\n{out}"), &[&recipe.build, &recipe.source]));
+        if good { Ok(()) } else { Err(errors_in(&format!("{out}\n{err}"))) }
+    };
+    step(&["build".as_ref()])?;
+    step(&["merge-bin".as_ref(), "-o".as_ref(), recipe.program.as_os_str()])?;
+    let name = recipe.program.file_name().unwrap_or_default().to_string_lossy();
+    match recipe.program.is_file() {
+        true => Ok(format!("Built {name}")),
+        false => Err(format!("ESP-IDF made no {}", recipe.program.display())),
+    }
+}
 
 /// Builds it. This runs the commands that the project brings along.
 pub fn build(recipe: &Recipe) -> Built {
@@ -263,6 +308,7 @@ fn made(recipe: &Recipe, problems: &mut Vec<Problem>) -> Result<String, String> 
         (How::CMake, true) => (&[tools::CMAKE, tools::AVR], "the firmware of an AVR"),
         (How::CMake, false) => (&[tools::CMAKE, tools::ARM], "firmware"),
         (How::Arduino, _) => (&[tools::ARDUINO], "a sketch of Arduino"),
+        (How::Idf, _) => (&[], "a project of ESP-IDF"),
         (How::Command, _) => (&[], ""),
     };
     let needed = needed.iter().filter(|id| with.command.is_none() && (compiler.is_none() || [tools::CMAKE, tools::CARGO, tools::ARDUINO].contains(id)));
@@ -271,8 +317,12 @@ fn made(recipe: &Recipe, problems: &mut Vec<Problem>) -> Result<String, String> 
     }
     let sdk = match &with.sdk {
         Some(place) => Some(folder_of(place).ok_or_else(|| format!("The SDK of the settings is not there: {place}. See Settings, Build"))?),
-        None => tools::place(tools::PICO_SDK),
+        None => tools::place(if recipe.how == How::Idf { tools::ESP_IDF } else { tools::PICO_SDK }),
     };
+    if recipe.how == How::Idf && with.command.is_none() {
+        let idf = sdk.ok_or("ESP-IDF is needed to build this firmware, and is not found: see Settings, Tools")?;
+        return by_idf(recipe, &idf, problems);
+    }
     if sdk.is_none() && with.command.is_none() && text.contains("PICO_SDK_PATH") {
         return Err("The Pico SDK is needed to build this firmware, and is not found: see Settings, Tools".into());
     }
@@ -412,6 +462,10 @@ mod tests {
         assert_eq!((built.source, built.build), (root.join("fw"), root.join("fw/out")));
         let beside = recipe(&root.join("fw/app.elf")).unwrap();
         assert_eq!(beside.build, root.join("fw/build"));
+        // One of ESP-IDF says so itself.
+        std::fs::write(root.join("fw/CMakeLists.txt"), "include($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(app)\n").unwrap();
+        assert_eq!(recipe(&root.join("fw/build/merged-binary.bin")).unwrap().how, How::Idf);
+        std::fs::write(root.join("fw/CMakeLists.txt"), "").unwrap();
         // Cargo puts it deeper, and the nearer of the two counts.
         std::fs::create_dir_all(root.join("fw/rust")).unwrap();
         std::fs::write(root.join("fw/rust/Cargo.toml"), "").unwrap();

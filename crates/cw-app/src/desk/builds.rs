@@ -34,7 +34,7 @@ pub fn ui(ui: &mut Ui, settings: &mut Settings, workbench: &Workbench) {
         let compiler = tools::place(tools::ARM).and_then(|place| Some(place.parent()?.display().to_string())).unwrap_or_default();
         let rows = [
             ("Compiler", &mut build.compiler, usual.compiler.unwrap_or(compiler), "The folder of the compiler, such as  ~/arm-gnu-toolchain-13/bin"),
-            ("SDK", &mut build.sdk, usual.sdk.unwrap_or(found(tools::PICO_SDK)), "The folder that the build knows as PICO_SDK_PATH"),
+            ("SDK", &mut build.sdk, usual.sdk.unwrap_or(found(tools::PICO_SDK)), "The folder that the build knows as PICO_SDK_PATH, or that of ESP-IDF"),
             (
                 "Options",
                 &mut build.options,

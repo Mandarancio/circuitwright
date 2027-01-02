@@ -165,7 +165,7 @@ impl Surroundings<'_> {
         };
         let (mut root, mut envs, mut options, mut note) = (self.root.to_path_buf(), Vec::<(String, PathBuf)>::new(), Value::Null, None);
         if is(&program, "clangd") {
-            if let Some(recipe) = self.recipes.iter().find(|recipe| recipe.how == How::CMake && file.starts_with(&recipe.source)) {
+            if let Some(recipe) = self.recipes.iter().find(|recipe| matches!(recipe.how, How::CMake | How::Idf) && file.starts_with(&recipe.source)) {
                 match recipe.build.join("compile_commands.json").is_file() {
                     true => {
                         let mut folder = std::ffi::OsString::from("--compile-commands-dir=");
