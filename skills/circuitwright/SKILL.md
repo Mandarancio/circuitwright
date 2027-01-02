@@ -31,8 +31,10 @@ answer with the same JSON.
 | find a part or footprint | `search_parts` | `circuitwright-cli part search <words> [--footprints]` |
 | see its pins and footprints | `show_part` | `circuitwright-cli part show <Lib:Name>` |
 | find a part on sale | `search_online` | `circuitwright-cli part online <words>` |
+| bring one into the project | `import_part`, `fetch_part` | `circuitwright-cli part import <file>`, `… part fetch <C number>` |
 | list standard boards and cases | `board_formats` | `circuitwright-cli formats` |
 | list stackups, the user's own too | `stackups` | `circuitwright-cli stackups` |
+| lay out the code | `format_code` | `circuitwright-cli fmt <file.ecl>` |
 | write KiCad files, Gerbers | `build` | `… build [--gerbers] [--glb]` |
 | start from a KiCad project | `import_kicad` | `circuitwright-cli import <file.kicad_pro> <new folder>` |
 | go on in KiCad | `export_kicad` | `… export` |

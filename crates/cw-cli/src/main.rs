@@ -46,8 +46,8 @@ circuit code:
                                    give a chip a program: one of yours, or
                                    files to start from that know its pins
   program remove <part>            take it out of the code; its files stay
-  program build                    build the firmware with CMake, where its
-                                   source is beside it
+  program build                    build the firmware with CMake, Cargo, Arduino
+                                   or ESP-IDF, where its source is beside it
   program debug [--port <n>]       run the programs on the circuit and let GDB
                                    look into them, until it is stopped; what
                                    they say goes to stderr
@@ -56,8 +56,8 @@ circuit code:
   tools                            the other programs: which are there, what
                                    each is for, and how to install the rest
   tools try <purpose>              build and run something small with them:
-                                   simulation, kicad, firmware, fpga, vhdl
-                                   or timing
+                                   simulation, kicad, firmware, avr, stm32, esp32,
+                                   fpga, vhdl or timing
   import <KiCad project> <folder>  make a project of code from one of KiCad:
                                    its circuit, its board and its tracks
   check [--kicad] [--strict]       look for errors, broken design rules and

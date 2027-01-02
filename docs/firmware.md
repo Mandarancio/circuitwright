@@ -261,6 +261,8 @@ the code names an image in its folder `build`, such as `build/merged-binary.bin`
 - If you stop another chip in the debugger while an ESP32 waits for its answer on I2C or SPI, its emulator gives up after 5 s. Start the circuit again then.
 - When the program crashes, ESP-IDF prints why and starts it again. The Live view says so once, and the check `running` of a test fails.
 - Wi-Fi and Bluetooth lead nowhere: a program on the circuit does not get at your network.
+- The emulator opens a port for GDB that other computers of your network can reach. It serves one at a time, which is
+  Circuitwright from the start, so others get no answer. A firewall closes it altogether.
 - The third serial port of the ESP32 and the S3, and the DACs are still to come. So are the C2, C61 and P4.
 
 ## FPGAs

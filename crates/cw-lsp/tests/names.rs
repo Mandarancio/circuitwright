@@ -573,3 +573,25 @@ fn a_circuit_has_a_board_of_its_own() {
     assert_eq!(offered(at("place R1 at 5, 5", "place |")), ["F2", "F2.C1", "F2.R1", "R1"]);
     assert_eq!(offered(at("place C1 at 3, 0", "place |")), ["C1"]);
 }
+
+/// What stands there for a moment while someone types is no reason to end.
+#[test]
+fn slips_of_the_keyboard_do_no_harm() {
+    for code in [
+        "J1 = J1.1 -- sensor\n",
+        "A = B.1\nB = A.1\nA.2 -- GND\n",
+        "éC16 = 10nF\nµ = 1k\n",
+        "R1 = 1k\nboard {\n    size -6, 56 at 2, 2\n    place R1 at 5, 5\n}\n",
+        "R1 = 1k\nboard {\n    size 0, 0\n}\n",
+    ] {
+        let code = code.to_string();
+        let path = Path::new("/nowhere/main.ecl");
+        let project = Project::open(path, Path::new("/nowhere"), &|asked| (asked == path).then(|| code.clone()));
+        assert!(!project.problems().is_empty() || code.contains("éC16"), "{code}");
+        for offset in (0..=code.len()).filter(|offset| code.is_char_boundary(*offset)) {
+            project.hover(0, offset);
+            project.complete(0, &code, offset);
+            project.definition(0, offset);
+        }
+    }
+}

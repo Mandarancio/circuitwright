@@ -57,6 +57,8 @@ pub fn parse(input: &str) -> Result<Vec<Sexp>, ParseError> {
             break;
         };
         match first {
+            // KiCad's own files go some fifteen deep.
+            b'(' if stack.len() >= 500 => return Err(error(input, pos, "too many lists within lists")),
             b'(' => {
                 stack.push((pos, std::mem::take(&mut top)));
                 pos += 1;

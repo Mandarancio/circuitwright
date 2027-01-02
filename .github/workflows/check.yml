@@ -51,6 +51,10 @@ jobs:
         run: |
           mkdir ~/renode
           curl -fL https://github.com/renode/renode/releases/download/v1.17.1/renode-1.17.1.linux-portable.tar.gz | tar -xz -C ~/renode --strip-components=1
+      - name: Get esp-emu
+        run: |
+          mkdir ~/esp-emu
+          curl -fL https://github.com/espressif/esp-emulator/releases/download/v1.7.0/esp-emu-1.7.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/esp-emu --strip-components=1
       - name: Make simavr
         run: |
           git clone --branch v1.8 --depth 1 https://github.com/buserror/simavr ~/simavr
@@ -62,6 +66,7 @@ jobs:
           command -v ngspice pdftotext pdftoppm verilator ghdl yosys nextpnr-ice40
           ldconfig -p | grep libngspice
           ls ~/simavr/simavr/obj-*/libsimavr.a
+          ~/esp-emu/esp-emu --version
       # Which KiCad's window does when it first starts.
       - name: Tell KiCad of its libraries
         run: |

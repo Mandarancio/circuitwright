@@ -42,6 +42,8 @@ reads all examples and the guide to the language with it.
 each pull request, with KiCad 10, ngspice and Poppler installed. It also checks the
 `blinker` example on a machine without KiCad.
 
+`audit.yml` looks each week, and when `Cargo.lock` changes, whether a crate that we use has a known hole.
+
 ## A release
 
 1. Set `version` in `Cargo.toml` under `[workspace.package]`, run `cargo check` for the

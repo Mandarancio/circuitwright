@@ -90,6 +90,23 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<LexError>) {
     lex_file(src, 0)
 }
 
+/// Brackets within brackets, deeper than which no code is, and the parser would
+/// have no room for it.
+const DEEPEST: usize = 100;
+
+/// Where the code is nested too deep: there it ends for the parser.
+pub(crate) fn too_deep(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    tokens.iter().position(|token| {
+        match token {
+            Token::LBrace | Token::LParen => depth += 1,
+            Token::RBrace | Token::RParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth > DEEPEST
+    })
+}
+
 /// [`lex`], with the spans in the project's file number `file`.
 pub fn lex_file(src: &str, file: u32) -> (Vec<Token>, Vec<LexError>) {
     let mut tokens = Vec::new();

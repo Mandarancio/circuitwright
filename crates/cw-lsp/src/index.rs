@@ -132,6 +132,8 @@ pub struct Index {
     /// The parts that have a place on the board.
     pub(crate) placed: Vec<(usize, String)>,
     by_def: HashMap<(u32, usize), usize>,
+    /// The names that are being followed just now.
+    followed: std::cell::RefCell<Vec<usize>>,
 }
 
 struct Builder<'a> {
@@ -246,7 +248,18 @@ impl Index {
     }
 
     /// What another name is a name for.
-    pub(crate) fn follow(&self, mut symbol: usize) -> Option<usize> {
+    pub(crate) fn follow(&self, symbol: usize) -> Option<usize> {
+        // `J1 = J1.1` is a name for itself, and so may several be together.
+        if self.followed.borrow().contains(&symbol) {
+            return None;
+        }
+        self.followed.borrow_mut().push(symbol);
+        let found = self.follow_on(symbol);
+        self.followed.borrow_mut().pop();
+        found
+    }
+
+    fn follow_on(&self, mut symbol: usize) -> Option<usize> {
         for _ in 0..DEPTH {
             let Made::Alias(path, scope) = &self.symbols[symbol].made else { return Some(symbol) };
             let mut steps = path.split('.');
@@ -576,11 +589,11 @@ impl<'a> Builder<'a> {
         let number = name.strip_prefix(['R', 'C', 'L']);
         let numbered = number.is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
         let base = self.index.number(value, scope).and_then(|value| value.base);
-        let kind = match (base, &name[..name.len().min(1)]) {
+        let kind = match (base, if numbered { &name[..1] } else { "" }) {
             (Some(BaseUnit::Volt), _) if !numbered => return (Kind::Supply, Made::Plain),
-            (_, "R") if numbered => "resistor",
-            (_, "C") if numbered => "capacitor",
-            (_, "L") if numbered => "inductor",
+            (_, "R") => "resistor",
+            (_, "C") => "capacitor",
+            (_, "L") => "inductor",
             (Some(BaseUnit::Ohm), _) => "resistor",
             (Some(BaseUnit::Farad), _) => "capacitor",
             (Some(BaseUnit::Henry), _) => "inductor",

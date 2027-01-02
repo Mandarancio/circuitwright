@@ -141,7 +141,7 @@ struct Pos {
 
 /// The report's output path: a fresh file in the system temp dir per run.
 fn temp_report_path() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("cw-erc-{}.json", std::process::id()))
+    std::env::temp_dir().join(format!("cw-erc-{}.json", uuid::Uuid::new_v4()))
 }
 
 #[cfg(test)]

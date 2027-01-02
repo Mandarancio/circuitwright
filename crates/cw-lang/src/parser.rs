@@ -9,7 +9,7 @@
 
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
-use crate::lexer::{Token, lex_file};
+use crate::lexer::{self, Token, lex_file};
 use crate::span::{LineMap, Span, span_text};
 use crate::units::{self, Value};
 
@@ -29,9 +29,15 @@ pub fn parse(src: &str) -> (Document, Vec<Diagnostic>, LineMap) {
 
 /// [`parse`], with the spans in the project's file number `file`.
 pub fn parse_file(src: &str, file: u32) -> (Document, Vec<Diagnostic>, LineMap) {
-    let (tokens, lex_errors) = lex_file(src, file);
-    let diagnostics =
+    let (mut tokens, lex_errors) = lex_file(src, file);
+    let mut diagnostics: Vec<Diagnostic> =
         lex_errors.into_iter().map(|e| Diagnostic::error(e.span, e.message)).collect();
+    if let Some(at) = lexer::too_deep(&tokens) {
+        let span = tokens[..at].iter().rev().find_map(Token::span).unwrap_or(Span::new(0, 0).in_file(file));
+        diagnostics.push(Diagnostic::error(span, "too many brackets within brackets"));
+        tokens.truncate(at);
+        tokens.push(Token::Eof);
+    }
     let mut parser = Parser { tokens, pos: 0, diagnostics, src: src.to_string(), file };
     let document = parser.parse_document();
     (document, parser.diagnostics, LineMap::new(src))

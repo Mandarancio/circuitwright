@@ -322,6 +322,7 @@ fn parse(text: &str) -> Result<Vec<Node>, String> {
         match one {
             '\n' => line += 1,
             '#' => while rest.next_if(|next| *next != '\n').is_some() {},
+            '(' if open.len() > 500 => return Err(format!("line {line} has too many lists within lists")),
             '(' => open.push((line, Vec::new())),
             ')' => {
                 let (at, items) = open.pop().filter(|_| !open.is_empty()).ok_or(format!("line {line} has a `)` too many"))?;

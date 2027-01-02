@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(refused("import \"D\\\nPI-C\" function int f();"), Some("DPI"));
         assert_eq!(refused("import\n \"\\x44PI-C\" function int f();"), Some("DPI"));
         assert_eq!(refused("$sys\\\r\ntem(\"true\");"), Some("$system"));
-        assert_eq!(refused("import types::*; initial $display(\"import\");"), None);
+        assert_eq!(refused("import types::*; initial $display(\"five\");"), None);
     }
 
     #[test]

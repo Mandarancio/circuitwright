@@ -226,3 +226,11 @@ fn parse_does_not_panic_on_garbage() {
         let _ = doc.items.len(); // must not panic
     }
 }
+/// Code that nobody writes, which must not end the program.
+#[test]
+fn a_hundred_thousand_brackets_are_told() {
+    for open in ["(", "circuit a {\n", "A -- (", "R1 = ("] {
+        let (_, problems, _) = cw_lang::parse(&open.repeat(100_000));
+        assert!(problems.iter().any(|problem| problem.message.contains("too many brackets")), "{open}");
+    }
+}

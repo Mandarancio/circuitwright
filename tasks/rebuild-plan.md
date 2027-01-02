@@ -357,7 +357,7 @@ the user shapes freely, Blender-style:
 
 What comes after R13, in no fixed order but for the last part. The plan for 0.2.0 is `roadmap-0.2.0.md`.
 
-- [ ] Circuit linter, shown as warnings in the LSP
+- [x] Circuit linter, shown as warnings in the LSP
     - [x] General rules based on pin roles, such as a decoupling cap near every power pin
     - [x] Interface tags and rules: I2C pull-ups, USB-C ESD protection, crystal load caps
     - [x] MCP feature so a user's own LLM can suggest rules, with user approval

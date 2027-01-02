@@ -310,7 +310,9 @@ impl Shape {
 
 /// A rectangle from 0, 0 with its corners rounded.
 pub fn rectangle([width, height]: [f64; 2], round: f64) -> Vec<[f64; 2]> {
-    let round = round.clamp(0.0, width.min(height) / 2.0);
+    // `size -6, 4` is none, which is told by who asks.
+    let (width, height) = (width.max(0.0), height.max(0.0));
+    let round = round.max(0.0).min(width.min(height) / 2.0);
     let corners = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)];
     rounded(&corners.map(|(x, y)| (x, y, round)))
 }
